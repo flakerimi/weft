@@ -242,6 +242,7 @@ func (db *DB) open(ctx context.Context) error {
 			return errors.New(`no database driver is named "postgres"; import one in main.go, such as _ "github.com/jackc/pgx/v5/stdlib".`)
 		}
 	case "mysql":
+		d = mysql{}
 		if !slices.Contains(sql.Drivers(), "mysql") {
 			return errors.New(`no database driver is named "mysql"; import one in main.go, such as _ "github.com/go-sql-driver/mysql".`)
 		}

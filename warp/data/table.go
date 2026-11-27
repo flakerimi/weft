@@ -238,6 +238,9 @@ func (t *table) indexName(c *column) string { return t.name + "_" + c.name + "_u
 // uniqueIndexSQL makes the unique index on c, unless one of its name exists,
 // which migrate has checked is this one.
 func (t *table) uniqueIndexSQL(d dialect, c *column) string {
+	if !d.supportsReturning() {
+		return "CREATE UNIQUE INDEX " + d.quote(t.indexName(c)) + " ON " + d.quote(t.name) + " (" + d.quote(c.name) + ")"
+	}
 	return "CREATE UNIQUE INDEX IF NOT EXISTS " + d.quote(t.indexName(c)) + " ON " + d.quote(t.name) + " (" + d.quote(c.name) + ")"
 }
 
@@ -271,8 +274,11 @@ func (t *table) insertSQL(d dialect) string {
 	for i, c := range cols {
 		names[i], marks[i] = d.quote(c.name), d.placeholder(i+1)
 	}
-	return "INSERT INTO " + d.quote(t.name) + " (" + strings.Join(names, ", ") + ") VALUES (" + strings.Join(marks, ", ") +
-		") RETURNING " + d.quote("id")
+	sql := "INSERT INTO " + d.quote(t.name) + " (" + strings.Join(names, ", ") + ") VALUES (" + strings.Join(marks, ", ") + ")"
+	if d.supportsReturning() {
+		sql += " RETURNING " + d.quote("id")
+	}
+	return sql
 }
 
 // updateSQL writes cols and updated_at, in that order, of the record whose id
@@ -283,8 +289,11 @@ func (t *table) updateSQL(d dialect, cols []*column) string {
 		sets = append(sets, d.quote(c.name)+" = "+d.placeholder(i+1))
 	}
 	sets = append(sets, d.quote("updated_at")+" = "+d.placeholder(len(cols)+1))
-	return "UPDATE " + d.quote(t.name) + " SET " + strings.Join(sets, ", ") + " WHERE " + d.quote("id") + " = " + d.placeholder(len(cols)+2) +
-		" RETURNING " + t.names(d)
+	sql := "UPDATE " + d.quote(t.name) + " SET " + strings.Join(sets, ", ") + " WHERE " + d.quote("id") + " = " + d.placeholder(len(cols)+2)
+	if d.supportsReturning() {
+		sql += " RETURNING " + t.names(d)
+	}
+	return sql
 }
 
 func (t *table) deleteSQL(d dialect) string {
@@ -519,7 +528,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 			if c := t.col(col); c != nil && c.unique {
 				continue
 			}
-			steps = append([]step{{t: t, sql: "DROP INDEX " + d.quote(name)}}, steps...)
+			steps = append([]step{{t: t, sql: d.dropIndexSQL(t.name, name)}}, steps...)
 			notes = append(notes, fmt.Sprintf("table %s no longer has a unique field on column %s, so its index %s was dropped; the column and its values stay.", t.name, col, name))
 		}
 		for _, c := range t.cols {

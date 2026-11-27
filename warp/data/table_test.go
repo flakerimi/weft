@@ -389,6 +389,42 @@ func TestPostgresSQL(t *testing.T) {
 	}
 }
 
+func TestMySQLSQL(t *testing.T) {
+	type Gadget struct {
+		Record
+		Name  string  `json:"name" warp:"unique"`
+		Price float64 `json:"price"`
+		Note  *string `json:"note"`
+		Live  bool    `json:"live"`
+		Data  []byte  `json:"data"`
+		Count *int64  `json:"count"`
+	}
+	tb, mistakes := tableOf(reflect.TypeFor[Gadget](), "gadgets")
+	if len(mistakes) > 0 {
+		t.Fatal(mistakes)
+	}
+	var d mysql
+	zero := `'0001-01-01 00:00:00.000000'`
+	checks := []struct{ got, want string }{
+		{tb.createSQL(d), "CREATE TABLE `gadgets` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, " +
+			"`created_at` DATETIME(6) NOT NULL DEFAULT " + zero + ", `updated_at` DATETIME(6) NOT NULL DEFAULT " + zero + ", " +
+			"`name` VARCHAR(255) NOT NULL DEFAULT '', `price` DOUBLE NOT NULL DEFAULT 0, `note` VARCHAR(255), " +
+			"`live` TINYINT(1) NOT NULL DEFAULT 0, `data` LONGBLOB NOT NULL DEFAULT (_binary''), `count` BIGINT)"},
+		{tb.addColumnSQL(d, tb.col("price")), "ALTER TABLE `gadgets` ADD COLUMN `price` DOUBLE NOT NULL DEFAULT 0"},
+		{tb.uniqueIndexSQL(d, tb.col("name")), "CREATE UNIQUE INDEX `gadgets_name_unique` ON `gadgets` (`name`)"},
+		{tb.selectSQL(d), "SELECT `id`, `created_at`, `updated_at`, `name`, `price`, `note`, `live`, `data`, `count` FROM `gadgets` WHERE `id` = ?"},
+		{tb.insertSQL(d), "INSERT INTO `gadgets` (`created_at`, `updated_at`, `name`, `price`, `note`, `live`, `data`, `count`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"},
+		{tb.updateSQL(d, []*column{tb.col("price"), tb.col("name")}), "UPDATE `gadgets` SET `price` = ?, `name` = ?, `updated_at` = ? WHERE `id` = ?"},
+		{tb.deleteSQL(d), "DELETE FROM `gadgets` WHERE `id` = ?"},
+		{d.contains("name", 2), "LOWER(`name`) LIKE LOWER(?) ESCAPE '\\\\'"},
+	}
+	for _, c := range checks {
+		if c.got != c.want {
+			t.Errorf("got\n%s\nwant\n%s", c.got, c.want)
+		}
+	}
+}
+
 func TestCreateTableSQL(t *testing.T) {
 	type Gadget struct {
 		Record

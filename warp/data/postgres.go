@@ -290,3 +290,7 @@ func (d postgres) contains(name string, n int) string {
 func (postgres) containsText(s string) string {
 	return "%" + likeEscapes.Replace(s) + "%"
 }
+
+func (postgres) supportsReturning() bool { return true }
+
+func (d postgres) dropIndexSQL(_, name string) string { return "DROP INDEX " + d.quote(name) }

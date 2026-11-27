@@ -6,6 +6,32 @@ on:
 jobs:
   go:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: weft
+          POSTGRES_PASSWORD: weft
+          POSTGRES_DB: weft
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U weft -d weft"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: weft
+          MYSQL_DATABASE: weft
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pweft"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -27,6 +53,10 @@ jobs:
       # The weft command's tests build apps, install them and build a release:
       # about eight minutes here, past go test's default limit of ten on a runner.
       - run: go test -timeout 30m ./...
+      - run: (cd dbtest && go test -timeout 15m ./...)
+        env:
+          WEFT_TEST_PG_DSN: postgres://weft:weft@127.0.0.1:5432/weft?sslmode=disable
+          WEFT_TEST_MYSQL_DSN: root:weft@tcp(127.0.0.1:3306)/weft?parseTime=true&loc=UTC
 
   web:
     runs-on: ubuntu-latest

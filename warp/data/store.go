@@ -135,8 +135,18 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 		}
 	}
 	var id int64
-	if err := q.QueryRowContext(ctx, s.t.insertSQL(d), args...).Scan(&id); err != nil {
-		return s.taken(ctx, d, err)
+	if d.supportsReturning() {
+		if err := q.QueryRowContext(ctx, s.t.insertSQL(d), args...).Scan(&id); err != nil {
+			return s.taken(ctx, d, err)
+		}
+	} else {
+		res, err := q.ExecContext(ctx, s.t.insertSQL(d), args...)
+		if err != nil {
+			return s.taken(ctx, d, err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return err
+		}
 	}
 	rec := rv.FieldByIndex(s.t.record).Addr().Interface().(*Record)
 	rec.ID, rec.CreatedAt, rec.UpdatedAt = id, now, now
@@ -187,14 +197,24 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		args = append(args, a)
 	}
 	args = append(args, d.timeValue(s.db.now()), id)
-	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.updateSQL(d, cols), args...), reflect.ValueOf(&out).Elem())
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return out, s.notFound(id)
-	case err != nil:
+	if d.supportsReturning() {
+		err = s.t.scan(d, q.QueryRowContext(ctx, s.t.updateSQL(d, cols), args...), reflect.ValueOf(&out).Elem())
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return out, s.notFound(id)
+		case err != nil:
+			return out, s.taken(ctx, d, err)
+		}
+		return out, nil
+	}
+	if _, err := q.ExecContext(ctx, s.t.updateSQL(d, cols), args...); err != nil {
 		return out, s.taken(ctx, d, err)
 	}
-	return out, nil
+	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.selectSQL(d), id), reflect.ValueOf(&out).Elem())
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, s.notFound(id)
+	}
+	return out, unavailable(ctx, d, err)
 }
 
 // Delete removes the record with the id, or answers a warp.NotFound.

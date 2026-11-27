@@ -73,6 +73,11 @@ type dialect interface {
 	// containsText is the value contains takes for the text s, every wildcard
 	// in s escaped so that it is taken literally.
 	containsText(s string) string
+	// supportsReturning reports whether INSERT/UPDATE ... RETURNING and
+	// CREATE UNIQUE INDEX IF NOT EXISTS are supported.
+	supportsReturning() bool
+	// dropIndexSQL is the statement that drops the index named name on table.
+	dropIndexSQL(table, name string) string
 }
 
 // columnInfo is what the database says of one column.
@@ -697,3 +702,7 @@ func (d sqlite) contains(name string, n int) string {
 var likeEscapes = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func (sqlite) containsText(s string) string { return "%" + likeEscapes.Replace(s) + "%" }
+
+func (sqlite) supportsReturning() bool { return true }
+
+func (d sqlite) dropIndexSQL(_, name string) string { return "DROP INDEX " + d.quote(name) }
