@@ -47,6 +47,7 @@ type table struct {
 	singular string // the name of one record, for sentences
 	cols     []*column
 	record   []int // the path to the embedded Record
+	soft     bool  // the model embeds SoftRecord
 }
 
 var (
@@ -129,12 +130,16 @@ func (w *walker) walk(rt reflect.Type, prefix []int) {
 		if f.Anonymous && name == "" {
 			ft := f.Type
 			switch {
+			case ft == softRecordType:
+				w.t.soft = true
+				w.walk(ft, index)
+				continue
 			case ft == recordType:
 				w.t.record = index
 				w.walk(ft, index)
 				continue
 			case ft.Kind() == reflect.Pointer && ft.Elem().Kind() == reflect.Struct:
-				if ft.Elem() != recordType { // *Record is not embedding it, which tableOf says
+				if ft.Elem() != recordType && ft.Elem() != softRecordType { // *Record is not embedding it, which tableOf says
 					w.fail("%s embeds *%s, a pointer; embed %s by value.", w.t.model, ft.Elem().Name(), ft.Elem().Name())
 				}
 				continue
@@ -160,7 +165,7 @@ func (w *walker) walk(rt reflect.Type, prefix []int) {
 			w.fail("%s is a %s, which a store cannot keep; use text, a number, a bool, a time or bytes, or tag it json:\"-\".", at, f.Type)
 			continue
 		}
-		c := &column{name: name, field: at, index: index, kind: k, null: null, auto: rt == recordType}
+		c := &column{name: name, field: at, index: index, kind: k, null: null, auto: rt == recordType || rt == softRecordType}
 		for part := range strings.SplitSeq(f.Tag.Get("warp"), ",") {
 			if strings.TrimSpace(part) == "unique" {
 				c.unique = true
@@ -225,6 +230,11 @@ func (t *table) createSQL(d dialect) string {
 	for i, c := range t.cols {
 		defs[i] = t.definition(d, c)
 	}
+	if t.soft {
+		if my, ok := d.(mysql); ok {
+			defs = append(defs, my.deletedFlagDef())
+		}
+	}
 	return "CREATE TABLE " + d.quote(t.name) + " (" + strings.Join(defs, ", ") + ")"
 }
 
@@ -239,9 +249,16 @@ func (t *table) indexName(c *column) string { return t.name + "_" + c.name + "_u
 // which migrate has checked is this one.
 func (t *table) uniqueIndexSQL(d dialect, c *column) string {
 	if !d.supportsReturning() {
+		if t.soft {
+			return "CREATE UNIQUE INDEX " + d.quote(t.indexName(c)) + " ON " + d.quote(t.name) + " (" + d.quote(c.name) + ", " + d.quote(deletedFlagColumn) + ")"
+		}
 		return "CREATE UNIQUE INDEX " + d.quote(t.indexName(c)) + " ON " + d.quote(t.name) + " (" + d.quote(c.name) + ")"
 	}
-	return "CREATE UNIQUE INDEX IF NOT EXISTS " + d.quote(t.indexName(c)) + " ON " + d.quote(t.name) + " (" + d.quote(c.name) + ")"
+	sql := "CREATE UNIQUE INDEX IF NOT EXISTS " + d.quote(t.indexName(c)) + " ON " + d.quote(t.name) + " (" + d.quote(c.name) + ")"
+	if t.soft {
+		sql += " WHERE " + d.quote("deleted_at") + " IS NULL"
+	}
+	return sql
 }
 
 // names is every column, quoted, for a SELECT or a RETURNING.
@@ -253,8 +270,15 @@ func (t *table) names(d dialect) string {
 	return strings.Join(names, ", ")
 }
 
+func (t *table) activeClause(d dialect) string {
+	if !t.soft {
+		return ""
+	}
+	return " AND " + d.quote("deleted_at") + " IS NULL"
+}
+
 func (t *table) selectSQL(d dialect) string {
-	return "SELECT " + t.names(d) + " FROM " + d.quote(t.name) + " WHERE " + d.quote("id") + " = " + d.placeholder(1)
+	return "SELECT " + t.names(d) + " FROM " + d.quote(t.name) + " WHERE " + d.quote("id") + " = " + d.placeholder(1) + t.activeClause(d)
 }
 
 // inserted is every column but the id, which the database gives.
@@ -289,7 +313,7 @@ func (t *table) updateSQL(d dialect, cols []*column) string {
 		sets = append(sets, d.quote(c.name)+" = "+d.placeholder(i+1))
 	}
 	sets = append(sets, d.quote("updated_at")+" = "+d.placeholder(len(cols)+1))
-	sql := "UPDATE " + d.quote(t.name) + " SET " + strings.Join(sets, ", ") + " WHERE " + d.quote("id") + " = " + d.placeholder(len(cols)+2)
+	sql := "UPDATE " + d.quote(t.name) + " SET " + strings.Join(sets, ", ") + " WHERE " + d.quote("id") + " = " + d.placeholder(len(cols)+2) + t.activeClause(d)
 	if d.supportsReturning() {
 		sql += " RETURNING " + t.names(d)
 	}
@@ -297,6 +321,10 @@ func (t *table) updateSQL(d dialect, cols []*column) string {
 }
 
 func (t *table) deleteSQL(d dialect) string {
+	if t.soft {
+		return "UPDATE " + d.quote(t.name) + " SET " + d.quote("deleted_at") + " = " + d.placeholder(1) +
+			" WHERE " + d.quote("id") + " = " + d.placeholder(2) + " AND " + d.quote("deleted_at") + " IS NULL"
+	}
 	return "DELETE FROM " + d.quote(t.name) + " WHERE " + d.quote("id") + " = " + d.placeholder(1)
 }
 
@@ -507,9 +535,19 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 		}
 		// What the table has that the model no longer keeps.
 		for _, name := range slices.Sorted(maps.Keys(have)) {
+			if t.soft && name == deletedFlagColumn {
+				continue
+			}
 			if info := have[name]; t.col(name) == nil && info.notNull && !info.dflt && !info.pk {
 				return nil, fmt.Errorf("table %s has column %s, which no field of %s keeps and which is NOT NULL with no default, so every new row would be refused; add the field back, or give the column a default or drop it yourself.",
 					t.name, name, t.model)
+			}
+		}
+		if t.soft && len(have) > 0 {
+			if my, isMy := d.(mysql); isMy {
+				if _, ok := have[deletedFlagColumn]; !ok {
+					steps = append(steps, step{t: t, sql: "ALTER TABLE " + d.quote(t.name) + " ADD COLUMN " + my.deletedFlagDef()})
+				}
 			}
 		}
 		made, err := d.madeIndexes(ctx, tx, t.name)
@@ -521,10 +559,10 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 			if err != nil {
 				return nil, raw(err)
 			}
-			if !ok || !info.unique || info.partial || len(info.columns) != 1 || name != t.name+"_"+info.columns[0]+"_unique" {
+			col, isOwn := t.ownUniqueColumn(d, name, info)
+			if !ok || !isOwn {
 				continue // not one Warp made
 			}
-			col := info.columns[0]
 			if c := t.col(col); c != nil && c.unique {
 				continue
 			}
@@ -542,7 +580,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				return nil, raw(err)
 			case !ok:
 				steps = append(steps, step{t: t, sql: t.uniqueIndexSQL(d, c)})
-			case info.table != t.name || !info.unique || info.partial || !slices.Equal(info.columns, []string{c.name}):
+			case !t.isOwnUniqueIndex(d, info, c.name):
 				return nil, fmt.Errorf("table %s has an index %s that does not cover column %s; rename or drop that index yourself, since Warp never changes one.", t.name, name, c.name)
 			}
 		}

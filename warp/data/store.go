@@ -126,8 +126,12 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	cols := s.t.inserted()
 	args := make([]any, len(cols))
 	for i, c := range cols {
-		if c.auto { // created_at and updated_at
-			args[i] = d.timeValue(now)
+		if c.auto { // created_at, updated_at, deleted_at
+			if c.name == "deleted_at" {
+				args[i] = nil
+			} else {
+				args[i] = d.timeValue(now)
+			}
 			continue
 		}
 		if args[i], err = s.t.value(d, c, rv); err != nil {
@@ -150,6 +154,11 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	}
 	rec := rv.FieldByIndex(s.t.record).Addr().Interface().(*Record)
 	rec.ID, rec.CreatedAt, rec.UpdatedAt = id, now, now
+	if s.t.soft {
+		if c := s.t.col("deleted_at"); c != nil {
+			rv.FieldByIndex(c.index).SetZero()
+		}
+	}
 	return nil
 }
 
@@ -223,7 +232,12 @@ func (s *Store[T]) Delete(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	res, err := q.ExecContext(ctx, s.t.deleteSQL(d), id)
+	var res sql.Result
+	if s.t.soft {
+		res, err = q.ExecContext(ctx, s.t.deleteSQL(d), d.timeValue(s.db.now()), id)
+	} else {
+		res, err = q.ExecContext(ctx, s.t.deleteSQL(d), id)
+	}
 	if err != nil {
 		return unavailable(ctx, d, err)
 	}

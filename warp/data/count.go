@@ -17,5 +17,9 @@ func (s *Store[T]) Count(ctx context.Context) (int, error) {
 }
 
 func (t *table) countSQL(d dialect) string {
-	return "SELECT count(*) FROM " + d.quote(t.name)
+	sql := "SELECT count(*) FROM " + d.quote(t.name)
+	if t.soft {
+		sql += " WHERE " + d.quote("deleted_at") + " IS NULL"
+	}
+	return sql
 }

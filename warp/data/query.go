@@ -71,7 +71,7 @@ const (
 // listTag reads the data tag of the field f, whose column is c. The record's
 // own columns can always be sorted on.
 func (w *walker) listTag(c *column, f reflect.StructField) {
-	c.sort = c.auto
+	c.sort = c.auto && c.name != "deleted_at"
 	tag, ok := f.Tag.Lookup("data")
 	if !ok {
 		return
@@ -197,6 +197,9 @@ func (t *table) list(d dialect, q Query) (*listing, error) {
 	}
 
 	where := ""
+	if t.soft {
+		conds = append([]string{d.quote("deleted_at") + " IS NULL"}, conds...)
+	}
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}

@@ -102,6 +102,6 @@ func (t *table) lookupValue(d dialect, c *column, value any) (any, error) {
 }
 
 func (t *table) firstSQL(d dialect, c *column) string {
-	return "SELECT " + t.names(d) + " FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + " = " + d.placeholder(1) +
+	return "SELECT " + t.names(d) + " FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + " = " + d.placeholder(1) + t.activeClause(d) +
 		" ORDER BY " + d.quote("id") + " LIMIT 1"
 }

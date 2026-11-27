@@ -463,6 +463,42 @@ func TestCreateTableSQL(t *testing.T) {
 	}
 }
 
+func TestSoftRecordSQL(t *testing.T) {
+	type SoftProduct struct {
+		SoftRecord
+		Name  string  `json:"name" warp:"unique"`
+		Price float64 `json:"price"`
+	}
+	tb, mistakes := tableOf(reflect.TypeFor[SoftProduct](), "products")
+	if len(mistakes) > 0 {
+		t.Fatal(mistakes)
+	}
+	if !tb.soft {
+		t.Fatal("table is not marked soft")
+	}
+	var sq sqlite
+	var pg postgres
+	var my mysql
+	if got, want := tb.uniqueIndexSQL(sq, tb.col("name")), `CREATE UNIQUE INDEX IF NOT EXISTS "products_name_unique" ON "products" ("name") WHERE "deleted_at" IS NULL`; got != want {
+		t.Errorf("sqlite unique index:\ngot  %s\nwant %s", got, want)
+	}
+	if got, want := tb.uniqueIndexSQL(pg, tb.col("name")), `CREATE UNIQUE INDEX IF NOT EXISTS "products_name_unique" ON "products" ("name") WHERE "deleted_at" IS NULL`; got != want {
+		t.Errorf("postgres unique index:\ngot  %s\nwant %s", got, want)
+	}
+	if got, want := tb.uniqueIndexSQL(my, tb.col("name")), "CREATE UNIQUE INDEX `products_name_unique` ON `products` (`name`, `deleted_flag`)"; got != want {
+		t.Errorf("mysql unique index:\ngot  %s\nwant %s", got, want)
+	}
+	if !strings.Contains(tb.createSQL(my), "`deleted_flag` TINYINT AS (CASE WHEN `deleted_at` IS NULL THEN 0 ELSE NULL END) VIRTUAL") {
+		t.Errorf("mysql createSQL missing deleted_flag: %s", tb.createSQL(my))
+	}
+	if got, want := tb.selectSQL(sq), `SELECT "id", "created_at", "updated_at", "deleted_at", "name", "price" FROM "products" WHERE "id" = ? AND "deleted_at" IS NULL`; got != want {
+		t.Errorf("selectSQL:\ngot  %s\nwant %s", got, want)
+	}
+	if got, want := tb.deleteSQL(sq), `UPDATE "products" SET "deleted_at" = ? WHERE "id" = ? AND "deleted_at" IS NULL`; got != want {
+		t.Errorf("deleteSQL:\ngot  %s\nwant %s", got, want)
+	}
+}
+
 func TestTimeText(t *testing.T) {
 	var d sqlite
 	at := time.Date(2026, 11, 25, 10, 30, 0, 5, time.FixedZone("CET", 3600))
