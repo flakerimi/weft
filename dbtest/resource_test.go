@@ -161,87 +161,89 @@ func TestResourceRoutes(t *testing.T) {
 
 // Review Focus 2: an update that sends one field.
 func TestResourcePatchWritesSentFields(t *testing.T) {
-	c, s := withResource[Product](t)
-	clk := &clock{time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)}
-	data.For(c.App).SetClock(clk.Now)
-	var lamp, desk Product
-	c.Post("/api/products", map[string]any{"name": "Lamp", "price": 12.5, "status": "live"}).Want(201).JSON(&lamp)
-	c.Post("/api/products", map[string]any{"name": "Desk", "price": 80, "status": "draft"}).Want(201).JSON(&desk)
-	unchanged := func(want Product) {
-		t.Helper()
-		if got, err := s.Get(ctx, want.ID); err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("stored %+v, %v; want %+v", got, err, want)
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, s := withResourceAt[Product](t, vars)
+		clk := &clock{time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)}
+		data.For(c.App).SetClock(clk.Now)
+		var lamp, desk Product
+		c.Post("/api/products", map[string]any{"name": "Lamp", "price": 12.5, "status": "live"}).Want(201).JSON(&lamp)
+		c.Post("/api/products", map[string]any{"name": "Desk", "price": 80, "status": "draft"}).Want(201).JSON(&desk)
+		unchanged := func(want Product) {
+			t.Helper()
+			if got, err := s.Get(ctx, want.ID); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("stored %+v, %v; want %+v", got, err, want)
+			}
 		}
-	}
 
-	// 1. One field sent: that field changes, and updated_at, and nothing else.
-	clk.now = clk.now.Add(time.Hour)
-	var got Product
-	c.Patch("/api/products/1", map[string]any{"price": 5}).Want(200).JSON(&got)
-	want := lamp
-	want.Price, want.UpdatedAt = 5, clk.now
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("PATCH price answered\n%+v\nwant\n%+v", got, want)
-	}
-	unchanged(want)
-	lamp = want
-
-	// 2. A field sent empty is checked whole: required fails.
-	if e := c.Patch("/api/products/1", map[string]any{"name": ""}).Want(422).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"name": "This is required."}) {
-		t.Fatalf("PATCH name empty: %+v", e)
-	}
-	for body, field := range map[string]string{`{"price": -1}`: "price", `{"status": "gone"}`: "status", `{"name": "` + strings.Repeat("n", 121) + `"}`: "name"} {
-		if e := c.Patch("/api/products/1", body).Want(422).Error(); len(e.Fields) != 1 || e.Fields[field] == "" {
-			t.Errorf("PATCH %s: %+v", body, e)
+		// 1. One field sent: that field changes, and updated_at, and nothing else.
+		clk.now = clk.now.Add(time.Hour)
+		var got Product
+		c.Patch("/api/products/1", map[string]any{"price": 5}).Want(200).JSON(&got)
+		want := lamp
+		want.Price, want.UpdatedAt = 5, clk.now
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("PATCH price answered\n%+v\nwant\n%+v", got, want)
 		}
-	}
-	unchanged(lamp)
+		unchanged(want)
+		lamp = want
 
-	// null for a field that cannot be null (a cleared number field, or NaN
-	// as JSON.stringify writes it) is refused on that field, and nothing is
-	// written; POST refuses it too.
-	for _, body := range []string{`{"price": null}`, `{"name": "Lamp", "price": null}`} {
-		if e := c.Patch("/api/products/1", body).Want(400).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"price": "Send a value, not null."}) {
-			t.Errorf("PATCH %s: %+v", body, e)
+		// 2. A field sent empty is checked whole: required fails.
+		if e := c.Patch("/api/products/1", map[string]any{"name": ""}).Want(422).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"name": "This is required."}) {
+			t.Fatalf("PATCH name empty: %+v", e)
 		}
-	}
-	if e := c.Post("/api/products", `{"name": "Chair", "price": null, "status": "live"}`).Want(400).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"price": "Send a value, not null."}) {
-		t.Errorf("POST price null: %+v", e)
-	}
-	unchanged(lamp)
-
-	// 3. What the store sets is never read.
-	for _, key := range []string{"id", "created_at", "updated_at"} {
-		body := map[string]any{key: 9, "price": 1}
-		if key != "id" {
-			body[key] = "2000-01-01T00:00:00Z"
+		for body, field := range map[string]string{`{"price": -1}`: "price", `{"status": "gone"}`: "status", `{"name": "` + strings.Repeat("n", 121) + `"}`: "name"} {
+			if e := c.Patch("/api/products/1", body).Want(422).Error(); len(e.Fields) != 1 || e.Fields[field] == "" {
+				t.Errorf("PATCH %s: %+v", body, e)
+			}
 		}
-		e := c.Patch("/api/products/1", body).Want(400).Error()
-		if e.Message != fmt.Sprintf("The body has the field %q, which this route does not take.", key) {
-			t.Errorf("PATCH %s: %+v", key, e)
+		unchanged(lamp)
+
+		// null for a field that cannot be null (a cleared number field, or NaN
+		// as JSON.stringify writes it) is refused on that field, and nothing is
+		// written; POST refuses it too.
+		for _, body := range []string{`{"price": null}`, `{"name": "Lamp", "price": null}`} {
+			if e := c.Patch("/api/products/1", body).Want(400).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"price": "Send a value, not null."}) {
+				t.Errorf("PATCH %s: %+v", body, e)
+			}
 		}
-	}
-	unchanged(lamp)
+		if e := c.Post("/api/products", `{"name": "Chair", "price": null, "status": "live"}`).Want(400).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"price": "Send a value, not null."}) {
+			t.Errorf("POST price null: %+v", e)
+		}
+		unchanged(lamp)
 
-	// 4. A name another record has is a 422 on name.
-	if e := c.Patch("/api/products/1", map[string]any{"name": "Desk"}).Want(422).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"name": "This is already taken."}) {
-		t.Fatalf("PATCH a taken name: %+v", e)
-	}
-	unchanged(lamp)
-	unchanged(desk)
+		// 3. What the store sets is never read.
+		for _, key := range []string{"id", "created_at", "updated_at"} {
+			body := map[string]any{key: 9, "price": 1}
+			if key != "id" {
+				body[key] = "2000-01-01T00:00:00Z"
+			}
+			e := c.Patch("/api/products/1", body).Want(400).Error()
+			if e.Message != fmt.Sprintf("The body has the field %q, which this route does not take.", key) {
+				t.Errorf("PATCH %s: %+v", key, e)
+			}
+		}
+		unchanged(lamp)
 
-	// Nothing sent: the record as it is, updated_at untouched.
-	clk.now = clk.now.Add(time.Hour)
-	c.Patch("/api/products/1", map[string]any{}).Want(200).JSON(&got)
-	if !reflect.DeepEqual(got, lamp) {
-		t.Fatalf("PATCH {} answered %+v, want %+v", got, lamp)
-	}
-	unchanged(lamp)
-	// Its own name again is no violation; two fields write two.
-	c.Patch("/api/products/1", map[string]any{"name": "Lamp", "status": "draft"}).Want(200).JSON(&got)
-	if got.Name != "Lamp" || got.Status != "draft" || got.Price != 5 || got.UpdatedAt != clk.now {
-		t.Fatalf("PATCH two fields answered %+v", got)
-	}
+		// 4. A name another record has is a 422 on name.
+		if e := c.Patch("/api/products/1", map[string]any{"name": "Desk"}).Want(422).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"name": "This is already taken."}) {
+			t.Fatalf("PATCH a taken name: %+v", e)
+		}
+		unchanged(lamp)
+		unchanged(desk)
+
+		// Nothing sent: the record as it is, updated_at untouched.
+		clk.now = clk.now.Add(time.Hour)
+		c.Patch("/api/products/1", map[string]any{}).Want(200).JSON(&got)
+		if !reflect.DeepEqual(got, lamp) {
+			t.Fatalf("PATCH {} answered %+v, want %+v", got, lamp)
+		}
+		unchanged(lamp)
+		// Its own name again is no violation; two fields write two.
+		c.Patch("/api/products/1", map[string]any{"name": "Lamp", "status": "draft"}).Want(200).JSON(&got)
+		if got.Name != "Lamp" || got.Status != "draft" || got.Price != 5 || got.UpdatedAt != clk.now {
+			t.Fatalf("PATCH two fields answered %+v", got)
+		}
+	})
 }
 
 func TestResourceOptions(t *testing.T) {

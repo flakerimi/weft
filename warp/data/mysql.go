@@ -19,8 +19,8 @@ func (mysql) quote(name string) string {
 	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 }
 
-func (mysql) columnType(k kind) string {
-	switch k {
+func (mysql) columnType(c *column) string {
+	switch c.kind {
 	case kindInteger:
 		return "BIGINT"
 	case kindBool:
@@ -32,11 +32,20 @@ func (mysql) columnType(k kind) string {
 	case kindBlob:
 		return "LONGBLOB"
 	}
-	return "VARCHAR(255)"
+	if mysqlUsesVarchar(c) {
+		return "VARCHAR(255)"
+	}
+	return "LONGTEXT"
 }
 
-func (mysql) zero(k kind) string {
-	switch k {
+func mysqlUsesVarchar(c *column) bool {
+	return c.unique || c.sort || c.filter || (c.max > 0 && c.max <= 255)
+}
+
+func (mysql) columnCollate(*column) string { return "" }
+
+func (mysql) zero(c *column) string {
+	switch c.kind {
 	case kindInteger, kindBool, kindReal:
 		return "0"
 	case kindBlob:
@@ -44,17 +53,24 @@ func (mysql) zero(k kind) string {
 	case kindTime:
 		return "'0001-01-01 00:00:00.000000'"
 	}
-	return "''"
+	if mysqlUsesVarchar(c) {
+		return "''"
+	}
+	return "('')"
 }
 
 func (mysql) idColumn() string {
 	return "BIGINT AUTO_INCREMENT PRIMARY KEY"
 }
 
+func (mysql) tableOptions() string {
+	return " DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"
+}
+
 const mysqlTimeLayout = "2006-01-02 15:04:05.000000"
 
 func (mysql) timeValue(t time.Time) any {
-	return t.UTC().Format(mysqlTimeLayout)
+	return t.UTC().Truncate(time.Microsecond).Format(mysqlTimeLayout)
 }
 
 func (mysql) scanTime(src any) (time.Time, error) {
@@ -115,16 +131,18 @@ func normalizeMySQLType(dataType, colType string) string {
 	switch {
 	case ct == "tinyint(1)" || dt == "bool" || dt == "boolean":
 		return "TINYINT(1)"
-	case dt == "bigint" || dt == "int" || dt == "integer" || dt == "smallint" || dt == "mediumint" || dt == "tinyint":
+	case dt == "bigint":
 		return "BIGINT"
-	case dt == "double" || dt == "float" || dt == "real" || dt == "decimal" || dt == "numeric":
+	case dt == "double":
 		return "DOUBLE"
-	case dt == "datetime" || dt == "timestamp":
+	case dt == "datetime":
 		return "DATETIME(6)"
-	case dt == "longblob" || dt == "blob" || dt == "mediumblob" || dt == "tinyblob" || dt == "varbinary" || dt == "binary":
+	case dt == "longblob":
 		return "LONGBLOB"
-	case dt == "varchar" || dt == "text" || dt == "longtext" || dt == "mediumtext" || dt == "tinytext" || dt == "char":
+	case ct == "varchar(255)":
 		return "VARCHAR(255)"
+	case dt == "longtext":
+		return "LONGTEXT"
 	}
 	return strings.ToUpper(colType)
 }
@@ -228,22 +246,27 @@ func (mysql) outsideTx(ctx context.Context, conn *sql.Conn) bool {
 	return inTx == 0
 }
 
-func (mysql) dsn(url string) (dsn, file string, memory bool, notes []string) {
+func (mysql) dsn(url string) (dsn, file string, memory bool, notes []string, err error) {
 	dsn = url
-	if rest, ok := strings.CutPrefix(url, "mysql://"); ok {
-		if u, err := neturl.Parse(url); err == nil && u.Host != "" {
-			user := ""
-			if u.User != nil {
-				user = u.User.String() + "@"
-			}
-			q := ""
-			if u.RawQuery != "" {
-				q = "?" + u.RawQuery
-			}
-			dsn = user + "tcp(" + u.Host + ")" + u.Path + q
-		} else {
-			dsn = rest
+	if strings.HasPrefix(url, "mysql://") {
+		u, err := neturl.Parse(url)
+		if err != nil || u.Host == "" {
+			return "", "", false, nil, fmt.Errorf("DB_URL %s is not a valid MySQL URL; write it like mysql://user:pass@127.0.0.1:3306/dbname.", redactURL(url))
 		}
+		user := ""
+		if u.User != nil {
+			uname := u.User.Username()
+			if pass, hasPass := u.User.Password(); hasPass {
+				user = uname + ":" + pass + "@"
+			} else {
+				user = uname + "@"
+			}
+		}
+		q := ""
+		if u.RawQuery != "" {
+			q = "?" + u.RawQuery
+		}
+		dsn = user + "tcp(" + u.Host + ")" + u.Path + q
 	}
 	base, query, _ := strings.Cut(dsn, "?")
 	vals, _ := neturl.ParseQuery(query)
@@ -253,10 +276,10 @@ func (mysql) dsn(url string) (dsn, file string, memory bool, notes []string) {
 	vals.Set("parseTime", "true")
 	vals.Set("loc", "UTC")
 	vals.Set("multiStatements", "false")
-	if vals.Get("collation") == "" {
-		vals.Set("collation", "utf8mb4_bin")
+	if vals.Get("innodb_lock_wait_timeout") == "" {
+		vals.Set("innodb_lock_wait_timeout", "5")
 	}
-	return base + "?" + vals.Encode(), "", false, nil
+	return base + "?" + vals.Encode(), "", false, nil, nil
 }
 
 func (mysql) readOnly(string) bool { return false }
@@ -282,15 +305,41 @@ func (mysql) probeWrite(ctx context.Context, q querier) error {
 	return nil
 }
 
+var mysqlLikeEscapes = strings.NewReplacer(`!`, `!!`, `%`, `!%`, `_`, `!_`)
+
 func (d mysql) contains(name string, n int) string {
-	return "LOWER(" + d.quote(name) + ") LIKE LOWER(" + d.placeholder(n) + `) ESCAPE '\\'`
+	return "LOWER(" + d.quote(name) + ") LIKE LOWER(" + d.placeholder(n) + ") ESCAPE '!'"
 }
 
 func (mysql) containsText(s string) string {
-	return "%" + likeEscapes.Replace(s) + "%"
+	return "%" + mysqlLikeEscapes.Replace(s) + "%"
 }
 
 func (mysql) supportsReturning() bool { return false }
+
+func (mysql) supportsPartialUniqueIndex() bool { return false }
+
+func (mysql) migrateLock(ctx context.Context, db *sql.DB, _ *sql.Tx) (func(), error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var got sql.NullInt64
+	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK('warp_migrate', 30)").Scan(&got); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if !got.Valid || got.Int64 != 1 {
+		conn.Close()
+		return nil, errors.New("Error 1205: Lock wait timeout exceeded; try restarting transaction")
+	}
+	return func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn.ExecContext(c, "DO RELEASE_LOCK('warp_migrate')")
+		conn.Close()
+	}, nil
+}
 
 func (d mysql) dropIndexSQL(table, name string) string {
 	return "DROP INDEX " + d.quote(name) + " ON " + d.quote(table)

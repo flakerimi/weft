@@ -164,6 +164,19 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	}
 	rec := rv.FieldByIndex(s.t.record).Addr().Interface().(*Record)
 	rec.ID, rec.CreatedAt, rec.UpdatedAt = id, now, now
+	for _, c := range cols {
+		if !c.auto && c.kind == kindTime {
+			fv := rv.FieldByIndex(c.index)
+			if fv.Kind() == reflect.Pointer {
+				if !fv.IsNil() {
+					tr := fv.Elem().Interface().(time.Time).Truncate(time.Microsecond)
+					fv.Set(reflect.ValueOf(&tr))
+				}
+			} else {
+				fv.Set(reflect.ValueOf(fv.Interface().(time.Time).Truncate(time.Microsecond)))
+			}
+		}
+	}
 	if s.t.soft {
 		if c := s.t.col("deleted_at"); c != nil {
 			rv.FieldByIndex(c.index).SetZero()

@@ -37,7 +37,7 @@ func (t *table) isOwnUniqueIndex(d dialect, info indexInfo, col string) bool {
 	if !t.soft {
 		return !info.partial && slices.Equal(info.columns, []string{col})
 	}
-	if !d.supportsReturning() { // MySQL uses (col, deleted_flag)
+	if !d.supportsPartialUniqueIndex() { // MySQL uses (col, deleted_flag)
 		return !info.partial && slices.Equal(info.columns, []string{col, deletedFlagColumn})
 	}
 	return info.partial && slices.Equal(info.columns, []string{col})
@@ -59,7 +59,7 @@ func (t *table) ownUniqueColumn(d dialect, name string, info indexInfo) (string,
 		}
 		return col, true
 	}
-	if !d.supportsReturning() {
+	if !d.supportsPartialUniqueIndex() {
 		if info.partial || !slices.Equal(info.columns, []string{col, deletedFlagColumn}) {
 			return "", false
 		}

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -35,6 +36,7 @@ type column struct {
 	null      bool   // a pointer: NULL is nil
 	unique    bool   // the rule unique: a unique index
 	auto      bool   // id, created_at or updated_at, which the store sets
+	max       int    // warp:"max=N" on text, 0 when unset
 	title     bool   // data:"title": names the record in Ref.Name
 	belongsTo string // data:"belongs_to=<table>": foreign key to table
 	// What the column takes part in, in a list: its data tag, read by listTag.
@@ -190,11 +192,20 @@ func (w *walker) walk(rt reflect.Type, prefix []int) {
 		}
 		c := &column{name: name, field: at, index: index, kind: k, null: null, auto: rt == recordType || rt == softRecordType}
 		for part := range strings.SplitSeq(f.Tag.Get("warp"), ",") {
-			if strings.TrimSpace(part) == "unique" {
+			part = strings.TrimSpace(part)
+			if part == "unique" {
 				c.unique = true
+			} else if rawMax, ok := strings.CutPrefix(part, "max="); ok && k == kindText {
+				if n, err := strconv.Atoi(rawMax); err == nil && n > 0 {
+					c.max = n
+				}
 			}
 		}
 		w.listTag(c, f)
+		if c.kind == kindText && c.max > 255 && (c.unique || c.sort || c.filter) {
+			w.fail("%s has max=%d with unique, sort or filter, which MySQL keeps in VARCHAR(255); use max=255 or less, or remove unique, sort and filter.", at, c.max)
+			continue
+		}
 		if other := w.owners[name]; other != nil {
 			switch {
 			case other.auto:
@@ -244,9 +255,9 @@ func (t *table) definition(d dialect, c *column) string {
 	if c.name == "id" && c.auto {
 		return d.quote(c.name) + " " + d.idColumn()
 	}
-	def := d.quote(c.name) + " " + d.columnType(c.kind)
+	def := d.quote(c.name) + " " + d.columnType(c) + d.columnCollate(c)
 	if !c.null {
-		def += " NOT NULL DEFAULT " + d.zero(c.kind)
+		def += " NOT NULL DEFAULT " + d.zero(c)
 	}
 	return def
 }
@@ -261,7 +272,7 @@ func (t *table) createSQL(d dialect) string {
 			defs = append(defs, my.deletedFlagDef())
 		}
 	}
-	return "CREATE TABLE " + d.quote(t.name) + " (" + strings.Join(defs, ", ") + ")"
+	return "CREATE TABLE " + d.quote(t.name) + " (" + strings.Join(defs, ", ") + ")" + d.tableOptions()
 }
 
 func (t *table) addColumnSQL(d dialect, c *column) string {
@@ -274,7 +285,7 @@ func (t *table) indexName(c *column) string { return t.name + "_" + c.name + "_u
 // uniqueIndexSQL makes the unique index on c, unless one of its name exists,
 // which migrate has checked is this one.
 func (t *table) uniqueIndexSQL(d dialect, c *column) string {
-	if !d.supportsReturning() {
+	if !d.supportsPartialUniqueIndex() {
 		if t.soft {
 			return "CREATE UNIQUE INDEX " + d.quote(t.indexName(c)) + " ON " + d.quote(t.name) + " (" + d.quote(c.name) + ", " + d.quote(deletedFlagColumn) + ")"
 		}
@@ -511,14 +522,15 @@ type querier interface {
 // url names the database in its sentences.
 func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url string) ([]string, error) {
 	tables = orderTablesForMigration(tables)
+	safeURL := redactURL(url)
 	raw := func(err error) error {
 		if d.busy(err) {
-			return fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", url)
+			return fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", safeURL)
 		}
 		if d.cannotWrite(err) {
-			return fmt.Errorf("the database at %s cannot be written (%v); let the app write the file and its folder, and take mode=ro out of DB_URL.", url, err)
+			return fmt.Errorf("the database at %s cannot be written (%v); let the app write the file and its folder, and take mode=ro out of DB_URL.", safeURL, err)
 		}
-		return fmt.Errorf("the database at %s could not be brought up to date (%v); look at the error in brackets and start again.", url, err)
+		return fmt.Errorf("the database at %s could not be brought up to date (%v); look at the error in brackets and start again.", safeURL, err)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -530,6 +542,11 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 	if err := d.probeWrite(ctx, tx); err != nil {
 		return nil, raw(err)
 	}
+	unlock, err := d.migrateLock(ctx, db, tx)
+	if err != nil {
+		return nil, raw(err)
+	}
+	defer unlock()
 
 	type step struct {
 		t     *table
@@ -538,6 +555,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 	}
 	var steps []step
 	var notes []string
+	added := map[*column]bool{}
 	for _, t := range tables {
 		have, err := d.columns(ctx, tx, t.name)
 		if err != nil {
@@ -551,10 +569,11 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 			switch {
 			case len(have) == 0:
 			case !ok:
+				added[c] = true
 				steps = append(steps, step{t, t.addColumnSQL(d, c), c})
-			case !strings.EqualFold(info.typ, d.columnType(c.kind)):
+			case !strings.EqualFold(info.typ, d.columnType(c)):
 				return nil, fmt.Errorf("table %s has column %s as %s, and %s needs %s; change the field back, or alter the column yourself, since Warp never changes or drops a column.",
-					t.name, c.name, info.typ, c.field, d.columnType(c.kind))
+					t.name, c.name, info.typ, c.field, d.columnType(c))
 			case c.null && info.notNull:
 				return nil, fmt.Errorf("table %s has column %s as NOT NULL, and %s may be empty (it is a pointer); make the field a plain value, or alter the column yourself.",
 					t.name, c.name, c.field)
@@ -606,17 +625,42 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 			case err != nil:
 				return nil, raw(err)
 			case !ok:
+				if len(have) > 0 {
+					if added[c] && !c.null {
+						var n int
+						q := "SELECT count(*) FROM " + d.quote(t.name)
+						if t.soft {
+							q += " WHERE " + d.quote("deleted_at") + " IS NULL"
+						}
+						if err := tx.QueryRowContext(ctx, q).Scan(&n); err != nil {
+							return nil, raw(err)
+						}
+						if n >= 2 {
+							return nil, fmt.Errorf("table %s has rows and gains column %s, which they would all hold empty, so %s cannot be unique; make the field a pointer so that rows without a value hold NULL, or add the column and fill it in yourself before starting.", t.name, c.name, c.field)
+						}
+					} else if !added[c] {
+						var dup int
+						q := "SELECT 1 FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + " IS NOT NULL"
+						if t.soft {
+							q += " AND " + d.quote("deleted_at") + " IS NULL"
+						}
+						q += " GROUP BY " + d.quote(c.name) + " HAVING count(*) > 1 LIMIT 1"
+						err := tx.QueryRowContext(ctx, q).Scan(&dup)
+						if err == nil {
+							return nil, fmt.Errorf("table %s has the same %s twice or more, so %s cannot be unique; make the values differ, make the field a pointer so that rows without a value hold NULL, or remove the rule.", t.name, c.name, c.field)
+						}
+						if err != sql.ErrNoRows {
+							return nil, raw(err)
+						}
+					}
+				}
 				steps = append(steps, step{t: t, sql: t.uniqueIndexSQL(d, c)})
 			case !t.isOwnUniqueIndex(d, info, c.name):
 				return nil, fmt.Errorf("table %s has an index %s that does not cover column %s; rename or drop that index yourself, since Warp never changes one.", t.name, name, c.name)
 			}
 		}
 	}
-	added := map[*column]bool{}
 	for _, st := range steps {
-		if st.added != nil {
-			added[st.added] = true
-		}
 		if _, err := tx.ExecContext(ctx, st.sql); err != nil {
 			if name, ok := d.uniqueColumn(err, st.t.name); ok {
 				if c := st.t.col(name); c != nil && added[c] {

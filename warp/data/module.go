@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,7 +145,8 @@ func (db *DB) SetClock(now func() time.Time) {
 	db.clock = now
 }
 
-// now is the time by the clock, in UTC.
+// now is the time by the clock, in UTC, truncated to microseconds so that
+// SQLite, PostgreSQL and MySQL keep identical precision.
 func (db *DB) now() time.Time {
 	db.mu.Lock()
 	clock := db.clock
@@ -152,7 +154,7 @@ func (db *DB) now() time.Time {
 	if clock == nil {
 		clock = time.Now
 	}
-	return clock().UTC()
+	return clock().UTC().Truncate(time.Microsecond)
 }
 
 // handle returns the open database and its dialect, nil before start.
@@ -287,15 +289,19 @@ func (db *DB) open(ctx context.Context) error {
 	if url == "" {
 		return errors.New("DB_URL is not set; add DB_URL=file:data/app.db to .env.")
 	}
+	safeURL := redactURL(url)
 	cannot := func(err error) error {
-		return fmt.Errorf("the database at %s cannot be opened (%v); check DB_URL in .env.", url, err)
+		return fmt.Errorf("the database at %s cannot be opened (%v); check DB_URL in .env.", safeURL, err)
 	}
 	if driver == "sqlite" {
 		if path, query, _ := strings.Cut(url, "?"); path == "file:" && !strings.Contains("&"+query+"&", "&mode=memory&") {
 			return errors.New("DB_URL is file: with no file name, which SQLite opens as a temporary database lost when the app stops; name a file, as file:data/app.db, or write :memory: for a database in memory.")
 		}
 	}
-	dsn, file, memory, notes := d.dsn(url)
+	dsn, file, memory, notes, err := d.dsn(url)
+	if err != nil {
+		return err
+	}
 	for _, note := range notes {
 		slog.Warn("data: " + note)
 	}
@@ -326,7 +332,7 @@ func (db *DB) open(ctx context.Context) error {
 	if err := ping(ctx, conn, d); err != nil {
 		conn.Close()
 		if d.busy(err) {
-			return fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", url)
+			return fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", safeURL)
 		}
 		return cannot(err)
 	}
@@ -346,6 +352,37 @@ func (db *DB) open(ctx context.Context) error {
 	db.sql, db.dialect = conn, d
 	db.mu.Unlock()
 	return nil
+}
+
+// redactURL masks the password in a database URL or MySQL DSN before it is
+// written into an error message or log line.
+func redactURL(raw string) string {
+	if strings.Contains(raw, "://") {
+		if u, err := neturl.Parse(raw); err == nil && u.User != nil {
+			if _, hasPass := u.User.Password(); hasPass {
+				return u.Redacted()
+			}
+		}
+		// Fallback for an invalid URL that still contains user:pass@ before the host.
+		scheme, rest, _ := strings.Cut(raw, "://")
+		if at := strings.IndexByte(rest, '@'); at >= 0 {
+			if colon := strings.IndexByte(rest[:at], ':'); colon >= 0 {
+				return scheme + "://" + rest[:colon] + ":xxxxx" + rest[at:]
+			}
+		}
+		return raw
+	}
+	// Go MySQL DSN form: user:password@tcp(host:port)/dbname?params
+	if tcpIdx := strings.Index(raw, "@tcp("); tcpIdx >= 0 {
+		if colon := strings.IndexByte(raw[:tcpIdx], ':'); colon >= 0 {
+			return raw[:colon] + ":xxxxx" + raw[tcpIdx:]
+		}
+	} else if at := strings.LastIndexByte(raw, '@'); at >= 0 && !strings.HasPrefix(raw, "file:") {
+		if colon := strings.IndexByte(raw[:at], ':'); colon >= 0 {
+			return raw[:colon] + ":xxxxx" + raw[at:]
+		}
+	}
+	return raw
 }
 
 func (db *DB) close() error {

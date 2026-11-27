@@ -2,262 +2,249 @@ package dbtest
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/data"
-	"github.com/flakerimi/weft/warp/warptest"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-func pgShop[T any](t *testing.T, vars map[string]string) (*warptest.Client, *data.Store[T]) {
-	t.Helper()
-	var s *data.Store[T]
-	c := warptest.New(t, vars, data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[T](db, "products") }})
-	return c, s
+func TestTextCaseAccentsSpacesAndLongTextAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type Word struct {
+			data.Record
+			Name string `json:"name" warp:"required,unique" data:"sort,search,filter"`
+			Body string `json:"body"` // no max, not unique/sort/filter -> LONGTEXT on MySQL, TEXT on SQLite/PG
+		}
+		_, s := shopAt[Word](t, vars)
+
+		// Long text > 255 characters (1000 chars) round-trips without error.
+		longBody := strings.Repeat("0123456789", 100)
+		for _, w := range []Word{
+			{Name: "apple", Body: longBody},
+			{Name: "Apple"},
+			{Name: "APPLE"},
+			{Name: "Ápple"},
+			{Name: "apple "}, // trailing space is distinct (NO PAD)
+			{Name: "banana"},
+			{Name: "Banana"},
+			{Name: "eclair"},
+			{Name: "Éclair"},
+			{Name: "ñandu"},
+			{Name: "Ñu"},
+			{Name: `O'Brien"; DROP TABLE words; --`},
+		} {
+			if err := s.Create(ctx, &w); err != nil {
+				t.Fatalf("Create(%q) = %v", w.Name, err)
+			}
+		}
+
+		// A true duplicate is still refused with 422 on name.
+		var we *warp.Error
+		if err := s.Create(ctx, &Word{Name: "apple"}); !errors.As(err, &we) || we.Status != 422 || we.Fields["name"] != "This is already taken." {
+			t.Fatalf("duplicate Create(apple) = %v", err)
+		}
+		if err := s.Create(ctx, &Word{Name: "apple "}); !errors.As(err, &we) || we.Status != 422 || we.Fields["name"] != "This is already taken." {
+			t.Fatalf("duplicate Create('apple ') = %v", err)
+		}
+
+		// Long body round-tripped intact.
+		gotApple, ok, err := s.First(ctx, "name", "apple")
+		if err != nil || !ok || gotApple.Body != longBody {
+			t.Fatalf("First(apple) body len=%d, ok=%v, err=%v", len(gotApple.Body), ok, err)
+		}
+		// Trailing spaces and case do not collide in First or Filter.
+		if _, ok, err := s.First(ctx, "name", "banana  "); err != nil || ok {
+			t.Fatalf("First('banana  ') matched: ok=%v, err=%v", ok, err)
+		}
+		if _, ok, err := s.First(ctx, "name", "BANANA"); err != nil || ok {
+			t.Fatalf("First('BANANA') matched: ok=%v, err=%v", ok, err)
+		}
+		if l, err := s.List(ctx, data.Query{Filter: map[string]string{"name": "BANANA"}}); err != nil || l.Total != 0 {
+			t.Fatalf("Filter(name=BANANA) = %d, %v; want 0", l.Total, err)
+		}
+
+		// Search q=ñ finds ñandu (and Ñu on PG/MySQL), never Banana.
+		l, err := s.List(ctx, data.Query{Q: "ñ", Sort: "id"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, it := range l.Items {
+			names = append(names, it.Name)
+		}
+		wantTilde := []string{"ñandu", "Ñu"}
+		if vars["DB_DRIVER"] == "sqlite" {
+			wantTilde = []string{"ñandu"}
+		}
+		if !reflect.DeepEqual(names, wantTilde) {
+			t.Fatalf("List(Q=ñ) = %q, want %q", names, wantTilde)
+		}
+
+		// Search q=eclair finds eclair only, never Éclair.
+		l, err = s.List(ctx, data.Query{Q: "eclair", Sort: "id"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = nil
+		for _, it := range l.Items {
+			names = append(names, it.Name)
+		}
+		if !reflect.DeepEqual(names, []string{"eclair"}) {
+			t.Fatalf("List(Q=eclair) = %q, want [\"eclair\"]", names)
+		}
+
+		// Code-point ordering (Sort="name"): ASCII uppercase ('A','B','O')
+		// comes before ASCII lowercase ('a','b','e'), which comes before
+		// non-ASCII ('Á','É','Ñ','ñ') across SQLite, PostgreSQL (pg_c_utf8)
+		// and MySQL (utf8mb4_0900_bin).
+		l, err = s.List(ctx, data.Query{Sort: "name", PerPage: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = nil
+		for _, it := range l.Items {
+			names = append(names, it.Name)
+		}
+		wantOrder := []string{
+			"APPLE",
+			"Apple",
+			"Banana",
+			`O'Brien"; DROP TABLE words; --`,
+			"apple",
+			"apple ",
+			"banana",
+			"eclair",
+			"Ápple",
+			"Éclair",
+			"Ñu",
+			"ñandu",
+		}
+		if !reflect.DeepEqual(names, wantOrder) {
+			t.Fatalf("Sort=name on %s:\ngot  %q\nwant %q", vars["DB_DRIVER"], names, wantOrder)
+		}
+	})
 }
 
-func TestPostgresStoreCRUDAndTypes(t *testing.T) {
+func TestConcurrentMigrateAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type ItemA struct {
+			data.Record
+			Name string `json:"name" warp:"unique"`
+		}
+		type ItemB struct {
+			data.SoftRecord
+			Code string `json:"code" warp:"unique"`
+			Note string `json:"note"`
+		}
+		const n = 4
+		start := make(chan struct{})
+		errs := make([]error, n)
+		apps := make([]*warp.App, n)
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Go(func() {
+				app := warp.New(warp.ConfigFrom(vars))
+				app.Use(data.Module(), stores{"shop", func(db *data.DB) {
+					data.NewStore[ItemA](db, "items_a")
+					data.NewStore[ItemB](db, "items_b")
+				}})
+				<-start
+				errs[i] = app.Start(ctx)
+				apps[i] = app
+			})
+		}
+		close(start)
+		wg.Wait()
+		for i, a := range apps {
+			if a != nil {
+				a.Stop(ctx)
+			}
+			if errs[i] != nil {
+				t.Fatalf("app %d Start = %v", i, errs[i])
+			}
+		}
+	})
+}
+
+func TestPostgresRowLockTimeoutIsUnavailable(t *testing.T) {
 	vars := pgEnv(t)
+	c, s := shopAt[Product](t, vars)
+	db := data.For(c.App)
+	p := Product{Name: "Lamp", Price: 10}
+	if err := s.Create(ctx, &p); err != nil {
+		t.Fatal(err)
+	}
+
+	locked, release := make(chan struct{}), make(chan struct{})
+	var holderWg sync.WaitGroup
+	holderWg.Go(func() {
+		_ = db.Tx(ctx, func(txCtx context.Context) error {
+			var id int64
+			if err := db.QueryRow(txCtx, `SELECT "id" FROM "products" WHERE "id" = $1 FOR UPDATE`, p.ID).Scan(&id); err != nil {
+				return err
+			}
+			close(locked)
+			<-release
+			return nil
+		})
+	})
+	<-locked
+	began := time.Now()
+	_, err := s.Update(ctx, p.ID, &Product{Price: 20}, []string{"price"})
+	took := time.Since(began)
+	close(release)
+	holderWg.Wait()
+
+	var we *warp.Error
+	if !errors.As(err, &we) || we.Status != 503 || we.Message != "The database is busy; try again in a moment." {
+		t.Fatalf("Update under held row lock = %v (after %v), want 503", err, took)
+	}
+}
+
+func TestPostgresTypeMismatchRefusesTimestampWithoutTimeZone(t *testing.T) {
+	vars := pgEnv(t)
+	rawDB, err := sql.Open("pgx", vars["DB_URL"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(`CREATE TABLE "events" ("id" BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(), "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(), "at" TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW())`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
 	type Event struct {
 		data.Record
-		Name  string     `json:"name" warp:"required,unique"`
-		Price float64    `json:"price"`
-		At    time.Time  `json:"at"`
-		Ends  *time.Time `json:"ends"`
-		Notes *string    `json:"notes"`
-		Blob  []byte     `json:"blob"`
-		Live  bool       `json:"live"`
-		Small int8       `json:"small"`
-		Big   uint64     `json:"big"`
-	}
-	var s *data.Store[Event]
-	var db *data.DB
-	warptest.New(t, vars, data.Module(), stores{"events", func(d *data.DB) { db, s = d, data.NewStore[Event](d, "events") }})
-	cet := time.FixedZone("CET", 3600)
-	cl := &clock{time.Date(2026, 11, 25, 10, 0, 0, 123456000, cet)}
-	db.SetClock(cl.Now)
-
-	e := Event{Name: "launch", Price: 19.5, At: time.Date(2026, 12, 1, 9, 0, 0, 1000, cet), Live: true, Small: -5, Big: 1 << 40}
-	if err := s.Create(ctx, &e); err != nil {
-		t.Fatal(err)
-	}
-	wantCreated := time.Date(2026, 11, 25, 9, 0, 0, 123456000, time.UTC)
-	if e.ID != 1 || !e.CreatedAt.Equal(wantCreated) || !e.UpdatedAt.Equal(wantCreated) {
-		t.Fatalf("Create set %+v", e.Record)
-	}
-
-	got, err := s.Get(ctx, e.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.At = e.At.UTC()
-	e.Blob = []byte{}
-	if !reflect.DeepEqual(got, e) {
-		t.Fatalf("Get =\n%+v\nwant\n%+v", got, e)
-	}
-
-	// First and Count.
-	first, ok, err := s.First(ctx, "name", "launch")
-	if err != nil || !ok || !reflect.DeepEqual(first, e) {
-		t.Fatalf("First = %+v, %v, %v", first, ok, err)
-	}
-	if n, err := s.Count(ctx); err != nil || n != 1 {
-		t.Fatalf("Count = %d, %v", n, err)
-	}
-
-	// Update writes only named fields.
-	cl.now = cl.now.Add(time.Hour)
-	ends, notes := time.Date(2027, 1, 1, 0, 0, 0, 0, cet), "bring cake"
-	change := Event{Name: "ignored", Price: 42, Ends: &ends, Notes: &notes, Blob: []byte{0, 1, 2}, Live: false}
-	updated, err := s.Update(ctx, e.ID, &change, []string{"price", "ends", "notes", "blob"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if updated.Name != "launch" || updated.Price != 42 || !updated.Live || updated.Ends == nil || !updated.Ends.Equal(ends.UTC()) ||
-		updated.Notes == nil || *updated.Notes != notes || string(updated.Blob) != "\x00\x01\x02" {
-		t.Fatalf("Update = %+v", updated)
-	}
-
-	// Unique violation is 422 on name.
-	dup := Event{Name: "launch"}
-	err = s.Create(ctx, &dup)
-	var we *warp.Error
-	if !errors.As(err, &we) || we.Status != 422 || we.Fields["name"] != "This is already taken." {
-		t.Fatalf("duplicate Create = %#v", err)
-	}
-
-	// Delete and 404 after delete.
-	if err := s.Delete(ctx, e.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Get(ctx, e.ID); !isNotFound(err) {
-		t.Fatalf("Get after Delete = %v", err)
-	}
-	if err := s.Delete(ctx, e.ID); !isNotFound(err) {
-		t.Fatalf("second Delete = %v", err)
-	}
-}
-
-func TestPostgresListAndWildcards(t *testing.T) {
-	vars := pgEnv(t)
-	_, s := pgShop[Item](t, vars)
-	makeItems(t, s)
-
-	l := listOf(t, s, data.Query{Q: "item 1", Filter: map[string]string{"status": "live"}, Sort: "-price", Page: 2, PerPage: 2})
-	if got := idsOf(l); !reflect.DeepEqual(got, []int64{12}) || l.Total != 3 {
-		t.Fatalf("List = %v (total %d), want [12] (3)", got, l.Total)
-	}
-
-	// Wildcards in search are taken literally.
-	vars2 := pgEnv(t)
-	_, s2 := pgShop[Item](t, vars2)
-	for _, name := range []string{"50% off", "500 off", "a_b", "axb", `back\slash`, `backslash`} {
-		if err := s2.Create(ctx, &Item{Name: name}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for q, want := range map[string][]string{
-		"%":   {"50% off"},
-		"_":   {"a_b"},
-		`\`:   {`back\slash`},
-		"OFF": {"50% off", "500 off"},
-	} {
-		res := listOf(t, s2, data.Query{Q: q, Sort: "id"})
-		got := []string{}
-		for _, it := range res.Items {
-			got = append(got, it.Name)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("q=%q: got %q, want %q", q, got, want)
-		}
-	}
-}
-
-func TestPostgresMigrateAndTx(t *testing.T) {
-	vars := pgEnv(t)
-	type V1 struct {
-		data.Record
-		Name string `json:"name" warp:"unique"`
-	}
-	c1, s1 := pgShop[V1](t, vars)
-	if err := s1.Create(ctx, &V1{Name: "Lamp"}); err != nil {
-		t.Fatal(err)
-	}
-	c1.App.Stop(ctx)
-
-	// Add columns and drop unique rule on name.
-	type V2 struct {
-		data.Record
-		Name  string  `json:"name"`
-		Price float64 `json:"price"`
-		Code  *string `json:"code" warp:"unique"`
-	}
-	c2, s2 := pgShop[V2](t, vars)
-	lamp, err := s2.Get(ctx, 1)
-	if err != nil || lamp.Name != "Lamp" || lamp.Price != 0 || lamp.Code != nil {
-		t.Fatalf("Get after migrate = %+v, %v", lamp, err)
-	}
-	// Duplicate Name now allowed because unique index was dropped.
-	if err := s2.Create(ctx, &V2{Name: "Lamp", Price: 10}); err != nil {
-		t.Fatalf("Create duplicate Name after dropping unique = %v", err)
-	}
-	// Transaction commit and rollback.
-	db := data.For(c2.App)
-	_ = db.Tx(ctx, func(ctx context.Context) error {
-		if err := s2.Create(ctx, &V2{Name: "RolledBack"}); err != nil {
-			return err
-		}
-		return errors.New("rollback")
-	})
-	if n, err := s2.Count(ctx); err != nil || n != 2 {
-		t.Fatalf("Count after rollback = %d, %v; want 2", n, err)
-	}
-	c2.App.Stop(ctx)
-
-	// Type mismatch refuses start.
-	type Bad struct {
-		data.Record
-		Name  string `json:"name"`
-		Price string `json:"price"`
+		At time.Time `json:"at"`
 	}
 	app := warp.New(warp.ConfigFrom(vars))
-	app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[Bad](db, "products") }})
+	app.Use(data.Module(), stores{"events", func(db *data.DB) { data.NewStore[Event](db, "events") }})
 	err = app.Start(ctx)
-	want := `warp: module "data" could not migrate: table products has column price as DOUBLE PRECISION, and Bad.Price needs TEXT; change the field back, or alter the column yourself, since Warp never changes or drops a column.`
+	want := `warp: module "data" could not migrate: table events has column at as TIMESTAMP WITHOUT TIME ZONE, and Event.At needs TIMESTAMPTZ; change the field back, or alter the column yourself, since Warp never changes or drops a column.`
 	if err == nil || err.Error() != want {
-		t.Fatalf("Start on type mismatch = %v\nwant %s", err, want)
-	}
-
-	// Pointer over NOT NULL refuses start.
-	type PtrOverNotNull struct {
-		data.Record
-		Name  *string `json:"name"`
-		Price float64 `json:"price"`
-	}
-	app = warp.New(warp.ConfigFrom(vars))
-	app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[PtrOverNotNull](db, "products") }})
-	err = app.Start(ctx)
-	want = `warp: module "data" could not migrate: table products has column name as NOT NULL, and PtrOverNotNull.Name may be empty (it is a pointer); make the field a plain value, or alter the column yourself.`
-	if err == nil || err.Error() != want {
-		t.Fatalf("Start on pointer over NOT NULL = %v\nwant %s", err, want)
+		t.Fatalf("Start = %v\nwant %s", err, want)
 	}
 }
 
-func TestPostgresResourceAndFilterKinds(t *testing.T) {
+func TestPostgresWrongPasswordIsRedacted(t *testing.T) {
 	vars := pgEnv(t)
-	var s *data.Store[Priced]
-	c := warptest.New(t, vars, data.Module(), resourceModule[Priced]{&s, nil})
-	var lamp Priced
-	c.Post("/api/products", map[string]any{"name": "Lamp", "price": 10, "sale": 5}).Want(201).JSON(&lamp)
-	if lamp.ID != 1 {
-		t.Fatalf("created %+v", lamp)
+	badURL := strings.Replace(vars["DB_URL"], "weft:weft@", "weft:s3cret@", 1)
+	app := warp.New(warp.ConfigFrom(map[string]string{"DB_DRIVER": "postgres", "DB_URL": badURL}))
+	app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[Product](db, "products") }})
+	err := app.Start(ctx)
+	if err == nil {
+		app.Stop(ctx)
+		t.Fatal("Start with wrong password succeeded")
 	}
-	var updated Priced
-	c.Patch("/api/products/1", map[string]any{"sale": 4}).Want(200).JSON(&updated)
-	if updated.Price != 10 || updated.Sale != 4 {
-		t.Fatalf("updated %+v", updated)
-	}
-	if e := c.Patch("/api/products/1", map[string]any{"sale": 11}).Want(422).Error(); e.Fields["sale"] == "" {
-		t.Fatalf("sale > price = %+v", e)
-	}
-
-	// Filter kinds on Postgres.
-	type Gauge struct {
-		data.Record
-		Price float64   `json:"price" data:"filter"`
-		Count int       `json:"count" data:"filter"`
-		Live  bool      `json:"live" data:"filter"`
-		At    time.Time `json:"at" data:"filter"`
-		Code  *string   `json:"code" data:"filter"`
-	}
-	vars2 := pgEnv(t)
-	_, gs := pgShop[Gauge](t, vars2)
-	at := time.Date(2026, 11, 25, 9, 30, 0, 0, time.UTC)
-	code := "A1"
-	for _, g := range []Gauge{{Price: 1.5, Count: 3, Live: true, At: at, Code: &code}, {Price: 2, Count: 4}} {
-		if err := gs.Create(ctx, &g); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, q := range []struct {
-		key, val string
-		want     []int64
-	}{
-		{"price", "1.5", []int64{1}},
-		{"count", "4", []int64{2}},
-		{"live", "true", []int64{1}},
-		{"live", "0", []int64{2}},
-		{"at", "2026-11-25T10:30:00+01:00", []int64{1}},
-		{"code", "A1", []int64{1}},
-	} {
-		l, err := gs.List(ctx, data.Query{Filter: map[string]string{q.key: q.val}})
-		if err != nil || !reflect.DeepEqual(idsOf(l), q.want) {
-			t.Errorf("filter %s=%s: got %v, %v; want %v", q.key, q.val, idsOf(l), err, q.want)
-		}
+	if strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "weft:xxxxx@") {
+		t.Fatalf("Start error leaked password: %v", err)
 	}
 }

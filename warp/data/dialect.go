@@ -23,12 +23,16 @@ type dialect interface {
 	placeholder(n int) string
 	// quote writes name as a quoted identifier.
 	quote(name string) string
-	// columnType is the column type a field of kind k is kept in.
-	columnType(k kind) string
-	// zero is the literal default of a NOT NULL column of kind k.
-	zero(k kind) string
+	// columnType is the column type a field is kept in.
+	columnType(c *column) string
+	// columnCollate is the collation clause a column definition adds, or "".
+	columnCollate(c *column) string
+	// zero is the literal default of a NOT NULL column.
+	zero(c *column) string
 	// idColumn is the type and constraints of the id column.
 	idColumn() string
+	// tableOptions is the clause appended to CREATE TABLE, or "".
+	tableOptions() string
 	// timeValue is how a time is written; scanTime reads it back, in UTC.
 	timeValue(t time.Time) any
 	scanTime(src any) (time.Time, error)
@@ -57,9 +61,10 @@ type dialect interface {
 	outsideTx(ctx context.Context, conn *sql.Conn) bool
 	// dsn is the driver's name for url with the settings every connection
 	// needs, the database's file (none for memory), whether the database
-	// lives in memory, where one connection must hold it, and a sentence for
-	// each setting of url's that Warp's replaced.
-	dsn(url string) (dsn, file string, memory bool, notes []string)
+	// lives in memory, where one connection must hold it, a sentence for
+	// each setting of url's that Warp's replaced, and an error when url
+	// cannot be parsed.
+	dsn(url string) (dsn, file string, memory bool, notes []string, err error)
 	// readOnly reports whether url opens the database for reading alone.
 	readOnly(url string) bool
 	// cannotWrite reports whether err says the database cannot be written.
@@ -73,9 +78,16 @@ type dialect interface {
 	// containsText is the value contains takes for the text s, every wildcard
 	// in s escaped so that it is taken literally.
 	containsText(s string) string
-	// supportsReturning reports whether INSERT/UPDATE ... RETURNING and
-	// CREATE UNIQUE INDEX IF NOT EXISTS are supported.
+	// supportsReturning reports whether INSERT/UPDATE ... RETURNING is
+	// supported.
 	supportsReturning() bool
+	// supportsPartialUniqueIndex reports whether CREATE UNIQUE INDEX IF NOT
+	// EXISTS and partial unique indexes (WHERE deleted_at IS NULL) are
+	// supported.
+	supportsPartialUniqueIndex() bool
+	// migrateLock serialises concurrent startup migrations on db and returns
+	// a function to release any session lock held outside tx.
+	migrateLock(ctx context.Context, db *sql.DB, tx *sql.Tx) (unlock func(), err error)
 	// dropIndexSQL is the statement that drops the index named name on table.
 	dropIndexSQL(table, name string) string
 }
@@ -102,8 +114,8 @@ func (sqlite) placeholder(int) string { return "?" }
 
 func (sqlite) quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
-func (sqlite) columnType(k kind) string {
-	switch k {
+func (sqlite) columnType(c *column) string {
+	switch c.kind {
 	case kindInteger, kindBool:
 		return "INTEGER"
 	case kindReal:
@@ -114,8 +126,10 @@ func (sqlite) columnType(k kind) string {
 	return "TEXT" // text and times
 }
 
-func (d sqlite) zero(k kind) string {
-	switch k {
+func (sqlite) columnCollate(*column) string { return "" }
+
+func (d sqlite) zero(c *column) string {
+	switch c.kind {
 	case kindInteger, kindBool, kindReal:
 		return "0"
 	case kindBlob:
@@ -128,11 +142,13 @@ func (d sqlite) zero(k kind) string {
 
 func (sqlite) idColumn() string { return "INTEGER PRIMARY KEY AUTOINCREMENT" }
 
+func (sqlite) tableOptions() string { return "" }
+
 // timeLayout is RFC 3339 with all nine digits of the nanoseconds, so that
 // every time has one width and the text sorts as the times do.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
-func (sqlite) timeValue(t time.Time) any { return t.UTC().Format(timeLayout) }
+func (sqlite) timeValue(t time.Time) any { return t.UTC().Truncate(time.Microsecond).Format(timeLayout) }
 
 func (sqlite) scanTime(src any) (time.Time, error) {
 	var s string
@@ -621,7 +637,7 @@ func (sqlite) probeWrite(ctx context.Context, q querier) error {
 	return err
 }
 
-func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string) {
+func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string, err error) {
 	path, query, _ := strings.Cut(url, "?")
 	var kept []string
 	wait := busyTimeout
@@ -669,7 +685,7 @@ func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string) {
 	dsn = path + "?" + strings.Join(kept, "&")
 	values := "&" + query + "&"
 	if path == ":memory:" || path == "file::memory:" || path == "file:" || path == "" || strings.Contains(values, "&mode=memory&") {
-		return dsn, "", true, notes
+		return dsn, "", true, notes, nil
 	}
 	if rest, ok := strings.CutPrefix(path, "file:"); ok { // a URI, percent-escaped
 		path = strings.TrimPrefix(rest, "//") // file:///srv/app.db has no host
@@ -678,7 +694,7 @@ func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string) {
 		}
 		path = uriFile(path, runtime.GOOS == "windows")
 	}
-	return dsn, path, false, notes
+	return dsn, path, false, notes, nil
 }
 
 // uriFile is the file a file: URI's path names. On Windows SQLite reads a
@@ -704,5 +720,11 @@ var likeEscapes = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 func (sqlite) containsText(s string) string { return "%" + likeEscapes.Replace(s) + "%" }
 
 func (sqlite) supportsReturning() bool { return true }
+
+func (sqlite) supportsPartialUniqueIndex() bool { return true }
+
+func (sqlite) migrateLock(context.Context, *sql.DB, *sql.Tx) (func(), error) {
+	return func() {}, nil
+}
 
 func (d sqlite) dropIndexSQL(_, name string) string { return "DROP INDEX " + d.quote(name) }
