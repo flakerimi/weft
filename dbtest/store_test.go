@@ -259,7 +259,7 @@ func TestStartMistakes(t *testing.T) {
 		want string
 	}{
 		{map[string]string{"DB_URL": "file:x.db"}, `DB_DRIVER is not set; add DB_DRIVER=sqlite and DB_URL=file:data/app.db to .env.`},
-		{map[string]string{"DB_DRIVER": "oracle", "DB_URL": "file:x.db"}, `DB_DRIVER is "oracle", and this version of Warp speaks sqlite alone; set DB_DRIVER=sqlite in .env.`},
+		{map[string]string{"DB_DRIVER": "oracle", "DB_URL": "file:x.db"}, `DB_DRIVER is "oracle", and Warp speaks sqlite, postgres and mysql; set DB_DRIVER to one of those in .env.`},
 		{map[string]string{"DB_DRIVER": "sqlite", "DB_URL": "file:"}, `DB_URL is file: with no file name, which SQLite opens as a temporary database lost when the app stops; name a file, as file:data/app.db, or write :memory: for a database in memory.`},
 		{map[string]string{"DB_DRIVER": "sqlite"}, `DB_URL is not set; add DB_URL=file:data/app.db to .env.`},
 		{map[string]string{"DB_DRIVER": "sqlite", "DB_URL": "file:" + blocked + "?mode=ro"}, `the database at file:` + blocked + `?mode=ro cannot be opened (`},

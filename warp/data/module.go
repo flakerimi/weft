@@ -221,22 +221,43 @@ func (db *DB) open(ctx context.Context) error {
 
 	cfg := db.app.Config()
 	driver, url := cfg.Get("DB_DRIVER"), cfg.Get("DB_URL")
-	switch {
-	case driver == "":
+	var d dialect
+	sqlDriver := driver
+	switch driver {
+	case "":
 		return errors.New("DB_DRIVER is not set; add DB_DRIVER=sqlite and DB_URL=file:data/app.db to .env.")
-	case driver != "sqlite":
-		return fmt.Errorf("DB_DRIVER is %q, and this version of Warp speaks sqlite alone; set DB_DRIVER=sqlite in .env.", driver)
-	case !slices.Contains(sql.Drivers(), driver):
-		return fmt.Errorf("no database driver is named %q; import one in main.go, such as _ \"modernc.org/sqlite\".", driver)
-	case url == "":
+	case "sqlite":
+		d = sqlite{}
+		if !slices.Contains(sql.Drivers(), "sqlite") {
+			return errors.New(`no database driver is named "sqlite"; import one in main.go, such as _ "modernc.org/sqlite".`)
+		}
+	case "postgres":
+		d = postgres{}
+		switch {
+		case slices.Contains(sql.Drivers(), "pgx"):
+			sqlDriver = "pgx"
+		case slices.Contains(sql.Drivers(), "postgres"):
+			sqlDriver = "postgres"
+		default:
+			return errors.New(`no database driver is named "postgres"; import one in main.go, such as _ "github.com/jackc/pgx/v5/stdlib".`)
+		}
+	case "mysql":
+		if !slices.Contains(sql.Drivers(), "mysql") {
+			return errors.New(`no database driver is named "mysql"; import one in main.go, such as _ "github.com/go-sql-driver/mysql".`)
+		}
+	default:
+		return fmt.Errorf("DB_DRIVER is %q, and Warp speaks sqlite, postgres and mysql; set DB_DRIVER to one of those in .env.", driver)
+	}
+	if url == "" {
 		return errors.New("DB_URL is not set; add DB_URL=file:data/app.db to .env.")
 	}
-	var d dialect = sqlite{}
 	cannot := func(err error) error {
 		return fmt.Errorf("the database at %s cannot be opened (%v); check DB_URL in .env.", url, err)
 	}
-	if path, query, _ := strings.Cut(url, "?"); path == "file:" && !strings.Contains("&"+query+"&", "&mode=memory&") {
-		return errors.New("DB_URL is file: with no file name, which SQLite opens as a temporary database lost when the app stops; name a file, as file:data/app.db, or write :memory: for a database in memory.")
+	if driver == "sqlite" {
+		if path, query, _ := strings.Cut(url, "?"); path == "file:" && !strings.Contains("&"+query+"&", "&mode=memory&") {
+			return errors.New("DB_URL is file: with no file name, which SQLite opens as a temporary database lost when the app stops; name a file, as file:data/app.db, or write :memory: for a database in memory.")
+		}
 	}
 	dsn, file, memory, notes := d.dsn(url)
 	for _, note := range notes {
@@ -259,7 +280,7 @@ func (db *DB) open(ctx context.Context) error {
 			}
 		}
 	}
-	conn, err := sql.Open(driver, dsn)
+	conn, err := sql.Open(sqlDriver, dsn)
 	if err != nil {
 		return cannot(err)
 	}
