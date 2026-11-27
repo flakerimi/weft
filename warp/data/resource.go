@@ -124,23 +124,35 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 	// Two resources on one last segment would have one set of names: one
 	// sentence of data's, not five of the core's, and no routes.
 	for _, r := range app.Routes() {
-		if r.Module == app.Module() && slices.ContainsFunc([]string{"list", "show", "create", "update", "remove"}, func(a string) bool { return r.Name == name(a) }) {
+		if r.Module == app.Module() && slices.ContainsFunc([]string{"list", "all", "show", "create", "update", "remove"}, func(a string) bool { return r.Name == name(a) }) {
 			app.Mistake("data.Resource was given %s in module %q, which already has a route named %q (%s %s); give it a path whose last segment differs, or a module of its own.",
 				path, r.Module, r.Name, r.Method, strings.TrimPrefix(r.Path, "/api"))
 			return
 		}
 	}
-	options := func(action string) []warp.RouteOption {
-		out := slices.Clone(cfg.each)
+	perOpts := map[string][]warp.RouteOption{}
+	for _, action := range []string{"list", "show", "create", "update", "remove"} {
+		var out []warp.RouteOption
 		for _, fn := range cfg.per {
 			out = append(out, fn(action)...)
 		}
+		perOpts[action] = out
+	}
+	perOpts["all"] = perOpts["list"]
+	options := func(action string) []warp.RouteOption {
+		out := slices.Clone(cfg.each)
+		out = append(out, perOpts[action]...)
 		return append(out, warp.Name(name(action)))
 	}
 	one := path + "/{id}"
 	warp.Get(app, path, func(ctx context.Context, q Query) (List[T], error) {
 		return store.List(ctx, q)
 	}, options("list")...)
+	if store.t.titleColumn() != nil {
+		warp.Get(app, path+"/all", func(ctx context.Context, q AllQuery) ([]Ref, error) {
+			return store.All(ctx, q)
+		}, options("all")...)
+	}
 	warp.Get(app, one, func(ctx context.Context, in ID) (T, error) {
 		return store.Get(ctx, in.ID)
 	}, options("show")...)

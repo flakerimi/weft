@@ -103,11 +103,18 @@ func (s *Store[T]) Get(ctx context.Context, id int64) (T, error) {
 	if err != nil {
 		return v, err
 	}
-	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.selectSQL(d), id), reflect.ValueOf(&v).Elem())
+	rv := reflect.ValueOf(&v).Elem()
+	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.selectSQL(d), id), rv)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, s.notFound(id)
 	}
-	return v, unavailable(ctx, d, err)
+	if err != nil {
+		return v, unavailable(ctx, d, err)
+	}
+	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv}); err != nil {
+		return v, err
+	}
+	return v, nil
 }
 
 // Create adds v as a new record and sets its ID, CreatedAt and UpdatedAt,
@@ -122,6 +129,9 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 		return fmt.Errorf("data: Create of %s was given a nil record", s.name)
 	}
 	rv := reflect.ValueOf(v).Elem()
+	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, nil); err != nil {
+		return err
+	}
 	now := s.db.now()
 	cols := s.t.inserted()
 	args := make([]any, len(cols))
@@ -159,7 +169,7 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			rv.FieldByIndex(c.index).SetZero()
 		}
 	}
-	return nil
+	return s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv})
 }
 
 // Update writes the fields of v that fields names, by their json names, and
@@ -197,6 +207,9 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		return out, fmt.Errorf("data: Update of %s was given a nil record", s.name)
 	}
 	rv := reflect.ValueOf(v).Elem()
+	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, cols); err != nil {
+		return out, err
+	}
 	args := make([]any, 0, len(cols)+2)
 	for _, c := range cols {
 		a, err := s.t.value(d, c, rv)
@@ -206,30 +219,43 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		args = append(args, a)
 	}
 	args = append(args, d.timeValue(s.db.now()), id)
+	outRV := reflect.ValueOf(&out).Elem()
 	if d.supportsReturning() {
-		err = s.t.scan(d, q.QueryRowContext(ctx, s.t.updateSQL(d, cols), args...), reflect.ValueOf(&out).Elem())
+		err = s.t.scan(d, q.QueryRowContext(ctx, s.t.updateSQL(d, cols), args...), outRV)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return out, s.notFound(id)
 		case err != nil:
 			return out, s.taken(ctx, d, err)
 		}
+		if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
+			return out, err
+		}
 		return out, nil
 	}
 	if _, err := q.ExecContext(ctx, s.t.updateSQL(d, cols), args...); err != nil {
 		return out, s.taken(ctx, d, err)
 	}
-	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.selectSQL(d), id), reflect.ValueOf(&out).Elem())
+	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.selectSQL(d), id), outRV)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, s.notFound(id)
 	}
-	return out, unavailable(ctx, d, err)
+	if err != nil {
+		return out, unavailable(ctx, d, err)
+	}
+	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 // Delete removes the record with the id, or answers a warp.NotFound.
 func (s *Store[T]) Delete(ctx context.Context, id int64) error {
 	q, d, err := s.ready(ctx)
 	if err != nil {
+		return err
+	}
+	if err := s.t.checkBelongsToChildren(ctx, s.db, q, d, id); err != nil {
 		return err
 	}
 	var res sql.Result

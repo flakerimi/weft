@@ -114,7 +114,7 @@ func TestColumnsOf(t *testing.T) {
 }
 
 func TestSingular(t *testing.T) {
-	for name, want := range map[string]string{"products": "product", "staff": "staff", "s": "s", "order_items": "order_item"} {
+	for name, want := range map[string]string{"products": "product", "categories": "category", "staff": "staff", "s": "s", "order_items": "order_item"} {
 		if got := singular(name); got != want {
 			t.Errorf("singular(%q) = %q, want %q", name, got, want)
 		}
@@ -496,6 +496,78 @@ func TestSoftRecordSQL(t *testing.T) {
 	}
 	if got, want := tb.deleteSQL(sq), `UPDATE "products" SET "deleted_at" = ? WHERE "id" = ? AND "deleted_at" IS NULL`; got != want {
 		t.Errorf("deleteSQL:\ngot  %s\nwant %s", got, want)
+	}
+}
+
+func TestRelationsMistakesAndTitle(t *testing.T) {
+	// Title resolution: data:"title" wins, then Name/name, then first string field.
+	type WithTitleTag struct {
+		Record
+		Code  string `json:"code"`
+		Label string `json:"label" data:"title"`
+		Name  string `json:"name"`
+	}
+	tb, mistakes := tableOf(reflect.TypeFor[WithTitleTag](), "tagged")
+	if len(mistakes) > 0 || tb.titleColumn() == nil || tb.titleColumn().name != "label" {
+		t.Fatalf("WithTitleTag: title=%v, mistakes=%v", tb.titleColumn(), mistakes)
+	}
+	type WithNameField struct {
+		Record
+		Code string `json:"code"`
+		Name string `json:"name"`
+	}
+	tb, mistakes = tableOf(reflect.TypeFor[WithNameField](), "named")
+	if len(mistakes) > 0 || tb.titleColumn() == nil || tb.titleColumn().name != "name" {
+		t.Fatalf("WithNameField: title=%v, mistakes=%v", tb.titleColumn(), mistakes)
+	}
+	type WithFirstString struct {
+		Record
+		Stock int    `json:"stock"`
+		Label string `json:"label"`
+		Other string `json:"other"`
+	}
+	tb, mistakes = tableOf(reflect.TypeFor[WithFirstString](), "firsts")
+	if len(mistakes) > 0 || tb.titleColumn() == nil || tb.titleColumn().name != "label" {
+		t.Fatalf("WithFirstString: title=%v, mistakes=%v", tb.titleColumn(), mistakes)
+	}
+
+	// Mistakes on data:"title" and belongs_to.
+	type NonStringTitle struct {
+		Record
+		Count int `json:"count" data:"title"`
+	}
+	type TwoTitles struct {
+		Record
+		A string `json:"a" data:"title"`
+		B string `json:"b" data:"title"`
+	}
+	type BadBelongsTo struct {
+		Record
+		CategoryID string `json:"category_id" data:"belongs_to=categories"`
+	}
+	type NoTextTarget struct {
+		Record
+		Count int `json:"count"`
+	}
+	type ChildOfNoText struct {
+		Record
+		TargetID int64 `json:"target_id" data:"belongs_to=targets"`
+	}
+	got := stores(t, func(db *DB) {
+		NewStore[NonStringTitle](db, "non_string")
+		NewStore[TwoTitles](db, "two_titles")
+		NewStore[BadBelongsTo](db, "bad_bt")
+		NewStore[NoTextTarget](db, "targets")
+		NewStore[ChildOfNoText](db, "children")
+	})
+	want := []string{
+		`warp: non_string: NonStringTitle.Count is tagged data:"title", and title is for text; tag a string field data:"title".`,
+		`warp: two_titles: TwoTitles.A and TwoTitles.B are both tagged data:"title"; tag at most one string field data:"title".`,
+		`warp: bad_bt: BadBelongsTo.CategoryID is tagged data:"belongs_to=categories", and belongs_to is for an int64 or *int64 id; use int64 or *int64.`,
+		`warp: targets: NoTextTarget has no text field to name its records in /all or a relation; add a string field, or tag one data:"title".`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("mistakes\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

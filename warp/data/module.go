@@ -79,20 +79,52 @@ func For(app *warp.App) *DB { return warp.Need[*DB](app, "data") }
 type DB struct {
 	app *warp.App
 
-	mu      sync.Mutex
-	sql     *sql.DB
-	dialect dialect
-	tables  []*table
-	names   map[string]bool        // the tables stores keep
-	indexes map[string]*indexOwner // the unique indexes they need, by name
-	started bool                   // Migrate ran: no store may be made now
-	clock   func() time.Time
+	mu        sync.Mutex
+	sql       *sql.DB
+	dialect   dialect
+	tables    []*table
+	names     map[string]bool        // the tables stores keep
+	indexes   map[string]*indexOwner // the unique indexes they need, by name
+	started   bool                   // Migrate ran: no store may be made now
+	clock     func() time.Time
+	queryHook func(string)
 	// stopping is set once Stop begins: no Tx begins after it. txs counts
 	// the Tx calls running, running how many, for Stop to wait for.
 	stopping bool
 	txs      sync.WaitGroup
 	running  int
 	closed   bool // Stop closed the database
+}
+
+// SetQueryHook registers a callback invoked with the SQL text of every query
+// run by stores on db, for tests that verify query batching. Pass nil to clear.
+func SetQueryHook(db *DB, fn func(string)) {
+	if db == nil {
+		return
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.queryHook = fn
+}
+
+type hookedQuerier struct {
+	base querier
+	hook func(string)
+}
+
+func (h hookedQuerier) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	h.hook(query)
+	return h.base.ExecContext(ctx, query, args...)
+}
+
+func (h hookedQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	h.hook(query)
+	return h.base.QueryContext(ctx, query, args...)
+}
+
+func (h hookedQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	h.hook(query)
+	return h.base.QueryRowContext(ctx, query, args...)
 }
 
 // SQL returns the database's pool, for queries of the app's own that need it
@@ -168,6 +200,9 @@ func (db *DB) add(t *table) bool {
 		}
 	}
 	db.mu.Unlock()
+	if ok {
+		db.validateRelationTargets()
+	}
 	switch {
 	case started:
 		db.app.Mistake("the %s store was made after the app started; make it in a module's Register.", t.name)
@@ -490,13 +525,20 @@ var errTxDone = errors.New("data: the transaction this context carries has ended
 // q is what a store call on ctx runs on: the transaction on ctx, else the
 // database.
 func (db *DB) q(ctx context.Context, conn *sql.DB) (querier, error) {
+	var out querier = conn
 	if st, ok := ctx.Value(txKey{db}).(*txState); ok {
 		if st.done.Load() {
 			return nil, errTxDone
 		}
-		return st.tx, nil
+		out = st.tx
 	}
-	return conn, nil
+	db.mu.Lock()
+	hook := db.queryHook
+	db.mu.Unlock()
+	if hook != nil {
+		out = hookedQuerier{base: out, hook: hook}
+	}
+	return out, nil
 }
 
 // Tx runs fn in a transaction, which it commits when fn returns nil and rolls

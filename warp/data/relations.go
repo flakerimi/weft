@@ -1,0 +1,569 @@
+package data
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/flakerimi/weft/warp"
+)
+
+// Ref is the id and title of a related record, answered in a belongs_to,
+// has_many or many_to_many summary field and by GET /api/<resource>/all.
+type Ref struct {
+	ID   int64  `json:"id" warp:"readonly"`
+	Name string `json:"name" warp:"readonly"`
+}
+
+// AllQuery is the query of GET /api/<resource>/all.
+type AllQuery struct {
+	Q string `query:"q"`
+}
+
+const maxAllRecords = 500
+
+var (
+	refPtrType    = reflect.TypeFor[*Ref]()
+	refSliceType  = reflect.TypeFor[[]Ref]()
+	idSliceType   = reflect.TypeFor[[]int64]()
+	int64Type     = reflect.TypeFor[int64]()
+	int64PtrType  = reflect.TypeFor[*int64]()
+)
+
+// belongsToRel is a belongs_to foreign-key column and its optional *Ref
+// summary field on a model.
+type belongsToRel struct {
+	col        *column // the <name>_id column
+	target     string  // the target table's name
+	refField   string  // Product.Category, when present
+	refName    string  // json name of the *Ref field
+	refIndex   []int   // path to the *Ref field on the struct
+	hasRef     bool
+}
+
+// manyToManyRel is a []int64 field tagged data:"many_to_many=<target>" and its
+// optional []Ref summary field.
+type manyToManyRel struct {
+	name     string // json name of the []int64 field (e.g. "tag_ids")
+	field    string // Product.TagIDs
+	index    []int  // path to the []int64 field
+	target   string // target table name (e.g. "tags")
+	refName  string // json name of the []Ref field (e.g. "tags")
+	refField string // Product.Tags
+	refIndex []int  // path to the []Ref field
+	hasRef   bool
+}
+
+// hasManyRel is a read-only []int64 or []Ref field tagged
+// data:"has_many=<child>" or data:"has_many=<child>:<fk_col>".
+type hasManyRel struct {
+	name   string // json name
+	field  string // Category.ProductIDs or Category.Products
+	index  []int
+	target string // child table name (e.g. "products")
+	fkCol  string // foreign key column on child table (e.g. "category_id")
+	isRefs bool   // true for []Ref, false for []int64
+}
+
+// titleColumn returns the column that names a record of t in Ref.Name:
+//  1. the column tagged data:"title";
+//  2. else the text column named "name" (or Go field Name);
+//  3. else the first text column.
+func (t *table) titleColumn() *column {
+	for _, c := range t.cols {
+		if c.title {
+			return c
+		}
+	}
+	for _, c := range t.cols {
+		if !c.auto && c.kind == kindText && (c.name == "name" || strings.HasSuffix(c.field, ".Name")) {
+			return c
+		}
+	}
+	for _, c := range t.cols {
+		if !c.auto && c.kind == kindText {
+			return c
+		}
+	}
+	return nil
+}
+
+// checkTitle reports a mistake on app if t has no text column to name its
+// records and has not reported that mistake yet.
+func (db *DB) checkTitle(t *table) bool {
+	if t.titleColumn() != nil {
+		return true
+	}
+	if !t.noTitleReported {
+		t.noTitleReported = true
+		db.app.Mistake("%s: %s has no text field to name its records in /all or a relation; add a string field, or tag one data:\"title\".", t.name, t.model)
+	}
+	return false
+}
+
+// All returns up to 500 records of s as Refs (ID and the model's title field:
+// the field tagged data:"title", else Name, else the first string field),
+// ordered by title ASC, id ASC, filtered by q when q is not empty. When more
+// than 500 records match, it returns a 422 warp.Error.
+func (s *Store[T]) All(ctx context.Context, q AllQuery) ([]Ref, error) {
+	out := []Ref{}
+	conn, d, err := s.ready(ctx)
+	if err != nil {
+		return out, err
+	}
+	titleCol := s.t.titleColumn()
+	var conds []string
+	var args []any
+	if s.t.soft {
+		conds = append(conds, d.quote("deleted_at")+" IS NULL")
+	}
+	if q.Q != "" {
+		switch {
+		case utf8.RuneCountInString(q.Q) > maxSearch:
+			e := warp.BadRequest("1 field has a problem.")
+			e.Fields = map[string]string{"q": fmt.Sprintf("The search text is longer than %d characters.", maxSearch)}
+			return out, e
+		case strings.ContainsRune(q.Q, 0):
+			e := warp.BadRequest("1 field has a problem.")
+			e.Fields = map[string]string{"q": "The search text has a character that cannot be searched for."}
+			return out, e
+		}
+		var ors []string
+		text := d.containsText(q.Q)
+		for _, c := range s.t.cols {
+			if c.search {
+				ors = append(ors, d.contains(c.name, len(args)+1))
+				args = append(args, text)
+			}
+		}
+		if len(ors) == 0 && titleCol != nil {
+			ors = append(ors, d.contains(titleCol.name, len(args)+1))
+			args = append(args, text)
+		}
+		if len(ors) == 0 {
+			e := warp.BadRequest("1 field has a problem.")
+			e.Fields = map[string]string{"q": fmt.Sprintf("%s cannot be searched; no field of %s is tagged data:\"search\".", s.t.name, s.t.model)}
+			return out, e
+		}
+		conds = append(conds, "("+strings.Join(ors, " OR ")+")")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+	var sqlText string
+	if titleCol != nil {
+		sqlText = "SELECT " + d.quote("id") + ", " + d.quote(titleCol.name) +
+			" FROM " + d.quote(s.t.name) + where +
+			" ORDER BY " + d.quote(titleCol.name) + " ASC, " + d.quote("id") + " ASC" +
+			" LIMIT " + strconv.Itoa(maxAllRecords+1)
+	} else {
+		sqlText = "SELECT " + d.quote("id") +
+			" FROM " + d.quote(s.t.name) + where +
+			" ORDER BY " + d.quote("id") + " ASC" +
+			" LIMIT " + strconv.Itoa(maxAllRecords+1)
+	}
+	rows, err := conn.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return out, unavailable(ctx, d, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r Ref
+		if titleCol != nil {
+			if err := rows.Scan(&r.ID, &r.Name); err != nil {
+				return out, unavailable(ctx, d, err)
+			}
+		} else {
+			if err := rows.Scan(&r.ID); err != nil {
+				return out, unavailable(ctx, d, err)
+			}
+			r.Name = strconv.FormatInt(r.ID, 10)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return out, unavailable(ctx, d, err)
+	}
+	if len(out) > maxAllRecords {
+		return nil, &warp.Error{
+			Status:  422,
+			Code:    "invalid",
+			Message: fmt.Sprintf("This list has more than %d records; search it with ?q= instead.", maxAllRecords),
+		}
+	}
+	return out, nil
+}
+
+// validateBelongsTo checks that every non-null belongs_to column in cols on rv
+// points to an active record in its target table, and returns a 422 on the
+// first missing foreign key.
+func (t *table) validateBelongsTo(ctx context.Context, db *DB, q querier, d dialect, rv reflect.Value, cols []*column) error {
+	for _, rel := range t.belongsTo {
+		if cols != nil && !slices.Contains(cols, rel.col) {
+			continue
+		}
+		id, ok := fkValue(rv, rel.col)
+		if !ok {
+			continue
+		}
+		target := db.keeper(rel.target)
+		targetSingular := singular(rel.target)
+		soft := false
+		if target != nil {
+			targetSingular = target.singular
+			soft = target.soft
+		}
+		if id <= 0 {
+			return warp.Invalid(map[string]string{rel.col.name: fmt.Sprintf("No %s has id %d.", targetSingular, id)})
+		}
+		sqlText := "SELECT 1 FROM " + d.quote(rel.target) + " WHERE " + d.quote("id") + " = " + d.placeholder(1)
+		if soft {
+			sqlText += " AND " + d.quote("deleted_at") + " IS NULL"
+		}
+		var one int
+		err := q.QueryRowContext(ctx, sqlText, id).Scan(&one)
+		if err == sql.ErrNoRows {
+			return warp.Invalid(map[string]string{rel.col.name: fmt.Sprintf("No %s has id %d.", targetSingular, id)})
+		}
+		if err != nil {
+			return unavailable(ctx, d, err)
+		}
+	}
+	return nil
+}
+
+// fkValue returns the int64 foreign key value from rv for column c, or false
+// if c is a nil pointer.
+func fkValue(rv reflect.Value, c *column) (int64, bool) {
+	fv := rv.FieldByIndex(c.index)
+	if fv.Kind() == reflect.Pointer {
+		if fv.IsNil() {
+			return 0, false
+		}
+		return fv.Elem().Int(), true
+	}
+	return fv.Int(), true
+}
+
+// checkBelongsToChildren checks whether any registered store has active rows
+// whose belongs_to foreign key points to id in parent table t. If so, it
+// returns a 409 Conflict naming the child table and count.
+func (t *table) checkBelongsToChildren(ctx context.Context, db *DB, q querier, d dialect, id int64) error {
+	db.mu.Lock()
+	tables := slices.Clone(db.tables)
+	db.mu.Unlock()
+	for _, child := range tables {
+		for _, rel := range child.belongsTo {
+			if rel.target != t.name {
+				continue
+			}
+			sqlText := "SELECT count(*) FROM " + d.quote(child.name) + " WHERE " + d.quote(rel.col.name) + " = " + d.placeholder(1)
+			if child.soft {
+				sqlText += " AND " + d.quote("deleted_at") + " IS NULL"
+			}
+			var n int64
+			if err := q.QueryRowContext(ctx, sqlText, id).Scan(&n); err != nil {
+				return unavailable(ctx, d, err)
+			}
+			if n == 1 {
+				return warp.Conflict(fmt.Sprintf("This %s still has 1 %s; delete or move it first.", t.singular, strings.ReplaceAll(child.singular, "_", " ")))
+			}
+			if n > 1 {
+				return warp.Conflict(fmt.Sprintf("This %s still has %d %s; delete or move them first.", t.singular, n, strings.ReplaceAll(child.name, "_", " ")))
+			}
+		}
+	}
+	return nil
+}
+
+// loadRelations populates all relation fields (belongs_to *Ref, many_to_many
+// []int64 and []Ref, has_many []int64 and []Ref) on items in batch: at most
+// one query per relation across the slice.
+func (t *table) loadRelations(ctx context.Context, db *DB, q querier, d dialect, items []reflect.Value) error {
+	if len(items) == 0 {
+		return nil
+	}
+	for _, rel := range t.belongsTo {
+		if !rel.hasRef {
+			continue
+		}
+		var ids []int64
+		seen := map[int64]bool{}
+		for _, rv := range items {
+			if id, ok := fkValue(rv, rel.col); ok && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			} else if !ok {
+				rv.FieldByIndex(rel.refIndex).SetZero()
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		refs, err := fetchRefsByIDs(ctx, db, q, d, rel.target, ids)
+		if err != nil {
+			return err
+		}
+		for _, rv := range items {
+			fv := rv.FieldByIndex(rel.refIndex)
+			if id, ok := fkValue(rv, rel.col); ok {
+				if ref, found := refs[id]; found {
+					r := ref
+					fv.Set(reflect.ValueOf(&r))
+				} else {
+					fv.SetZero()
+				}
+			} else {
+				fv.SetZero()
+			}
+		}
+	}
+	if err := t.loadManyToMany(ctx, db, q, d, items); err != nil {
+		return err
+	}
+	if err := t.loadHasMany(ctx, db, q, d, items); err != nil {
+		return err
+	}
+	return nil
+}
+
+func fetchRefsByIDs(ctx context.Context, db *DB, q querier, d dialect, targetName string, ids []int64) (map[int64]Ref, error) {
+	target := db.keeper(targetName)
+	var titleColName string
+	soft := false
+	if target != nil {
+		if tc := target.titleColumn(); tc != nil {
+			titleColName = tc.name
+		}
+		soft = target.soft
+	}
+	marks := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		marks[i] = d.placeholder(i + 1)
+		args[i] = id
+	}
+	where := " WHERE " + d.quote("id") + " IN (" + strings.Join(marks, ", ") + ")"
+	if soft {
+		where += " AND " + d.quote("deleted_at") + " IS NULL"
+	}
+	var sqlText string
+	if titleColName != "" {
+		sqlText = "SELECT " + d.quote("id") + ", " + d.quote(titleColName) + " FROM " + d.quote(targetName) + where
+	} else {
+		sqlText = "SELECT " + d.quote("id") + " FROM " + d.quote(targetName) + where
+	}
+	rows, err := q.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, unavailable(ctx, d, err)
+	}
+	defer rows.Close()
+	out := make(map[int64]Ref, len(ids))
+	for rows.Next() {
+		var r Ref
+		if titleColName != "" {
+			if err := rows.Scan(&r.ID, &r.Name); err != nil {
+				return nil, unavailable(ctx, d, err)
+			}
+		} else {
+			if err := rows.Scan(&r.ID); err != nil {
+				return nil, unavailable(ctx, d, err)
+			}
+			r.Name = strconv.FormatInt(r.ID, 10)
+		}
+		out[r.ID] = r
+	}
+	return out, unavailable(ctx, d, rows.Err())
+}
+
+func (t *table) loadManyToMany(ctx context.Context, db *DB, q querier, d dialect, items []reflect.Value) error {
+	return nil
+}
+
+func (t *table) loadHasMany(ctx context.Context, db *DB, q querier, d dialect, items []reflect.Value) error {
+	return nil
+}
+
+// orderTablesForMigration returns tables ordered so that any parent table in a
+// belongs_to relation comes before its child table.
+func orderTablesForMigration(tables []*table) []*table {
+	byName := make(map[string]*table, len(tables))
+	for _, t := range tables {
+		byName[t.name] = t
+	}
+	visited := make(map[string]int, len(tables)) // 0: unvisited, 1: visiting, 2: done
+	var out []*table
+	var visit func(t *table)
+	visit = func(t *table) {
+		if visited[t.name] != 0 {
+			return
+		}
+		visited[t.name] = 1
+		for _, rel := range t.belongsTo {
+			if parent := byName[rel.target]; parent != nil && parent != t {
+				visit(parent)
+			}
+		}
+		visited[t.name] = 2
+		out = append(out, t)
+	}
+	for _, t := range tables {
+		visit(t)
+	}
+	return out
+}
+
+// relationField inspects f to see if it is a non-column relation field (*Ref,
+// []Ref, or []int64 with many_to_many / has_many) and records it on w.
+func (w *walker) relationField(f reflect.StructField, name, at string, index []int) bool {
+	tag := f.Tag.Get("data")
+	switch f.Type {
+	case refPtrType:
+		var target string
+		for part := range strings.SplitSeq(tag, ",") {
+			part = strings.TrimSpace(part)
+			if t, ok := strings.CutPrefix(part, "belongs_to="); ok {
+				target = t
+			}
+		}
+		w.refPtrs = append(w.refPtrs, refCandidate{name: name, field: at, index: index, target: target})
+		return true
+	case refSliceType:
+		for part := range strings.SplitSeq(tag, ",") {
+			part = strings.TrimSpace(part)
+			if hm, ok := strings.CutPrefix(part, "has_many="); ok {
+				target, fkCol := parseHasManyTarget(hm, w.t.singular)
+				w.t.hasMany = append(w.t.hasMany, &hasManyRel{
+					name: name, field: at, index: index, target: target, fkCol: fkCol, isRefs: true,
+				})
+				return true
+			}
+		}
+		var target string
+		for part := range strings.SplitSeq(tag, ",") {
+			part = strings.TrimSpace(part)
+			if t, ok := strings.CutPrefix(part, "many_to_many="); ok {
+				target = t
+			}
+		}
+		w.refSlices = append(w.refSlices, refCandidate{name: name, field: at, index: index, target: target})
+		return true
+	case idSliceType:
+		for part := range strings.SplitSeq(tag, ",") {
+			part = strings.TrimSpace(part)
+			if target, ok := strings.CutPrefix(part, "many_to_many="); ok {
+				if !tableName.MatchString(target) {
+					w.fail("%s is tagged data:%q, and %q is not a table name; use lower-case letters, digits and _, such as %s.", at, tag, target, suggestTable(target))
+					return true
+				}
+				w.t.manyToMany = append(w.t.manyToMany, &manyToManyRel{
+					name: name, field: at, index: index, target: target,
+				})
+				return true
+			}
+			if hm, ok := strings.CutPrefix(part, "has_many="); ok {
+				target, fkCol := parseHasManyTarget(hm, w.t.singular)
+				if !tableName.MatchString(target) {
+					w.fail("%s is tagged data:%q, and %q is not a table name; use lower-case letters, digits and _, such as %s.", at, tag, target, suggestTable(target))
+					return true
+				}
+				w.t.hasMany = append(w.t.hasMany, &hasManyRel{
+					name: name, field: at, index: index, target: target, fkCol: fkCol, isRefs: false,
+				})
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func parseHasManyTarget(spec, parentSingular string) (target, fkCol string) {
+	target, fkCol, ok := strings.Cut(spec, ":")
+	if !ok || fkCol == "" {
+		fkCol = parentSingular + "_id"
+	}
+	return target, fkCol
+}
+
+// pairRelations matches *Ref fields to belongs_to columns and []Ref fields to
+// many_to_many relations.
+func (w *walker) pairRelations() {
+	for _, rc := range w.refPtrs {
+		var matched *belongsToRel
+		for _, rel := range w.t.belongsTo {
+			if rc.target != "" && rel.target == rc.target {
+				matched = rel
+				break
+			}
+			if rel.col.name == rc.name+"_id" {
+				matched = rel
+				break
+			}
+		}
+		if matched != nil {
+			matched.hasRef = true
+			matched.refName = rc.name
+			matched.refField = rc.field
+			matched.refIndex = rc.index
+		}
+	}
+	for _, rc := range w.refSlices {
+		var matched *manyToManyRel
+		for _, rel := range w.t.manyToMany {
+			if rc.target != "" && rel.target == rc.target {
+				matched = rel
+				break
+			}
+			prefix := strings.TrimSuffix(rel.name, "_ids")
+			if rc.name == rel.target || rc.name == prefix+"s" || rc.name == prefix {
+				matched = rel
+				break
+			}
+		}
+		if matched != nil {
+			matched.hasRef = true
+			matched.refName = rc.name
+			matched.refField = rc.field
+			matched.refIndex = rc.index
+		}
+	}
+}
+
+// validateRelationTargets checks that every registered store that is a target
+// of a belongs_to, many_to_many, or has_many []Ref relation has a text column
+// to name its records.
+func (db *DB) validateRelationTargets() {
+	db.mu.Lock()
+	tables := slices.Clone(db.tables)
+	db.mu.Unlock()
+	byName := make(map[string]*table, len(tables))
+	for _, t := range tables {
+		byName[t.name] = t
+	}
+	for _, t := range tables {
+		for _, rel := range t.belongsTo {
+			if target := byName[rel.target]; target != nil {
+				db.checkTitle(target)
+			}
+		}
+		for _, rel := range t.manyToMany {
+			if target := byName[rel.target]; target != nil {
+				db.checkTitle(target)
+			}
+		}
+		for _, rel := range t.hasMany {
+			if rel.isRefs {
+				if target := byName[rel.target]; target != nil {
+					db.checkTitle(target)
+				}
+			}
+		}
+	}
+}

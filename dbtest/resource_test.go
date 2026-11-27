@@ -70,6 +70,7 @@ func TestResourceRoutes(t *testing.T) {
 	product := reflect.TypeFor[Product]()
 	want := []route{
 		{"products", "list", "GET", "/api/products", reflect.TypeFor[data.List[Product]](), 200},
+		{"products", "all", "GET", "/api/products/all", reflect.TypeFor[[]data.Ref](), 200},
 		{"products", "show", "GET", "/api/products/{id}", product, 200},
 		{"products", "create", "POST", "/api/products", product, 201},
 		{"products", "update", "PATCH", "/api/products/{id}", product, 200},
@@ -79,11 +80,11 @@ func TestResourceRoutes(t *testing.T) {
 		t.Fatalf("routes\n%+v\nwant\n%+v", got, want)
 	}
 	routes := c.App.Routes()
-	in := routes[3].In
-	if routes[0].In != reflect.TypeFor[data.Query]() || routes[1].In != reflect.TypeFor[data.ID]() ||
-		routes[2].In != product || routes[4].In != reflect.TypeFor[data.ID]() ||
+	in := routes[4].In
+	if routes[0].In != reflect.TypeFor[data.Query]() || routes[1].In != reflect.TypeFor[data.AllQuery]() || routes[2].In != reflect.TypeFor[data.ID]() ||
+		routes[3].In != product || routes[5].In != reflect.TypeFor[data.ID]() ||
 		in.NumField() != 2 || in.Field(0).Tag.Get("path") != "id" || in.Field(1).Type != product || in.Field(1).Tag.Get("body") != "json" {
-		t.Fatalf("inputs %v %v %v %v %v", routes[0].In, routes[1].In, routes[2].In, in, routes[4].In)
+		t.Fatalf("inputs %v %v %v %v %v %v", routes[0].In, routes[1].In, routes[2].In, routes[3].In, in, routes[5].In)
 	}
 	// The generated client reads them from the description: create and
 	// update take the model as the body, update in part.
@@ -114,6 +115,7 @@ func TestResourceRoutes(t *testing.T) {
 	}
 	wantDesc := []described{
 		{Name: "list", Output: "ListProduct", Query: []string{"page", "per_page", "sort", "q", "filter"}},
+		{Name: "all", Output: "Ref", Query: []string{"q"}},
 		{Name: "show", Output: "Product", Path: []string{"id"}},
 		{Name: "create", Body: "ProductInput", Output: "Product"},
 		{Name: "update", Body: "ProductInput", Partial: true, Output: "Product", Path: []string{"id"}},
@@ -285,7 +287,7 @@ func TestResourceOptions(t *testing.T) {
 	for _, r := range c.App.Routes() {
 		perms[r.Name] = r.Permission
 	}
-	if want := map[string]string{"list": "products:any", "show": "products:any", "create": "products:create", "update": "products:any", "remove": "products:delete"}; !reflect.DeepEqual(perms, want) {
+	if want := map[string]string{"list": "products:any", "all": "products:any", "show": "products:any", "create": "products:create", "update": "products:any", "remove": "products:delete"}; !reflect.DeepEqual(perms, want) {
 		t.Fatalf("permissions %v, want %v", perms, want)
 	}
 	res := c.Post("/api/products", map[string]any{"name": "Lamp"}).Want(201)
@@ -467,7 +469,7 @@ func TestResourceMistakes(t *testing.T) {
 		got, routes := mistakes(func(app *warp.App) {
 			data.Resource(app, path, data.NewStore[Product](data.For(app), "products"))
 		})
-		if len(got) != 0 || len(routes) != 5 || routes[0].Path != "/api"+path || routes[1].Path != "/api"+path+"/{id}" {
+		if len(got) != 0 || len(routes) != 6 || routes[0].Path != "/api"+path || routes[1].Path != "/api"+path+"/all" || routes[2].Path != "/api"+path+"/{id}" {
 			t.Errorf("path %q: %q, %v", path, got, routes)
 		}
 	}
@@ -478,7 +480,7 @@ func TestResourceMistakes(t *testing.T) {
 	}
 
 	// Two resources in one module: the one whose last segment is the
-	// module's name keeps the five names; another's are prefixed with its
+	// module's name keeps the six names; another's are prefixed with its
 	// last segment, which the generator writes as variantsList.
 	got, routes = mistakes(func(app *warp.App) {
 		data.Resource(app, "/variants", data.NewStore[Product](data.For(app), "variants"))
@@ -490,9 +492,9 @@ func TestResourceMistakes(t *testing.T) {
 		names = append(names, r.Module+" "+r.Name)
 	}
 	wantNames := []string{
-		"products variants_list", "products variants_show", "products variants_create", "products variants_update", "products variants_remove",
-		"products list", "products show", "products create", "products update", "products remove",
-		"products order-items_list", "products order-items_show", "products order-items_create", "products order-items_update", "products order-items_remove",
+		"products variants_list", "products variants_all", "products variants_show", "products variants_create", "products variants_update", "products variants_remove",
+		"products list", "products all", "products show", "products create", "products update", "products remove",
+		"products order-items_list", "products order-items_all", "products order-items_show", "products order-items_create", "products order-items_update", "products order-items_remove",
 	}
 	if len(got) != 0 || !slices.Equal(names, wantNames) {
 		t.Errorf("two resources: %q, names %q", got, names)
@@ -507,7 +509,7 @@ func TestResourceMistakes(t *testing.T) {
 			data.Resource(app, second, s)
 		})
 		want := []string{`warp: data.Resource was given ` + second + ` in module "products", which already has a route named "list" (GET /products); give it a path whose last segment differs, or a module of its own.`}
-		if !slices.Equal(got, want) || len(routes) != 5 {
+		if !slices.Equal(got, want) || len(routes) != 6 {
 			t.Errorf("twice on %s: %q, %d routes; want %q", second, got, len(routes), want)
 		}
 	}

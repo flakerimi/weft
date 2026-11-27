@@ -32,7 +32,8 @@ func (s *Store[T]) First(ctx context.Context, field string, value any) (v T, ok 
 	if err != nil {
 		return v, false, err
 	}
-	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.firstSQL(d, c), arg), reflect.ValueOf(&v).Elem())
+	rv := reflect.ValueOf(&v).Elem()
+	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.firstSQL(d, c), arg), rv)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		var zero T
@@ -40,6 +41,10 @@ func (s *Store[T]) First(ctx context.Context, field string, value any) (v T, ok 
 	case err != nil:
 		var zero T
 		return zero, false, unavailable(ctx, d, err)
+	}
+	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv}); err != nil {
+		var zero T
+		return zero, false, err
 	}
 	return v, true, nil
 }

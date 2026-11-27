@@ -1,0 +1,329 @@
+package dbtest
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/data"
+	"github.com/flakerimi/weft/warp/warptest"
+)
+
+type RelCategory struct {
+	data.SoftRecord
+	Code  string `json:"code" data:"search"`
+	Label string `json:"label" warp:"required,unique" data:"title,sort,search"`
+}
+
+type RelBrand struct {
+	data.Record
+	Name string `json:"name" warp:"required,unique" data:"sort,search"`
+}
+
+type RelProduct struct {
+	data.Record
+	Name       string    `json:"name" warp:"required,unique" data:"sort,search"`
+	CategoryID int64     `json:"category_id" warp:"required" data:"sort,filter,belongs_to=categories"`
+	Category   *data.Ref `json:"category,omitempty" warp:"readonly"`
+	BrandID    *int64    `json:"brand_id" data:"sort,filter,belongs_to=brands"`
+	Brand      *data.Ref `json:"brand,omitempty" warp:"readonly"`
+}
+
+func TestAllAndBelongsToAllEngines(t *testing.T) {
+	engines := []struct {
+		name string
+		vars func(t *testing.T) map[string]string
+	}{
+		{"sqlite", func(t *testing.T) map[string]string { return env(dbFile(t)) }},
+		{"postgres", pgEnv},
+		{"mysql", mysqlEnv},
+	}
+	for _, eng := range engines {
+		t.Run(eng.name, func(t *testing.T) {
+			vars := eng.vars(t)
+			var cats *data.Store[RelCategory]
+			var brands *data.Store[RelBrand]
+			var prods *data.Store[RelProduct]
+			c := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+				db := data.For(app)
+				// Register child store before parent store to prove migration orders parents first.
+				prods = data.NewStore[RelProduct](db, "products")
+				cats = data.NewStore[RelCategory](db, "categories")
+				brands = data.NewStore[RelBrand](db, "brands")
+				data.Resource(app, "/categories", cats, data.PerAction(func(action string) []warp.RouteOption {
+					return []warp.RouteOption{warp.Permission("categories:" + action)}
+				}))
+				data.Resource(app, "/brands", brands)
+				data.Resource(app, "/products", prods)
+			}})
+
+			// Verify /categories/all route exists and gets "list" permission ("categories:list" from our PerAction).
+			var allPerm string
+			for _, r := range c.App.Routes() {
+				if r.Path == "/api/categories/all" {
+					allPerm = r.Permission
+				}
+			}
+			if allPerm != "categories:list" {
+				t.Fatalf("/api/categories/all permission = %q, want categories:list", allPerm)
+			}
+
+			// Create categories and brands.
+			var lighting, furniture RelCategory
+			c.Post("/api/categories", map[string]any{"code": "LGT", "label": "Lighting"}).Want(201).JSON(&lighting)
+			c.Post("/api/categories", map[string]any{"code": "FRN", "label": "Furniture"}).Want(201).JSON(&furniture)
+
+			var acme RelBrand
+			c.Post("/api/brands", map[string]any{"name": "Acme"}).Want(201).JSON(&acme)
+
+			// GET /api/categories/all uses data:"title" (Label), ordered by title ASC, id ASC.
+			var catRefs []data.Ref
+			c.Get("/api/categories/all").Want(200).JSON(&catRefs)
+			wantRefs := []data.Ref{
+				{ID: furniture.ID, Name: "Furniture"},
+				{ID: lighting.ID, Name: "Lighting"},
+			}
+			if !reflect.DeepEqual(catRefs, wantRefs) {
+				t.Fatalf("GET /api/categories/all = %+v, want %+v", catRefs, wantRefs)
+			}
+			// ?q= filters /all case-insensitively across search/title fields.
+			c.Get("/api/categories/all?q=lgt").Want(200).JSON(&catRefs)
+			if !reflect.DeepEqual(catRefs, []data.Ref{{ID: lighting.ID, Name: "Lighting"}}) {
+				t.Fatalf("GET /api/categories/all?q=lgt = %+v", catRefs)
+			}
+
+			// Create a product with belongs_to CategoryID and nullable BrandID.
+			var lamp RelProduct
+			c.Post("/api/products", map[string]any{
+				"name":        "Desk Lamp",
+				"category_id": lighting.ID,
+				"brand_id":    acme.ID,
+			}).Want(201).JSON(&lamp)
+			if lamp.Category == nil || *lamp.Category != (data.Ref{ID: lighting.ID, Name: "Lighting"}) {
+				t.Fatalf("Create Category ref = %+v", lamp.Category)
+			}
+			if lamp.Brand == nil || *lamp.Brand != (data.Ref{ID: acme.ID, Name: "Acme"}) {
+				t.Fatalf("Create Brand ref = %+v", lamp.Brand)
+			}
+
+			// Create a product with nil BrandID.
+			var chair RelProduct
+			c.Post("/api/products", map[string]any{
+				"name":        "Oak Chair",
+				"category_id": furniture.ID,
+			}).Want(201).JSON(&chair)
+			if chair.Category == nil || chair.Category.Name != "Furniture" || chair.Brand != nil {
+				t.Fatalf("Create chair refs = %+v, %+v", chair.Category, chair.Brand)
+			}
+
+			// Get, First, List, Update all populate Category and Brand.
+			got, err := prods.Get(ctx, lamp.ID)
+			if err != nil || got.Category == nil || got.Category.Name != "Lighting" || got.Brand == nil || got.Brand.Name != "Acme" {
+				t.Fatalf("Get = %+v, %v", got, err)
+			}
+			first, ok, err := prods.First(ctx, "name", "Desk Lamp")
+			if err != nil || !ok || first.Category == nil || first.Category.Name != "Lighting" {
+				t.Fatalf("First = %+v, %v, %v", first, ok, err)
+			}
+			var list data.List[RelProduct]
+			c.Get("/api/products?sort=id").Want(200).JSON(&list)
+			if len(list.Items) != 2 || list.Items[0].Category == nil || list.Items[0].Category.Name != "Lighting" || list.Items[1].Category == nil || list.Items[1].Category.Name != "Furniture" {
+				t.Fatalf("List items = %+v", list.Items)
+			}
+
+			// PATCH category_id updates Category ref.
+			var patched RelProduct
+			c.Patch(fmt.Sprintf("/api/products/%d", lamp.ID), map[string]any{"category_id": furniture.ID, "brand_id": nil}).Want(200).JSON(&patched)
+			if patched.Category == nil || patched.Category.Name != "Furniture" || patched.Brand != nil {
+				t.Fatalf("PATCH refs = %+v, %+v", patched.Category, patched.Brand)
+			}
+
+			// Missing parent id on Create or Update -> 422 on category_id / brand_id.
+			if e := c.Post("/api/products", map[string]any{"name": "Stool", "category_id": 999}).Want(422).Error(); e.Fields["category_id"] != "No category has id 999." {
+				t.Fatalf("Create with missing category_id: %+v (fields=%v)", e, e.Fields)
+			}
+			if e := c.Patch(fmt.Sprintf("/api/products/%d", lamp.ID), map[string]any{"brand_id": 888}).Want(422).Error(); e.Fields["brand_id"] != "No brand has id 888." {
+				t.Fatalf("Patch with missing brand_id: %+v", e)
+			}
+
+			// Deleting a category that still has 2 products refuses with 409.
+			if e := c.Delete(fmt.Sprintf("/api/categories/%d", furniture.ID)).Want(http.StatusConflict).Error(); e.Message != "This category still has 2 products; delete or move them first." {
+				t.Fatalf("Delete category with 2 products: %+v", e)
+			}
+			// Move lamp back to lighting, so furniture has 1 product.
+			c.Patch(fmt.Sprintf("/api/products/%d", lamp.ID), map[string]any{"category_id": lighting.ID}).Want(200)
+			if e := c.Delete(fmt.Sprintf("/api/categories/%d", furniture.ID)).Want(http.StatusConflict).Error(); e.Message != "This category still has 1 product; delete or move it first." {
+				t.Fatalf("Delete category with 1 product: %+v", e)
+			}
+			// Delete chair, then deleting furniture succeeds!
+			c.Delete(fmt.Sprintf("/api/products/%d", chair.ID)).Want(204)
+			c.Delete(fmt.Sprintf("/api/categories/%d", furniture.ID)).Want(204)
+
+			// Furniture is now soft-deleted; linking a new product to furniture.ID refuses with 422!
+			if e := c.Post("/api/products", map[string]any{"name": "Table", "category_id": furniture.ID}).Want(422).Error(); e.Fields["category_id"] != fmt.Sprintf("No category has id %d.", furniture.ID) {
+				t.Fatalf("Create pointing to soft-deleted category: %+v", e)
+			}
+		})
+	}
+}
+
+func TestAllCap500(t *testing.T) {
+	var brands *data.Store[RelBrand]
+	c := warptest.New(t, env(dbFile(t)), data.Module(), moduleFunc{"brands", func(app *warp.App) {
+		brands = data.NewStore[RelBrand](data.For(app), "brands")
+		data.Resource(app, "/brands", brands)
+	}})
+	for i := 1; i <= 500; i++ {
+		b := RelBrand{Name: fmt.Sprintf("Brand %03d", i)}
+		if err := brands.Create(ctx, &b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var refs []data.Ref
+	c.Get("/api/brands/all").Want(200).JSON(&refs)
+	if len(refs) != 500 {
+		t.Fatalf("len(refs) = %d, want 500", len(refs))
+	}
+	// Add 501st record: /all without ?q= answers 422.
+	extra := RelBrand{Name: "Unique501"}
+	if err := brands.Create(ctx, &extra); err != nil {
+		t.Fatal(err)
+	}
+	if e := c.Get("/api/brands/all").Want(422).Error(); e.Message != "This list has more than 500 records; search it with ?q= instead." {
+		t.Fatalf("501 records /all: %+v", e)
+	}
+	// With ?q=Unique501 it narrows below 500 and succeeds.
+	c.Get("/api/brands/all?q=Unique501").Want(200).JSON(&refs)
+	if len(refs) != 1 || refs[0].Name != "Unique501" {
+		t.Fatalf("/all?q=Unique501 = %+v", refs)
+	}
+}
+
+var (
+	countDriverOnce sync.Once
+	queryCounter    atomic.Int64
+)
+
+type countingDriver struct {
+	base driver.Driver
+}
+
+func (d *countingDriver) Open(name string) (driver.Conn, error) {
+	c, err := d.base.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &countingConn{Conn: c}, nil
+}
+
+type countingConn struct {
+	driver.Conn
+}
+
+func (c *countingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	queryCounter.Add(1)
+	if qc, ok := c.Conn.(driver.QueryerContext); ok {
+		return qc.QueryContext(ctx, query, args)
+	}
+	return nil, errors.New("base conn does not implement QueryerContext")
+}
+
+func (c *countingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if ec, ok := c.Conn.(driver.ExecerContext); ok {
+		return ec.ExecContext(ctx, query, args)
+	}
+	return nil, errors.New("base conn does not implement ExecerContext")
+}
+
+func (c *countingConn) Prepare(query string) (driver.Stmt, error) {
+	queryCounter.Add(1)
+	return c.Conn.Prepare(query)
+}
+
+func registerCountingSQLite(t *testing.T) {
+	t.Helper()
+	countDriverOnce.Do(func() {
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := db.Driver()
+		db.Close()
+		sql.Register("sqlite-counting", &countingDriver{base: base})
+	})
+}
+
+func TestBelongsToListBatchesQueries(t *testing.T) {
+	registerCountingSQLite(t)
+	var cats *data.Store[RelCategory]
+	var brands *data.Store[RelBrand]
+	var prods *data.Store[RelProduct]
+	app := warp.New(warp.ConfigFrom(map[string]string{
+		"DB_DRIVER": "sqlite",
+		"DB_URL":    "file:" + dbFile(t),
+	}))
+	app.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+		db := data.For(app)
+		cats = data.NewStore[RelCategory](db, "categories")
+		brands = data.NewStore[RelBrand](db, "brands")
+		prods = data.NewStore[RelProduct](db, "products")
+	}})
+	if err := app.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Stop(ctx)
+
+	// Swap the underlying pool to sqlite-counting on the same database file, or count via a query hook.
+	for i := 1; i <= 5; i++ {
+		cat := RelCategory{Code: fmt.Sprintf("C%d", i), Label: fmt.Sprintf("Cat %d", i)}
+		if err := cats.Create(ctx, &cat); err != nil {
+			t.Fatal(err)
+		}
+		brand := RelBrand{Name: fmt.Sprintf("Brand %d", i)}
+		if err := brands.Create(ctx, &brand); err != nil {
+			t.Fatal(err)
+		}
+		for j := 1; j <= 4; j++ {
+			bid := brand.ID
+			p := RelProduct{
+				Name:       fmt.Sprintf("Prod %d-%d", i, j),
+				CategoryID: cat.ID,
+				BrandID:    &bid,
+			}
+			if err := prods.Create(ctx, &p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	var queries []string
+	data.SetQueryHook(data.For(app), func(q string) {
+		queries = append(queries, q)
+	})
+	defer data.SetQueryHook(data.For(app), nil)
+
+	l, err := prods.List(ctx, data.Query{PerPage: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Items) != 20 {
+		t.Fatalf("len(Items) = %d, want 20", len(l.Items))
+	}
+	for _, item := range l.Items {
+		if item.Category == nil || item.Brand == nil {
+			t.Fatalf("item missing refs: %+v", item)
+		}
+	}
+	// 1 count query + 1 rows query + 1 batched categories query + 1 batched brands query = 4 queries total!
+	if len(queries) != 4 {
+		t.Fatalf("List of 20 items with 2 belongs_to relations ran %d queries, want 4:\n%v", len(queries), queries)
+	}
+}

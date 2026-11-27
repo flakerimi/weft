@@ -28,26 +28,32 @@ const (
 // column is one field of a model, kept in the column named after its json
 // name.
 type column struct {
-	name   string // the json name, and the column's
-	field  string // Product.Price, for sentences
-	index  []int  // the path to the field, through embedded structs
-	kind   kind
-	null   bool // a pointer: NULL is nil
-	unique bool // the rule unique: a unique index
-	auto   bool // id, created_at or updated_at, which the store sets
+	name      string // the json name, and the column's
+	field     string // Product.Price, for sentences
+	index     []int  // the path to the field, through embedded structs
+	kind      kind
+	null      bool   // a pointer: NULL is nil
+	unique    bool   // the rule unique: a unique index
+	auto      bool   // id, created_at or updated_at, which the store sets
+	title     bool   // data:"title": names the record in Ref.Name
+	belongsTo string // data:"belongs_to=<table>": foreign key to table
 	// What the column takes part in, in a list: its data tag, read by listTag.
 	sort, filter, search bool
 }
 
 // table is a model's table: its columns in field order.
 type table struct {
-	name     string
-	model    string // the Go type's name
-	pkg      string // its package's path
-	singular string // the name of one record, for sentences
-	cols     []*column
-	record   []int // the path to the embedded Record
-	soft     bool  // the model embeds SoftRecord
+	name            string
+	model           string // the Go type's name
+	pkg             string // its package's path
+	singular        string // the name of one record, for sentences
+	cols            []*column
+	record          []int // the path to the embedded Record
+	soft            bool  // the model embeds SoftRecord
+	belongsTo       []*belongsToRel
+	manyToMany      []*manyToManyRel
+	hasMany         []*hasManyRel
+	noTitleReported bool
 }
 
 var (
@@ -69,8 +75,11 @@ func suggestTable(name string) string {
 	return s
 }
 
-// singular is a table's name for one record: the name without a trailing s.
+// singular is a table's name for one record: ies -> y, else without a trailing s.
 func singular(table string) string {
+	if len(table) > 3 && strings.HasSuffix(table, "ies") {
+		return table[:len(table)-3] + "y"
+	}
 	if len(table) > 1 && strings.HasSuffix(table, "s") {
 		return table[:len(table)-1]
 	}
@@ -99,16 +108,27 @@ func tableOf(rt reflect.Type, name string) (*table, []string) {
 	}
 	w := walker{t: t, owners: map[string]*column{}}
 	w.walk(rt, nil)
+	w.pairRelations()
 	if t.record == nil {
 		w.mistakes = append([]string{fmt.Sprintf("%s: %s does not embed data.Record; embed it, since a store needs an id and two times.", name, model)}, w.mistakes...)
 	}
 	return t, w.mistakes
 }
 
+type refCandidate struct {
+	name   string
+	field  string
+	index  []int
+	target string // optional explicit belongs_to or many_to_many target
+}
+
 type walker struct {
-	t        *table
-	owners   map[string]*column
-	mistakes []string
+	t          *table
+	owners     map[string]*column
+	titleOwner *column
+	refPtrs    []refCandidate
+	refSlices  []refCandidate
+	mistakes   []string
 }
 
 func (w *walker) fail(format string, args ...any) {
@@ -160,6 +180,9 @@ func (w *walker) walk(rt reflect.Type, prefix []int) {
 			w.fail("%s has a json tag with no name; name it, since the column is named after it.", at)
 			continue
 		}
+		if w.relationField(f, name, at, index) {
+			continue
+		}
 		k, null, ok := kindOf(f.Type)
 		if !ok {
 			w.fail("%s is a %s, which a store cannot keep; use text, a number, a bool, a time or bytes, or tag it json:\"-\".", at, f.Type)
@@ -185,6 +208,9 @@ func (w *walker) walk(rt reflect.Type, prefix []int) {
 		}
 		w.owners[name] = c
 		w.t.cols = append(w.t.cols, c)
+		if c.belongsTo != "" {
+			w.t.belongsTo = append(w.t.belongsTo, &belongsToRel{col: c, target: c.belongsTo})
+		}
 	}
 }
 
@@ -484,6 +510,7 @@ type querier interface {
 // is ever dropped or changed. It returns a note for each index it dropped.
 // url names the database in its sentences.
 func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url string) ([]string, error) {
+	tables = orderTablesForMigration(tables)
 	raw := func(err error) error {
 		if d.busy(err) {
 			return fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", url)

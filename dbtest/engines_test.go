@@ -64,7 +64,7 @@ func stopContainers() error {
 	if myName != "" {
 		exec.Command("podman", "rm", "-f", "-v", myName).Run()
 	}
-	if _, err := exec.LookPath("podman"); err == nil {
+	if _, err := exec.LookPath("podman"); err == nil && (pgName != "" || myName != "") {
 		out, err := exec.Command("podman", "ps", "-a", "--filter", "name=^weft-test-", "--format", "{{.Names}}").Output()
 		if err == nil {
 			var left []string
