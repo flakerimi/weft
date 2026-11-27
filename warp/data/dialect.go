@@ -90,6 +90,9 @@ type dialect interface {
 	migrateLock(ctx context.Context, db *sql.DB, tx *sql.Tx) (unlock func(), err error)
 	// dropIndexSQL is the statement that drops the index named name on table.
 	dropIndexSQL(table, name string) string
+	// forUpdate is the row-locking clause appended to a SELECT inside a
+	// transaction (e.g. " FOR UPDATE" on PostgreSQL and MySQL, "" on SQLite).
+	forUpdate() string
 }
 
 // columnInfo is what the database says of one column.
@@ -732,3 +735,5 @@ func (sqlite) migrateLock(context.Context, *sql.DB, *sql.Tx) (func(), error) {
 }
 
 func (d sqlite) dropIndexSQL(_, name string) string { return "DROP INDEX " + d.quote(name) }
+
+func (sqlite) forUpdate() string { return "" }

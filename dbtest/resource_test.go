@@ -552,20 +552,24 @@ func (r Raced) Validate(ctx context.Context) error {
 
 // Two PATCHes that each pass the check alone, and together break it, are one
 // after the other: one is answered 200 and the other 422, and the stored
-// record never breaks the rule. Without the transaction around update's
-// read, check and write, both would read price 10 and sale 5 and pass.
-// SQLite-only because it tests SQLite's _busy_timeout=0 / _pragma=busy_timeout(0) URL rewriting and immediate transaction locking; PostgreSQL and MySQL use row locks inside transactions.
+// record never breaks the rule. Without the transaction and row lock around
+// update's read, check and write, both would read price 10 and sale 5 and pass.
 func TestResourcePatchesDoNotRace(t *testing.T) {
-	// A busy timeout of 0 in the URL, in either form, is raised to Warp's:
-	// the second PATCH waits for the first, never a 503.
+	engines(t, func(t *testing.T, vars map[string]string) {
+		patchesDoNotRaceAt(t, vars)
+	})
+	// A busy timeout of 0 in the SQLite URL, in either form, is raised to
+	// Warp's: the second PATCH waits for the first, never a 503.
 	for _, query := range []string{"?_busy_timeout=0", "?_pragma=busy_timeout(0)"} {
-		t.Run(query, func(t *testing.T) { patchesDoNotRace(t, query) })
+		t.Run(query, func(t *testing.T) {
+			patchesDoNotRaceAt(t, map[string]string{"DB_DRIVER": "sqlite", "DB_URL": "file:" + dbFile(t) + query})
+		})
 	}
 }
 
-func patchesDoNotRace(t *testing.T, query string) {
+func patchesDoNotRaceAt(t *testing.T, vars map[string]string) {
 	var s *data.Store[Raced]
-	c := warptest.New(t, map[string]string{"DB_DRIVER": "sqlite", "DB_URL": "file:" + dbFile(t) + query},
+	c := warptest.New(t, vars,
 		data.Module(), resourceModule[Raced]{&s, nil})
 	var rec Raced
 	c.Post("/api/products", map[string]any{"price": 10, "sale": 5}).Want(201).JSON(&rec)

@@ -171,7 +171,7 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 			return out, err
 		}
 		err := store.db.Tx(ctx, func(ctx context.Context) error {
-			merged, err := store.Get(ctx, in.ID)
+			merged, err := store.getForUpdate(ctx, in.ID)
 			if err != nil {
 				return err
 			}

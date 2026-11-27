@@ -244,9 +244,12 @@ func TestPostgresWrongPasswordIsRedacted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	queryPassURL := fmt.Sprintf("postgres://weft@%s%s?password=s3cret&sslmode=disable", u.Host, u.Path)
 	kwDSN := fmt.Sprintf("host=%s port=%s user=weft password=s3cret dbname=%s sslmode=disable",
 		u.Hostname(), u.Port(), strings.TrimPrefix(u.Path, "/"))
-	for _, dsn := range []string{badURL, kwDSN} {
+	kwSpacedDSN := fmt.Sprintf("host=%s port=%s user=weft password = s3cret dbname=%s sslmode=disable",
+		u.Hostname(), u.Port(), strings.TrimPrefix(u.Path, "/"))
+	for _, dsn := range []string{badURL, queryPassURL, kwDSN, kwSpacedDSN} {
 		app := warp.New(warp.ConfigFrom(map[string]string{"DB_DRIVER": "postgres", "DB_URL": dsn}))
 		app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[Product](db, "products") }})
 		err := app.Start(ctx)

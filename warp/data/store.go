@@ -98,13 +98,25 @@ func (s *Store[T]) taken(ctx context.Context, d dialect, err error) error {
 
 // Get returns the record with the id, or a warp.NotFound.
 func (s *Store[T]) Get(ctx context.Context, id int64) (T, error) {
+	return s.get(ctx, id, false)
+}
+
+func (s *Store[T]) getForUpdate(ctx context.Context, id int64) (T, error) {
+	return s.get(ctx, id, true)
+}
+
+func (s *Store[T]) get(ctx context.Context, id int64, lock bool) (T, error) {
 	var v T
 	q, d, err := s.ready(ctx)
 	if err != nil {
 		return v, err
 	}
+	sqlText := s.t.selectSQL(d)
+	if lock {
+		sqlText += d.forUpdate()
+	}
 	rv := reflect.ValueOf(&v).Elem()
-	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.selectSQL(d), id), rv)
+	err = s.t.scan(d, q.QueryRowContext(ctx, sqlText, id), rv)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, s.notFound(id)
 	}
@@ -128,8 +140,13 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	if v == nil {
 		return fmt.Errorf("data: Create of %s was given a nil record", s.name)
 	}
+	if len(s.t.belongsTo) > 0 && !s.db.inTx(ctx) {
+		return s.db.Tx(ctx, func(txCtx context.Context) error {
+			return s.Create(txCtx, v)
+		})
+	}
 	rv := reflect.ValueOf(v).Elem()
-	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, nil); err != nil {
+	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, nil, s.db.inTx(ctx)); err != nil {
 		return err
 	}
 	now := s.db.now()
@@ -219,8 +236,24 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 	if v == nil {
 		return out, fmt.Errorf("data: Update of %s was given a nil record", s.name)
 	}
+	hasBelongsTo := false
+	for _, rel := range s.t.belongsTo {
+		if slices.Contains(cols, rel.col) {
+			hasBelongsTo = true
+			break
+		}
+	}
+	if hasBelongsTo && !s.db.inTx(ctx) {
+		var txOut T
+		err := s.db.Tx(ctx, func(txCtx context.Context) error {
+			var err error
+			txOut, err = s.Update(txCtx, id, v, fields)
+			return err
+		})
+		return txOut, err
+	}
 	rv := reflect.ValueOf(v).Elem()
-	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, cols); err != nil {
+	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, cols, s.db.inTx(ctx)); err != nil {
 		return out, err
 	}
 	args := make([]any, 0, len(cols)+2)
@@ -268,7 +301,12 @@ func (s *Store[T]) Delete(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if err := s.t.checkBelongsToChildren(ctx, s.db, q, d, id); err != nil {
+	if s.t.hasBelongsToChildren(s.db) && !s.db.inTx(ctx) {
+		return s.db.Tx(ctx, func(txCtx context.Context) error {
+			return s.Delete(txCtx, id)
+		})
+	}
+	if err := s.t.checkBelongsToChildren(ctx, s.db, q, d, id, s.db.inTx(ctx)); err != nil {
 		return err
 	}
 	var res sql.Result

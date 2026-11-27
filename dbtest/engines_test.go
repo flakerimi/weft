@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	neturl "net/url"
 	"os"
@@ -109,7 +108,7 @@ func reapDeadRunContainers() {
 		if err != nil || pid <= 0 || pid == myPID {
 			continue
 		}
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		if processDefinitelyDead(pid) {
 			exec.Command("podman", "rm", "-f", "-v", name).Run()
 		}
 	}

@@ -327,3 +327,44 @@ func TestBelongsToListBatchesQueries(t *testing.T) {
 		t.Fatalf("List of 20 items with 2 belongs_to relations ran %d queries, want 4:\n%v", len(queries), queries)
 	}
 }
+
+func TestBelongsToDeleteAndChildCreateDoNotRace(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var cats *data.Store[RelCategory]
+		var prods *data.Store[RelProduct]
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			cats = data.NewStore[RelCategory](db, "categories")
+			prods = data.NewStore[RelProduct](db, "products")
+			data.Resource(app, "/categories", cats)
+			data.Resource(app, "/products", prods)
+		}})
+		for i := range 20 {
+			var cat RelCategory
+			c.Post("/api/categories", map[string]any{"code": fmt.Sprintf("R%d", i), "label": fmt.Sprintf("Race %d", i)}).Want(201).JSON(&cat)
+			delPath := fmt.Sprintf("/api/categories/%d", cat.ID)
+			var delStatus, createStatus int
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				<-start
+				delStatus = c.Delete(delPath).Status
+			})
+			wg.Go(func() {
+				<-start
+				createStatus = c.Post("/api/products", map[string]any{
+					"name":        fmt.Sprintf("Prod %d", i),
+					"category_id": cat.ID,
+				}).Status
+			})
+			close(start)
+			wg.Wait()
+			// Either Delete ran first (204) and Create saw the soft-deleted parent (422),
+			// or Create ran first (201) and Delete saw 1 active child (409). Never 204 + 201!
+			pair := [2]int{delStatus, createStatus}
+			if pair != [2]int{204, 422} && pair != [2]int{409, 201} {
+				t.Fatalf("iter %d: delete=%d create=%d; want (204,422) or (409,201)", i, delStatus, createStatus)
+			}
+		}
+	})
+}

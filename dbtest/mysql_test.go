@@ -158,7 +158,7 @@ func TestMySQLVarcharVsLongtextMismatch(t *testing.T) {
 	app := warp.New(warp.ConfigFrom(vars))
 	app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[V2](db, "products") }})
 	err = app.Start(ctx)
-	want := "warp: module \"data\" could not migrate: table products has column body as LONGTEXT, and V2.Body is unique, which MySQL indexes on VARCHAR(255); run ALTER TABLE `products` MODIFY `body` VARCHAR(255) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT '';, or remove unique."
+	want := "warp: module \"data\" could not migrate: table products has column body as LONGTEXT, and V2.Body is unique, which MySQL indexes on VARCHAR(255); shorten any value over 255 characters and run ALTER TABLE `products` MODIFY `body` VARCHAR(255) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT ''; or remove unique."
 	if err == nil || err.Error() != want {
 		t.Fatalf("Start = %v\nwant %s", err, want)
 	}

@@ -202,8 +202,10 @@ func (s *Store[T]) All(ctx context.Context, q AllQuery) ([]Ref, error) {
 
 // validateBelongsTo checks that every non-null belongs_to column in cols on rv
 // points to an active record in its target table, and returns a 422 on the
-// first missing foreign key.
-func (t *table) validateBelongsTo(ctx context.Context, db *DB, q querier, d dialect, rv reflect.Value, cols []*column) error {
+// first missing foreign key. When inTx is true and the dialect supports row
+// locks, it locks the target row FOR UPDATE so a concurrent parent Delete
+// cannot race past the check.
+func (t *table) validateBelongsTo(ctx context.Context, db *DB, q querier, d dialect, rv reflect.Value, cols []*column, inTx bool) error {
 	for _, rel := range t.belongsTo {
 		if cols != nil && !slices.Contains(cols, rel.col) {
 			continue
@@ -225,6 +227,9 @@ func (t *table) validateBelongsTo(ctx context.Context, db *DB, q querier, d dial
 		sqlText := "SELECT 1 FROM " + d.quote(rel.target) + " WHERE " + d.quote("id") + " = " + d.placeholder(1)
 		if soft {
 			sqlText += " AND " + d.quote("deleted_at") + " IS NULL"
+		}
+		if inTx {
+			sqlText += d.forUpdate()
 		}
 		var one int
 		err := q.QueryRowContext(ctx, sqlText, id).Scan(&one)
@@ -251,17 +256,46 @@ func fkValue(rv reflect.Value, c *column) (int64, bool) {
 	return fv.Int(), true
 }
 
-// checkBelongsToChildren checks whether any registered store has active rows
-// whose belongs_to foreign key points to id in parent table t. If so, it
-// returns a 409 Conflict naming the child table and count.
-func (t *table) checkBelongsToChildren(ctx context.Context, db *DB, q querier, d dialect, id int64) error {
+func (t *table) hasBelongsToChildren(db *DB) bool {
 	db.mu.Lock()
 	tables := slices.Clone(db.tables)
 	db.mu.Unlock()
 	for _, child := range tables {
 		for _, rel := range child.belongsTo {
+			if rel.target == t.name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checkBelongsToChildren checks whether any registered store has active rows
+// whose belongs_to foreign key points to id in parent table t. If so, it
+// returns a 409 Conflict naming the child table and count. When inTx is true
+// and the dialect supports row locks, it locks the parent row FOR UPDATE first
+// so a concurrent child Create or Update cannot race with the count.
+func (t *table) checkBelongsToChildren(ctx context.Context, db *DB, q querier, d dialect, id int64, inTx bool) error {
+	db.mu.Lock()
+	tables := slices.Clone(db.tables)
+	db.mu.Unlock()
+	lockedParent := false
+	for _, child := range tables {
+		for _, rel := range child.belongsTo {
 			if rel.target != t.name {
 				continue
+			}
+			if inTx && !lockedParent && d.forUpdate() != "" {
+				lockSQL := "SELECT 1 FROM " + d.quote(t.name) + " WHERE " + d.quote("id") + " = " + d.placeholder(1)
+				if t.soft {
+					lockSQL += " AND " + d.quote("deleted_at") + " IS NULL"
+				}
+				lockSQL += d.forUpdate()
+				var one int
+				if err := q.QueryRowContext(ctx, lockSQL, id).Scan(&one); err != nil && err != sql.ErrNoRows {
+					return unavailable(ctx, d, err)
+				}
+				lockedParent = true
 			}
 			sqlText := "SELECT count(*) FROM " + d.quote(child.name) + " WHERE " + d.quote(rel.col.name) + " = " + d.placeholder(1)
 			if child.soft {

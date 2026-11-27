@@ -358,40 +358,79 @@ func (db *DB) open(ctx context.Context) error {
 // written into an error message or log line.
 func redactURL(raw string) string {
 	if strings.Contains(raw, "://") {
-		if u, err := neturl.Parse(raw); err == nil && u.User != nil {
-			if _, hasPass := u.User.Password(); hasPass {
-				return u.Redacted()
+		if u, err := neturl.Parse(raw); err == nil {
+			redacted := raw
+			if u.User != nil {
+				if _, hasPass := u.User.Password(); hasPass {
+					redacted = u.Redacted()
+				}
 			}
+			return redactQueryPassword(redacted)
 		}
 		// Fallback for an invalid URL that still contains user:pass@ before the host.
 		scheme, rest, _ := strings.Cut(raw, "://")
 		if at := strings.IndexByte(rest, '@'); at >= 0 {
 			if colon := strings.IndexByte(rest[:at], ':'); colon >= 0 {
-				return scheme + "://" + rest[:colon] + ":xxxxx" + rest[at:]
+				return redactQueryPassword(scheme + "://" + rest[:colon] + ":xxxxx" + rest[at:])
 			}
 		}
-		return raw
+		return redactQueryPassword(raw)
 	}
 	// Go MySQL DSN form: user:password@tcp(host:port)/dbname?params
 	if tcpIdx := strings.Index(raw, "@tcp("); tcpIdx >= 0 {
 		if colon := strings.IndexByte(raw[:tcpIdx], ':'); colon >= 0 {
-			return raw[:colon] + ":xxxxx" + raw[tcpIdx:]
+			return redactQueryPassword(raw[:colon] + ":xxxxx" + raw[tcpIdx:])
 		}
 	} else if at := strings.LastIndexByte(raw, '@'); at >= 0 && !strings.HasPrefix(raw, "file:") {
 		if colon := strings.IndexByte(raw[:at], ':'); colon >= 0 {
-			return raw[:colon] + ":xxxxx" + raw[at:]
+			return redactQueryPassword(raw[:colon] + ":xxxxx" + raw[at:])
 		}
 	}
-	return redactKeywordPassword(raw)
+	return redactKeywordPassword(redactQueryPassword(raw))
+}
+
+func redactQueryPassword(raw string) string {
+	before, query, hasQ := strings.Cut(raw, "?")
+	if !hasQ {
+		return raw
+	}
+	parts := strings.Split(query, "&")
+	changed := false
+	for i, p := range parts {
+		k, _, hasEq := strings.Cut(p, "=")
+		if hasEq && strings.EqualFold(strings.TrimSpace(k), "password") {
+			parts[i] = k + "=xxxxx"
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	return before + "?" + strings.Join(parts, "&")
 }
 
 func redactKeywordPassword(raw string) string {
 	lower := strings.ToLower(raw)
-	idx := strings.Index(lower, "password=")
+	const kw = "password"
+	idx := strings.Index(lower, kw)
 	if idx < 0 {
 		return raw
 	}
-	valStart := idx + len("password=")
+	afterKw := idx + len(kw)
+	if idx > 0 && raw[idx-1] != ' ' && raw[idx-1] != '\t' {
+		return raw[:afterKw] + redactKeywordPassword(raw[afterKw:])
+	}
+	eqIdx := afterKw
+	for eqIdx < len(raw) && (raw[eqIdx] == ' ' || raw[eqIdx] == '\t') {
+		eqIdx++
+	}
+	if eqIdx >= len(raw) || raw[eqIdx] != '=' {
+		return raw[:afterKw] + redactKeywordPassword(raw[afterKw:])
+	}
+	valStart := eqIdx + 1
+	for valStart < len(raw) && (raw[valStart] == ' ' || raw[valStart] == '\t') {
+		valStart++
+	}
 	if valStart >= len(raw) {
 		return raw
 	}
@@ -590,6 +629,12 @@ type txState struct {
 // errTxDone is the answer to a call on a transaction's context after its Tx
 // returned, from a goroutine that outlived it or a context kept past it.
 var errTxDone = errors.New("data: the transaction this context carries has ended; use Tx's context only inside its fn.")
+
+// inTx reports whether ctx carries an active transaction on db.
+func (db *DB) inTx(ctx context.Context) bool {
+	st, ok := ctx.Value(txKey{db}).(*txState)
+	return ok && !st.done.Load()
+}
 
 // q is what a store call on ctx runs on: the transaction on ctx, else the
 // database.

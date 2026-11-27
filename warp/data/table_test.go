@@ -448,11 +448,14 @@ func TestMySQLDSNAndRedaction(t *testing.T) {
 		t.Fatalf("pg dsn = %q, %v", pgDSN, err)
 	}
 	for raw, want := range map[string]string{
-		"postgres://weft:s3cret@127.0.0.1:5432/weft":              "postgres://weft:xxxxx@127.0.0.1:5432/weft",
-		"mysql://root:p%40ss@127.0.0.1:3306/weft":                 "mysql://root:xxxxx@127.0.0.1:3306/weft",
-		"root:s3cret@tcp(127.0.0.1:3306)/weft?parseTime=true":     "root:xxxxx@tcp(127.0.0.1:3306)/weft?parseTime=true",
-		"host=127.0.0.1 user=weft password=s3cret dbname=weft":    "host=127.0.0.1 user=weft password=xxxxx dbname=weft",
-		"host=127.0.0.1 user=weft password='s3c ret' dbname=weft": "host=127.0.0.1 user=weft password=xxxxx dbname=weft",
+		"postgres://weft:s3cret@127.0.0.1:5432/weft":                          "postgres://weft:xxxxx@127.0.0.1:5432/weft",
+		"postgres://weft@127.0.0.1:5432/weft?password=s3cret&sslmode=disable": "postgres://weft@127.0.0.1:5432/weft?password=xxxxx&sslmode=disable",
+		"mysql://root:p%40ss@127.0.0.1:3306/weft":                             "mysql://root:xxxxx@127.0.0.1:3306/weft",
+		"root:s3cret@tcp(127.0.0.1:3306)/weft?parseTime=true":                 "root:xxxxx@tcp(127.0.0.1:3306)/weft?parseTime=true",
+		"host=127.0.0.1 user=weft password=s3cret dbname=weft":                "host=127.0.0.1 user=weft password=xxxxx dbname=weft",
+		"host=127.0.0.1 user=weft password = s3cret dbname=weft":              "host=127.0.0.1 user=weft password = xxxxx dbname=weft",
+		"host=127.0.0.1 user=weft password='s3c ret' dbname=weft":             "host=127.0.0.1 user=weft password=xxxxx dbname=weft",
+		"host=127.0.0.1 user=weft password = 's3c ret' dbname=weft":           "host=127.0.0.1 user=weft password = xxxxx dbname=weft",
 		"file:data/app.db": "file:data/app.db",
 	} {
 		if got := redactURL(raw); got != want {

@@ -577,7 +577,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				if c.null {
 					nullDef = ""
 				}
-				return nil, fmt.Errorf("table %s has column %s as LONGTEXT, and %s is unique, which MySQL indexes on VARCHAR(255); run ALTER TABLE %s MODIFY %s VARCHAR(255) COLLATE utf8mb4_0900_bin%s;, or remove unique.",
+				return nil, fmt.Errorf("table %s has column %s as LONGTEXT, and %s is unique, which MySQL indexes on VARCHAR(255); shorten any value over 255 characters and run ALTER TABLE %s MODIFY %s VARCHAR(255) COLLATE utf8mb4_0900_bin%s; or remove unique.",
 					t.name, c.name, c.field, d.quote(t.name), d.quote(c.name), nullDef)
 			case !strings.EqualFold(info.typ, d.columnType(c)) && !(isMy && c.kind == kindText && strings.EqualFold(info.typ, "LONGTEXT")):
 				shown := info.typ

@@ -346,3 +346,5 @@ func (mysql) migrateLock(ctx context.Context, db *sql.DB, _ *sql.Tx) (func(), er
 func (d mysql) dropIndexSQL(table, name string) string {
 	return "DROP INDEX " + d.quote(name) + " ON " + d.quote(table)
 }
+
+func (mysql) forUpdate() string { return " FOR UPDATE" }
