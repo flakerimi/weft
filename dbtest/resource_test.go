@@ -57,106 +57,108 @@ func (m moduleFunc) Register(app *warp.App) error {
 }
 
 func TestResourceRoutes(t *testing.T) {
-	c, _ := withResource[Product](t)
-	type route struct {
-		Module, Name, Method, Path string
-		Out                        reflect.Type
-		Status                     int
-	}
-	var got []route
-	for _, r := range c.App.Routes() {
-		got = append(got, route{r.Module, r.Name, r.Method, r.Path, r.Out, r.Status})
-	}
-	product := reflect.TypeFor[Product]()
-	want := []route{
-		{"products", "list", "GET", "/api/products", reflect.TypeFor[data.List[Product]](), 200},
-		{"products", "all", "GET", "/api/products/all", reflect.TypeFor[[]data.Ref](), 200},
-		{"products", "show", "GET", "/api/products/{id}", product, 200},
-		{"products", "create", "POST", "/api/products", product, 201},
-		{"products", "update", "PATCH", "/api/products/{id}", product, 200},
-		{"products", "remove", "DELETE", "/api/products/{id}", reflect.TypeFor[warp.None](), 204},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("routes\n%+v\nwant\n%+v", got, want)
-	}
-	routes := c.App.Routes()
-	in := routes[4].In
-	if routes[0].In != reflect.TypeFor[data.Query]() || routes[1].In != reflect.TypeFor[data.AllQuery]() || routes[2].In != reflect.TypeFor[data.ID]() ||
-		routes[3].In != product || routes[5].In != reflect.TypeFor[data.ID]() ||
-		in.NumField() != 2 || in.Field(0).Tag.Get("path") != "id" || in.Field(1).Type != product || in.Field(1).Tag.Get("body") != "json" {
-		t.Fatalf("inputs %v %v %v %v %v %v", routes[0].In, routes[1].In, routes[2].In, routes[3].In, in, routes[5].In)
-	}
-	// The generated client reads them from the description: create and
-	// update take the model as the body, update in part.
-	desc, err := c.App.Describe()
-	if err != nil {
-		t.Fatalf("Describe = %v", err)
-	}
-	type described struct {
-		Name, Body string
-		Partial    bool
-		Output     string
-		Path       []string
-		Query      []string
-	}
-	var gotDesc []described
-	for _, r := range desc.Routes {
-		d := described{Name: r.Name, Body: r.Body, Partial: r.Partial}
-		if r.Output != nil {
-			d.Output = r.Output.TS
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, _ := withResourceAt[Product](t, vars)
+		type route struct {
+			Module, Name, Method, Path string
+			Out                        reflect.Type
+			Status                     int
 		}
-		for _, p := range r.PathParams {
-			d.Path = append(d.Path, p.Name)
+		var got []route
+		for _, r := range c.App.Routes() {
+			got = append(got, route{r.Module, r.Name, r.Method, r.Path, r.Out, r.Status})
 		}
-		for _, q := range r.Query {
-			d.Query = append(d.Query, q.Name)
+		product := reflect.TypeFor[Product]()
+		want := []route{
+			{"products", "list", "GET", "/api/products", reflect.TypeFor[data.List[Product]](), 200},
+			{"products", "all", "GET", "/api/products/all", reflect.TypeFor[[]data.Ref](), 200},
+			{"products", "show", "GET", "/api/products/{id}", product, 200},
+			{"products", "create", "POST", "/api/products", product, 201},
+			{"products", "update", "PATCH", "/api/products/{id}", product, 200},
+			{"products", "remove", "DELETE", "/api/products/{id}", reflect.TypeFor[warp.None](), 204},
 		}
-		gotDesc = append(gotDesc, d)
-	}
-	wantDesc := []described{
-		{Name: "list", Output: "ListProduct", Query: []string{"page", "per_page", "sort", "q", "filter"}},
-		{Name: "all", Output: "Ref", Query: []string{"q"}},
-		{Name: "show", Output: "Product", Path: []string{"id"}},
-		{Name: "create", Body: "ProductInput", Output: "Product"},
-		{Name: "update", Body: "ProductInput", Partial: true, Output: "Product", Path: []string{"id"}},
-		{Name: "remove", Path: []string{"id"}},
-	}
-	if !reflect.DeepEqual(gotDesc, wantDesc) {
-		t.Fatalf("described\n%+v\nwant\n%+v", gotDesc, wantDesc)
-	}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("routes\n%+v\nwant\n%+v", got, want)
+		}
+		routes := c.App.Routes()
+		in := routes[4].In
+		if routes[0].In != reflect.TypeFor[data.Query]() || routes[1].In != reflect.TypeFor[data.AllQuery]() || routes[2].In != reflect.TypeFor[data.ID]() ||
+			routes[3].In != product || routes[5].In != reflect.TypeFor[data.ID]() ||
+			in.NumField() != 2 || in.Field(0).Tag.Get("path") != "id" || in.Field(1).Type != product || in.Field(1).Tag.Get("body") != "json" {
+			t.Fatalf("inputs %v %v %v %v %v %v", routes[0].In, routes[1].In, routes[2].In, routes[3].In, in, routes[5].In)
+		}
+		// The generated client reads them from the description: create and
+		// update take the model as the body, update in part.
+		desc, err := c.App.Describe()
+		if err != nil {
+			t.Fatalf("Describe = %v", err)
+		}
+		type described struct {
+			Name, Body string
+			Partial    bool
+			Output     string
+			Path       []string
+			Query      []string
+		}
+		var gotDesc []described
+		for _, r := range desc.Routes {
+			d := described{Name: r.Name, Body: r.Body, Partial: r.Partial}
+			if r.Output != nil {
+				d.Output = r.Output.TS
+			}
+			for _, p := range r.PathParams {
+				d.Path = append(d.Path, p.Name)
+			}
+			for _, q := range r.Query {
+				d.Query = append(d.Query, q.Name)
+			}
+			gotDesc = append(gotDesc, d)
+		}
+		wantDesc := []described{
+			{Name: "list", Output: "ListProduct", Query: []string{"page", "per_page", "sort", "q", "filter"}},
+			{Name: "all", Output: "Ref", Query: []string{"q"}},
+			{Name: "show", Output: "Product", Path: []string{"id"}},
+			{Name: "create", Body: "ProductInput", Output: "Product"},
+			{Name: "update", Body: "ProductInput", Partial: true, Output: "Product", Path: []string{"id"}},
+			{Name: "remove", Path: []string{"id"}},
+		}
+		if !reflect.DeepEqual(gotDesc, wantDesc) {
+			t.Fatalf("described\n%+v\nwant\n%+v", gotDesc, wantDesc)
+		}
 
-	// Each one, over HTTP.
-	var made Product
-	c.Post("/api/products", map[string]any{"name": "Lamp", "price": 12.5, "status": "live"}).Want(201).JSON(&made)
-	if made.ID != 1 || made.Name != "Lamp" || made.Price != 12.5 || made.Status != "live" || made.CreatedAt.IsZero() {
-		t.Fatalf("create answered %+v", made)
-	}
-	var shown Product
-	c.Get("/api/products/1").Want(200).JSON(&shown)
-	if !reflect.DeepEqual(shown, made) {
-		t.Fatalf("show answered %+v, want %+v", shown, made)
-	}
-	if e := c.Get("/api/products/999").Want(404).Error(); e.Message != "No product has id 999." {
-		t.Fatalf("show of a missing id: %+v", e)
-	}
-	c.Get("/api/products/lamp").Want(404)
-	var l data.List[Product]
-	c.Get("/api/products").Want(200).JSON(&l)
-	if l.Total != 1 || len(l.Items) != 1 || !reflect.DeepEqual(l.Items[0], made) {
-		t.Fatalf("list answered %+v", l)
-	}
-	var updated Product
-	c.Patch("/api/products/1", map[string]any{"status": "draft"}).Want(200).JSON(&updated)
-	if updated.Status != "draft" || updated.Name != "Lamp" {
-		t.Fatalf("update answered %+v", updated)
-	}
-	if res := c.Delete("/api/products/1").Want(204); len(res.Body) != 0 {
-		t.Fatalf("remove answered a body: %s", res.Body)
-	}
-	c.Get("/api/products/1").Want(404)
-	c.Delete("/api/products/1").Want(404)
-	c.Patch("/api/products/1", map[string]any{"price": 1}).Want(404)
-	c.Patch("/api/products/1", map[string]any{}).Want(404)
+		// Each one, over HTTP.
+		var made Product
+		c.Post("/api/products", map[string]any{"name": "Lamp", "price": 12.5, "status": "live"}).Want(201).JSON(&made)
+		if made.ID != 1 || made.Name != "Lamp" || made.Price != 12.5 || made.Status != "live" || made.CreatedAt.IsZero() {
+			t.Fatalf("create answered %+v", made)
+		}
+		var shown Product
+		c.Get("/api/products/1").Want(200).JSON(&shown)
+		if !reflect.DeepEqual(shown, made) {
+			t.Fatalf("show answered %+v, want %+v", shown, made)
+		}
+		if e := c.Get("/api/products/999").Want(404).Error(); e.Message != "No product has id 999." {
+			t.Fatalf("show of a missing id: %+v", e)
+		}
+		c.Get("/api/products/lamp").Want(404)
+		var l data.List[Product]
+		c.Get("/api/products").Want(200).JSON(&l)
+		if l.Total != 1 || len(l.Items) != 1 || !reflect.DeepEqual(l.Items[0], made) {
+			t.Fatalf("list answered %+v", l)
+		}
+		var updated Product
+		c.Patch("/api/products/1", map[string]any{"status": "draft"}).Want(200).JSON(&updated)
+		if updated.Status != "draft" || updated.Name != "Lamp" {
+			t.Fatalf("update answered %+v", updated)
+		}
+		if res := c.Delete("/api/products/1").Want(204); len(res.Body) != 0 {
+			t.Fatalf("remove answered a body: %s", res.Body)
+		}
+		c.Get("/api/products/1").Want(404)
+		c.Delete("/api/products/1").Want(404)
+		c.Patch("/api/products/1", map[string]any{"price": 1}).Want(404)
+		c.Patch("/api/products/1", map[string]any{}).Want(404)
+	})
 }
 
 // Review Focus 2: an update that sends one field.
@@ -247,65 +249,67 @@ func TestResourcePatchWritesSentFields(t *testing.T) {
 }
 
 func TestResourceOptions(t *testing.T) {
-	mark := func(tag string) warp.RouteOption {
-		return warp.With(func(h http.Handler) http.Handler {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		mark := func(tag string) warp.RouteOption {
+			return warp.With(func(h http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Add("X-Mark", tag)
+					h.ServeHTTP(w, r)
+				})
+			})
+		}
+		refuse := warp.With(func(http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Add("X-Mark", tag)
-				h.ServeHTTP(w, r)
+				warp.WriteError(w, r, warp.Forbidden("Not you."))
 			})
 		})
-	}
-	refuse := warp.With(func(http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			warp.WriteError(w, r, warp.Forbidden("Not you."))
-		})
-	})
-	var calls []string
-	c, _ := withResource[Product](t,
-		data.Each(warp.Permission("products:any"), mark("each")),
-		data.PerAction(func(action string) []warp.RouteOption {
-			calls = append(calls, action)
-			switch action {
-			case "remove":
-				return []warp.RouteOption{warp.Permission("products:delete"), mark("remove"), refuse}
-			case "list":
-				return []warp.RouteOption{warp.Name("everything")} // the names are the resource's
-			}
-			return nil
-		}),
-		data.Each(mark("each2")),
-		data.PerAction(func(action string) []warp.RouteOption {
-			if action == "create" {
-				return []warp.RouteOption{warp.Permission("products:create")}
-			}
-			return nil
-		}),
-		data.PerAction(nil),
-	)
-	if want := []string{"list", "show", "create", "update", "remove"}; !reflect.DeepEqual(calls, want) {
-		t.Fatalf("PerAction was called with %v, want %v", calls, want)
-	}
-	perms := map[string]string{}
-	for _, r := range c.App.Routes() {
-		perms[r.Name] = r.Permission
-	}
-	if want := map[string]string{"list": "products:any", "all": "products:any", "show": "products:any", "create": "products:create", "update": "products:any", "remove": "products:delete"}; !reflect.DeepEqual(perms, want) {
-		t.Fatalf("permissions %v, want %v", perms, want)
-	}
-	res := c.Post("/api/products", map[string]any{"name": "Lamp"}).Want(201)
-	if got := res.Header.Values("X-Mark"); !reflect.DeepEqual(got, []string{"each", "each2"}) {
-		t.Fatalf("create's marks %v", got)
-	}
-	for _, res := range []*warptest.Response{c.Get("/api/products"), c.Get("/api/products/1"), c.Patch("/api/products/1", map[string]any{})} {
-		if got := res.Want(200).Header.Values("X-Mark"); !reflect.DeepEqual(got, []string{"each", "each2"}) {
-			t.Fatalf("marks %v", got)
+		var calls []string
+		c, _ := withResourceAt[Product](t, vars,
+			data.Each(warp.Permission("products:any"), mark("each")),
+			data.PerAction(func(action string) []warp.RouteOption {
+				calls = append(calls, action)
+				switch action {
+				case "remove":
+					return []warp.RouteOption{warp.Permission("products:delete"), mark("remove"), refuse}
+				case "list":
+					return []warp.RouteOption{warp.Name("everything")} // the names are the resource's
+				}
+				return nil
+			}),
+			data.Each(mark("each2")),
+			data.PerAction(func(action string) []warp.RouteOption {
+				if action == "create" {
+					return []warp.RouteOption{warp.Permission("products:create")}
+				}
+				return nil
+			}),
+			data.PerAction(nil),
+		)
+		if want := []string{"list", "show", "create", "update", "remove"}; !reflect.DeepEqual(calls, want) {
+			t.Fatalf("PerAction was called with %v, want %v", calls, want)
 		}
-	}
-	res = c.Delete("/api/products/1").Want(403)
-	if got := res.Header.Values("X-Mark"); !reflect.DeepEqual(got, []string{"each", "each2", "remove"}) {
-		t.Fatalf("remove's marks %v", got)
-	}
-	c.Get("/api/products/1").Want(200)
+		perms := map[string]string{}
+		for _, r := range c.App.Routes() {
+			perms[r.Name] = r.Permission
+		}
+		if want := map[string]string{"list": "products:any", "all": "products:any", "show": "products:any", "create": "products:create", "update": "products:any", "remove": "products:delete"}; !reflect.DeepEqual(perms, want) {
+			t.Fatalf("permissions %v, want %v", perms, want)
+		}
+		res := c.Post("/api/products", map[string]any{"name": "Lamp"}).Want(201)
+		if got := res.Header.Values("X-Mark"); !reflect.DeepEqual(got, []string{"each", "each2"}) {
+			t.Fatalf("create's marks %v", got)
+		}
+		for _, res := range []*warptest.Response{c.Get("/api/products"), c.Get("/api/products/1"), c.Patch("/api/products/1", map[string]any{})} {
+			if got := res.Want(200).Header.Values("X-Mark"); !reflect.DeepEqual(got, []string{"each", "each2"}) {
+				t.Fatalf("marks %v", got)
+			}
+		}
+		res = c.Delete("/api/products/1").Want(403)
+		if got := res.Header.Values("X-Mark"); !reflect.DeepEqual(got, []string{"each", "each2", "remove"}) {
+			t.Fatalf("remove's marks %v", got)
+		}
+		c.Get("/api/products/1").Want(200)
+	})
 }
 
 // Priced checks itself across fields, with a value receiver, and says in a
@@ -345,74 +349,76 @@ func (s *Stocked) Validate(ctx context.Context) error {
 }
 
 func TestResourceValidates(t *testing.T) {
-	c, s := withResource[Priced](t)
-	tooHigh := map[string]string{"sale": "Make the sale price no more than the price."}
-	if e := c.Post("/api/products", map[string]any{"price": 3}).Want(422).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"name": "This is required."}) {
-		t.Fatalf("create without a name: %+v", e)
-	}
-	// Create runs the model's own check, once.
-	res := c.Post("/api/products", map[string]any{"name": "Lamp", "price": 3, "sale": 5}).Want(422)
-	if e := res.Error(); !reflect.DeepEqual(e.Fields, tooHigh) || len(res.Header.Values("X-Checked")) != 1 {
-		t.Fatalf("create with a sale above the price: %+v, checked %q", e, res.Header.Values("X-Checked"))
-	}
-	if e := c.Post("/api/products", map[string]any{"name": "Lamp", "id": 4}).Want(400).Error(); e.Message != `The body has the field "id", which this route does not take.` {
-		t.Fatalf("create with an id: %+v", e)
-	}
-	var lamp Priced
-	c.Post("/api/products", map[string]any{"name": "Lamp", "price": 10, "sale": 5}).Want(201).JSON(&lamp)
-	unchanged := func() {
-		t.Helper()
-		if got, _ := s.Get(ctx, lamp.ID); !reflect.DeepEqual(got, lamp) {
-			t.Fatalf("a refused update wrote %+v, want %+v", got, lamp)
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, s := withResourceAt[Priced](t, vars)
+		tooHigh := map[string]string{"sale": "Make the sale price no more than the price."}
+		if e := c.Post("/api/products", map[string]any{"price": 3}).Want(422).Error(); !reflect.DeepEqual(e.Fields, map[string]string{"name": "This is required."}) {
+			t.Fatalf("create without a name: %+v", e)
 		}
-	}
+		// Create runs the model's own check, once.
+		res := c.Post("/api/products", map[string]any{"name": "Lamp", "price": 3, "sale": 5}).Want(422)
+		if e := res.Error(); !reflect.DeepEqual(e.Fields, tooHigh) || len(res.Header.Values("X-Checked")) != 1 {
+			t.Fatalf("create with a sale above the price: %+v, checked %q", e, res.Header.Values("X-Checked"))
+		}
+		if e := c.Post("/api/products", map[string]any{"name": "Lamp", "id": 4}).Want(400).Error(); e.Message != `The body has the field "id", which this route does not take.` {
+			t.Fatalf("create with an id: %+v", e)
+		}
+		var lamp Priced
+		c.Post("/api/products", map[string]any{"name": "Lamp", "price": 10, "sale": 5}).Want(201).JSON(&lamp)
+		unchanged := func() {
+			t.Helper()
+			if got, _ := s.Get(ctx, lamp.ID); !reflect.DeepEqual(got, lamp) {
+				t.Fatalf("a refused update wrote %+v, want %+v", got, lamp)
+			}
+		}
 
-	// Update checks the stored record with what was sent laid over it, once.
-	var got Priced
-	res = c.Patch("/api/products/1", map[string]any{"sale": 4}).Want(200)
-	res.JSON(&got)
-	if got.Price != 10 || got.Sale != 4 || got.Name != "Lamp" || !reflect.DeepEqual(res.Header.Values("X-Checked"), []string{"price 10, sale 4"}) {
-		t.Fatalf("PATCH sale 4 answered %+v, checked %q", got, res.Header.Values("X-Checked"))
-	}
-	lamp = got
-	res = c.Patch("/api/products/1", map[string]any{"sale": 11}).Want(422)
-	if e := res.Error(); !reflect.DeepEqual(e.Fields, tooHigh) || !reflect.DeepEqual(res.Header.Values("X-Checked"), []string{"price 10, sale 11"}) {
-		t.Fatalf("PATCH sale 11: %+v, checked %q", e, res.Header.Values("X-Checked"))
-	}
-	unchanged()
-	if e := c.Patch("/api/products/1", map[string]any{"price": 1}).Want(422).Error(); !reflect.DeepEqual(e.Fields, tooHigh) {
-		t.Fatalf("PATCH price 1 under a stored sale of 4: %+v", e)
-	}
-	unchanged()
-	c.Patch("/api/products/1", map[string]any{"price": 1, "sale": 1}).Want(200).JSON(&got)
-	if got.Price != 1 || got.Sale != 1 {
-		t.Fatalf("PATCH price 1, sale 1 answered %+v", got)
-	}
-	lamp = got
+		// Update checks the stored record with what was sent laid over it, once.
+		var got Priced
+		res = c.Patch("/api/products/1", map[string]any{"sale": 4}).Want(200)
+		res.JSON(&got)
+		if got.Price != 10 || got.Sale != 4 || got.Name != "Lamp" || !reflect.DeepEqual(res.Header.Values("X-Checked"), []string{"price 10, sale 4"}) {
+			t.Fatalf("PATCH sale 4 answered %+v, checked %q", got, res.Header.Values("X-Checked"))
+		}
+		lamp = got
+		res = c.Patch("/api/products/1", map[string]any{"sale": 11}).Want(422)
+		if e := res.Error(); !reflect.DeepEqual(e.Fields, tooHigh) || !reflect.DeepEqual(res.Header.Values("X-Checked"), []string{"price 10, sale 11"}) {
+			t.Fatalf("PATCH sale 11: %+v, checked %q", e, res.Header.Values("X-Checked"))
+		}
+		unchanged()
+		if e := c.Patch("/api/products/1", map[string]any{"price": 1}).Want(422).Error(); !reflect.DeepEqual(e.Fields, tooHigh) {
+			t.Fatalf("PATCH price 1 under a stored sale of 4: %+v", e)
+		}
+		unchanged()
+		c.Patch("/api/products/1", map[string]any{"price": 1, "sale": 1}).Want(200).JSON(&got)
+		if got.Price != 1 || got.Sale != 1 {
+			t.Fatalf("PATCH price 1, sale 1 answered %+v", got)
+		}
+		lamp = got
 
-	// Its other errors are answered as any handler's are.
-	if e := c.Patch("/api/products/1", map[string]any{"name": "held"}).Want(409).Error(); e.Message != "That product is held." {
-		t.Fatalf("PATCH to a held name: %+v", e)
-	}
-	var logs bytes.Buffer // the 500's error is logged, not answered
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	if e := c.Patch("/api/products/1", map[string]any{"name": "boom"}).Want(500).Error(); e.Code != "internal" || strings.Contains(e.Message, "price list") {
-		t.Fatalf("PATCH to a failing check: %+v", e)
-	}
-	if !strings.Contains(logs.String(), "the price list is down") {
-		t.Fatalf("the check's error was not logged: %q", logs.String())
-	}
-	unchanged()
+		// Its other errors are answered as any handler's are.
+		if e := c.Patch("/api/products/1", map[string]any{"name": "held"}).Want(409).Error(); e.Message != "That product is held." {
+			t.Fatalf("PATCH to a held name: %+v", e)
+		}
+		var logs bytes.Buffer // the 500's error is logged, not answered
+		defer slog.SetDefault(slog.Default())
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		if e := c.Patch("/api/products/1", map[string]any{"name": "boom"}).Want(500).Error(); e.Code != "internal" || strings.Contains(e.Message, "price list") {
+			t.Fatalf("PATCH to a failing check: %+v", e)
+		}
+		if !strings.Contains(logs.String(), "the price list is down") {
+			t.Fatalf("the check's error was not logged: %q", logs.String())
+		}
+		unchanged()
 
-	// Nothing sent: the stored record, not checked; a missing one is a 404.
-	res = c.Patch("/api/products/1", map[string]any{}).Want(200)
-	if res.JSON(&got); !reflect.DeepEqual(got, lamp) || len(res.Header.Values("X-Checked")) != 0 {
-		t.Fatalf("PATCH {} answered %+v, checked %q", got, res.Header.Values("X-Checked"))
-	}
-	if res = c.Patch("/api/products/9", map[string]any{"sale": 1}).Want(404); len(res.Header.Values("X-Checked")) != 0 {
-		t.Fatalf("PATCH of a missing record was checked: %q", res.Header.Values("X-Checked"))
-	}
+		// Nothing sent: the stored record, not checked; a missing one is a 404.
+		res = c.Patch("/api/products/1", map[string]any{}).Want(200)
+		if res.JSON(&got); !reflect.DeepEqual(got, lamp) || len(res.Header.Values("X-Checked")) != 0 {
+			t.Fatalf("PATCH {} answered %+v, checked %q", got, res.Header.Values("X-Checked"))
+		}
+		if res = c.Patch("/api/products/9", map[string]any{"sale": 1}).Want(404); len(res.Header.Values("X-Checked")) != 0 {
+			t.Fatalf("PATCH of a missing record was checked: %q", res.Header.Values("X-Checked"))
+		}
+	})
 
 	// A pointer receiver is found too.
 	c2, _ := withResource[Stocked](t)
@@ -548,6 +554,7 @@ func (r Raced) Validate(ctx context.Context) error {
 // after the other: one is answered 200 and the other 422, and the stored
 // record never breaks the rule. Without the transaction around update's
 // read, check and write, both would read price 10 and sale 5 and pass.
+// SQLite-only because it tests SQLite's _busy_timeout=0 / _pragma=busy_timeout(0) URL rewriting and immediate transaction locking; PostgreSQL and MySQL use row locks inside transactions.
 func TestResourcePatchesDoNotRace(t *testing.T) {
 	// A busy timeout of 0 in the URL, in either form, is raised to Warp's:
 	// the second PATCH waits for the first, never a 503.

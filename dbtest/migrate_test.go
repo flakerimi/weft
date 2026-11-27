@@ -266,6 +266,7 @@ func TestMigrateRefusesPointerOverNotNull(t *testing.T) {
 // An index with the name Warp would give is used only when it is a unique
 // index on exactly that column of that table; anything else stops the start,
 // and Warp neither changes nor drops it.
+// SQLite-only because it creates partial indexes (unsupported on MySQL) and inspects sqlite_master to prove the raw CREATE INDEX SQL is untouched.
 func TestMigrateChecksIndexOfThatName(t *testing.T) {
 	type V1 struct {
 		data.Record
@@ -423,10 +424,19 @@ func TestStartWhileLocked(t *testing.T) {
 	})
 }
 
-// indexes lists the names of the table's indexes, sorted.
-func indexes(t *testing.T, db *sql.DB, table string) []string {
+// indexes lists the names of the table's non-primary indexes, sorted.
+func indexes(t *testing.T, driver string, db *sql.DB, table string) []string {
 	t.Helper()
-	rows, err := db.Query(`SELECT "name" FROM "sqlite_master" WHERE "type" = 'index' AND "tbl_name" = ? AND "sql" IS NOT NULL ORDER BY "name"`, table)
+	var rows *sql.Rows
+	var err error
+	switch driver {
+	case "postgres":
+		rows, err = db.Query(`SELECT ic.relname FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class tc ON tc.oid = i.indrelid JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid JOIN pg_catalog.pg_namespace n ON n.oid = tc.relnamespace WHERE n.nspname = current_schema() AND tc.relname = $1 AND NOT i.indisprimary ORDER BY ic.relname`, table)
+	case "mysql":
+		rows, err = db.Query(`SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME`, table)
+	default:
+		rows, err = db.Query(`SELECT "name" FROM "sqlite_master" WHERE "type" = 'index' AND "tbl_name" = ? AND "sql" IS NOT NULL ORDER BY "name"`, table)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,60 +475,81 @@ func TestMigrateDropsItsOwnUniqueIndexes(t *testing.T) {
 		Price float64 `json:"price"`
 	}
 	const line = `data: table products no longer has a unique field on column title, so its index products_title_unique was dropped; the column and its values stay.`
-	for _, c := range []struct {
-		what  string
-		start func(t *testing.T, file string) (*warptest.Client, func(i int) error)
-	}{
-		{"renamed", func(t *testing.T, file string) (*warptest.Client, func(i int) error) {
-			c, s := shop[Renamed](t, file)
-			return c, func(i int) error { return s.Create(ctx, &Renamed{Heading: fmt.Sprint("h", i)}) }
-		}},
-		{"removed", func(t *testing.T, file string) (*warptest.Client, func(i int) error) {
-			c, s := shop[Removed](t, file)
-			return c, func(i int) error { return s.Create(ctx, &Removed{Price: 1}) }
-		}},
-		{"no longer unique", func(t *testing.T, file string) (*warptest.Client, func(i int) error) {
-			c, s := shop[NoRule](t, file)
-			return c, func(i int) error { return s.Create(ctx, &NoRule{Title: "Same"}) }
-		}},
-	} {
-		t.Run(c.what, func(t *testing.T) {
-			file := dbFile(t)
-			cl, s := shop[V1](t, file)
-			if err := s.Create(ctx, &V1{Title: "Lamp"}); err != nil {
-				t.Fatal(err)
-			}
-			db := data.For(cl.App).SQL()
-			for _, q := range []string{
-				`CREATE UNIQUE INDEX "mine_title" ON "products" ("title", "id")`,
-				`CREATE INDEX "products_price_unique" ON "products" ("title")`,
-			} {
-				if _, err := db.Exec(q); err != nil {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		for _, c := range []struct {
+			what  string
+			start func(t *testing.T, vars map[string]string) (*warptest.Client, func(i int) error)
+		}{
+			{"renamed", func(t *testing.T, vars map[string]string) (*warptest.Client, func(i int) error) {
+				c, s := shopAt[Renamed](t, vars)
+				return c, func(i int) error { return s.Create(ctx, &Renamed{Heading: fmt.Sprint("h", i)}) }
+			}},
+			{"removed", func(t *testing.T, vars map[string]string) (*warptest.Client, func(i int) error) {
+				c, s := shopAt[Removed](t, vars)
+				return c, func(i int) error { return s.Create(ctx, &Removed{Price: 1}) }
+			}},
+			{"no longer unique", func(t *testing.T, vars map[string]string) (*warptest.Client, func(i int) error) {
+				c, s := shopAt[NoRule](t, vars)
+				return c, func(i int) error { return s.Create(ctx, &NoRule{Title: "Same"}) }
+			}},
+		} {
+			t.Run(c.what, func(t *testing.T) {
+				var subVars map[string]string
+				switch vars["DB_DRIVER"] {
+				case "postgres":
+					subVars = pgEnv(t)
+				case "mysql":
+					subVars = mysqlEnv(t)
+				default:
+					subVars = env(dbFile(t))
+				}
+				cl, s := shopAt[V1](t, subVars)
+				if err := s.Create(ctx, &V1{Title: "Lamp"}); err != nil {
 					t.Fatal(err)
 				}
-			}
-			cl.App.Stop(ctx)
-
-			_, warns := captureLevels(t)
-			cl, create := c.start(t, file)
-			if got := strings.Count(warns.String(), "msg=\""+strings.ReplaceAll(line, `"`, `\"`)+"\""); got != 1 {
-				t.Errorf("warn lines %q, want %q once", warns, line)
-			}
-			for i := range 3 {
-				if err := create(i); err != nil {
-					t.Fatalf("create %d: %v", i, err)
+				db := data.For(cl.App).SQL()
+				idxQueries := []string{
+					`CREATE UNIQUE INDEX "mine_title" ON "products" ("title", "id")`,
+					`CREATE INDEX "products_price_unique" ON "products" ("title")`,
 				}
-			}
-			db = data.For(cl.App).SQL()
-			if got := indexes(t, db, "products"); !slices.Equal(got, []string{"mine_title", "products_price_unique"}) && !slices.Equal(got, []string{"mine_title", "products_heading_unique", "products_price_unique"}) {
-				t.Errorf("indexes %v", got)
-			}
-			var title string
-			if err := db.QueryRow(`SELECT "title" FROM "products" WHERE "id" = 1`).Scan(&title); err != nil || title != "Lamp" {
-				t.Errorf("the old column holds %q, %v", title, err)
-			}
-		})
-	}
+				if subVars["DB_DRIVER"] == "mysql" {
+					idxQueries = []string{
+						"CREATE UNIQUE INDEX `mine_title` ON `products` (`title`, `id`)",
+						"CREATE INDEX `products_price_unique` ON `products` (`title`)",
+					}
+				}
+				for _, q := range idxQueries {
+					if _, err := db.Exec(q); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cl.App.Stop(ctx)
+
+				_, warns := captureLevels(t)
+				cl, create := c.start(t, subVars)
+				if got := strings.Count(warns.String(), "msg=\""+strings.ReplaceAll(line, `"`, `\"`)+"\""); got != 1 {
+					t.Errorf("warn lines %q, want %q once", warns, line)
+				}
+				for i := range 3 {
+					if err := create(i); err != nil {
+						t.Fatalf("create %d: %v", i, err)
+					}
+				}
+				db = data.For(cl.App).SQL()
+				if got := indexes(t, subVars["DB_DRIVER"], db, "products"); !slices.Equal(got, []string{"mine_title", "products_price_unique"}) && !slices.Equal(got, []string{"mine_title", "products_heading_unique", "products_price_unique"}) {
+					t.Errorf("indexes %v", got)
+				}
+				var title string
+				selQ := `SELECT "title" FROM "products" WHERE "id" = 1`
+				if subVars["DB_DRIVER"] == "mysql" {
+					selQ = "SELECT `title` FROM `products` WHERE `id` = 1"
+				}
+				if err := db.QueryRow(selQ).Scan(&title); err != nil || title != "Lamp" {
+					t.Errorf("the old column holds %q, %v", title, err)
+				}
+			})
+		}
+	})
 }
 
 // A column no field keeps that would refuse every new row stops the start;

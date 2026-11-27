@@ -122,22 +122,107 @@ func TestMySQLVarcharVsLongtextMismatch(t *testing.T) {
 	vars := mysqlEnv(t)
 	type V1 struct {
 		data.Record
-		Body string `json:"body"` // LONGTEXT
+		Body  string  `json:"body"` // LONGTEXT
+		Title string  `json:"title" warp:"max=120"`
+		Note  *string `json:"note"`
 	}
-	c, _ := shopAt[V1](t, vars)
+	c, s1 := shopAt[V1](t, vars)
+	if err := s1.Create(ctx, &V1{Body: "beta", Title: "two"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.Create(ctx, &V1{Body: "alpha", Title: "one"}); err != nil {
+		t.Fatal(err)
+	}
 	c.App.Stop(ctx)
 
-	// Making Body unique requires VARCHAR(255), which must refuse the existing LONGTEXT column.
+	// Adding sort or filter to an existing LONGTEXT column (or removing sort/filter
+	// from an existing VARCHAR(255) column) starts cleanly on MySQL.
+	type V1Sorted struct {
+		data.Record
+		Body  string  `json:"body" data:"sort,filter"`
+		Title string  `json:"title" data:"sort,filter"`
+		Note  *string `json:"note" data:"sort,filter"`
+	}
+	cSorted, sSorted := shopAt[V1Sorted](t, vars)
+	l, err := sSorted.List(ctx, data.Query{Sort: "body"})
+	if err != nil || len(l.Items) != 2 || l.Items[0].Body != "alpha" || l.Items[1].Body != "beta" {
+		t.Fatalf("sorted LONGTEXT = %+v, %v", l.Items, err)
+	}
+	cSorted.App.Stop(ctx)
+
+	// Making an existing LONGTEXT column unique is refused with the ALTER TABLE statement.
 	type V2 struct {
 		data.Record
 		Body string `json:"body" warp:"unique"`
 	}
 	app := warp.New(warp.ConfigFrom(vars))
 	app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[V2](db, "products") }})
-	err := app.Start(ctx)
-	want := `warp: module "data" could not migrate: table products has column body as LONGTEXT, and V2.Body needs VARCHAR(255); change the field back, or alter the column yourself, since Warp never changes or drops a column.`
+	err = app.Start(ctx)
+	want := "warp: module \"data\" could not migrate: table products has column body as LONGTEXT, and V2.Body is unique, which MySQL indexes on VARCHAR(255); run ALTER TABLE `products` MODIFY `body` VARCHAR(255) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT '';, or remove unique."
 	if err == nil || err.Error() != want {
 		t.Fatalf("Start = %v\nwant %s", err, want)
+	}
+
+	// An existing column of an unrelated type (VARCHAR(100)) is still refused as a type mismatch.
+	rawDB, err := sql.Open("mysql", vars["DB_URL"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec("CREATE TABLE `widgets` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `created_at` DATETIME(6) NOT NULL DEFAULT '0001-01-01 00:00:00.000000', `updated_at` DATETIME(6) NOT NULL DEFAULT '0001-01-01 00:00:00.000000', `code` VARCHAR(100) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT '') DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+	type Widget struct {
+		data.Record
+		Code string `json:"code" warp:"unique"`
+	}
+	appW := warp.New(warp.ConfigFrom(vars))
+	appW.Use(data.Module(), stores{"widgets", func(db *data.DB) { data.NewStore[Widget](db, "widgets") }})
+	err = appW.Start(ctx)
+	wantW := `warp: module "data" could not migrate: table widgets has column code as VARCHAR(100), and Widget.Code needs VARCHAR(255); change the field back, or alter the column yourself, since Warp never changes or drops a column.`
+	if err == nil || err.Error() != wantW {
+		t.Fatalf("Start Widget = %v\nwant %s", err, wantW)
+	}
+}
+
+func TestMySQLRefusesNonBinaryTextCollation(t *testing.T) {
+	vars := mysqlEnv(t)
+	rawDB, err := sql.Open("mysql", vars["DB_URL"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create the table in MySQL's default accent- and case-insensitive collation (utf8mb4_0900_ai_ci).
+	if _, err := rawDB.Exec("CREATE TABLE `products` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `created_at` DATETIME(6) NOT NULL DEFAULT '0001-01-01 00:00:00.000000', `updated_at` DATETIME(6) NOT NULL DEFAULT '0001-01-01 00:00:00.000000', `name` VARCHAR(255) NOT NULL DEFAULT '', `price` DOUBLE NOT NULL DEFAULT 0, `status` VARCHAR(255) NOT NULL DEFAULT '') DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	app := warp.New(warp.ConfigFrom(vars))
+	app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[Product](db, "products") }})
+	err = app.Start(ctx)
+	want := "warp: module \"data\" could not migrate: table products has column name with collation utf8mb4_0900_ai_ci, and Warp needs utf8mb4_0900_bin; run ALTER TABLE `products` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin; before starting."
+	if err == nil || err.Error() != want {
+		t.Fatalf("Start = %v\nwant %s", err, want)
+	}
+
+	// Running the named ALTER TABLE lets the app start and enforce binary collation.
+	rawDB, err = sql.Open("mysql", vars["DB_URL"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec("ALTER TABLE `products` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+	_, s := shopAt[Product](t, vars)
+	if err := s.Create(ctx, &Product{Name: "apple"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.First(ctx, "name", "APPLE"); err != nil || ok {
+		t.Fatalf("First(APPLE) after CONVERT = %v, %v; want false", ok, err)
 	}
 }
 

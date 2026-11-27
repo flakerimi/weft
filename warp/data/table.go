@@ -202,8 +202,8 @@ func (w *walker) walk(rt reflect.Type, prefix []int) {
 			}
 		}
 		w.listTag(c, f)
-		if c.kind == kindText && c.max > 255 && (c.unique || c.sort || c.filter) {
-			w.fail("%s has max=%d with unique, sort or filter, which MySQL keeps in VARCHAR(255); use max=255 or less, or remove unique, sort and filter.", at, c.max)
+		if c.kind == kindText && c.max > 255 && c.unique {
+			w.fail("%s has max=%d with unique, which MySQL keeps in VARCHAR(255); use max=255 or less, or remove unique.", at, c.max)
 			continue
 		}
 		if other := w.owners[name]; other != nil {
@@ -566,14 +566,29 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 		}
 		for _, c := range t.cols {
 			info, ok := have[c.name]
+			_, isMy := d.(mysql)
 			switch {
 			case len(have) == 0:
 			case !ok:
 				added[c] = true
 				steps = append(steps, step{t, t.addColumnSQL(d, c), c})
-			case !strings.EqualFold(info.typ, d.columnType(c)):
+			case isMy && c.kind == kindText && c.unique && strings.EqualFold(info.rawType, "LONGTEXT"):
+				nullDef := " NOT NULL DEFAULT ''"
+				if c.null {
+					nullDef = ""
+				}
+				return nil, fmt.Errorf("table %s has column %s as LONGTEXT, and %s is unique, which MySQL indexes on VARCHAR(255); run ALTER TABLE %s MODIFY %s VARCHAR(255) COLLATE utf8mb4_0900_bin%s;, or remove unique.",
+					t.name, c.name, c.field, d.quote(t.name), d.quote(c.name), nullDef)
+			case !strings.EqualFold(info.typ, d.columnType(c)) && !(isMy && c.kind == kindText && strings.EqualFold(info.typ, "LONGTEXT")):
+				shown := info.typ
+				if info.rawType != "" {
+					shown = info.rawType
+				}
 				return nil, fmt.Errorf("table %s has column %s as %s, and %s needs %s; change the field back, or alter the column yourself, since Warp never changes or drops a column.",
-					t.name, c.name, info.typ, c.field, d.columnType(c))
+					t.name, c.name, shown, c.field, d.columnType(c))
+			case isMy && c.kind == kindText && info.collation != "" && !strings.EqualFold(info.collation, "utf8mb4_0900_bin"):
+				return nil, fmt.Errorf("table %s has column %s with collation %s, and Warp needs utf8mb4_0900_bin; run ALTER TABLE %s CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin; before starting.",
+					t.name, c.name, info.collation, d.quote(t.name))
 			case c.null && info.notNull:
 				return nil, fmt.Errorf("table %s has column %s as NOT NULL, and %s may be empty (it is a pointer); make the field a plain value, or alter the column yourself.",
 					t.name, c.name, c.field)

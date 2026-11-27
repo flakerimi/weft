@@ -28,22 +28,22 @@ type AllQuery struct {
 const maxAllRecords = 500
 
 var (
-	refPtrType    = reflect.TypeFor[*Ref]()
-	refSliceType  = reflect.TypeFor[[]Ref]()
-	idSliceType   = reflect.TypeFor[[]int64]()
-	int64Type     = reflect.TypeFor[int64]()
-	int64PtrType  = reflect.TypeFor[*int64]()
+	refPtrType   = reflect.TypeFor[*Ref]()
+	refSliceType = reflect.TypeFor[[]Ref]()
+	idSliceType  = reflect.TypeFor[[]int64]()
+	int64Type    = reflect.TypeFor[int64]()
+	int64PtrType = reflect.TypeFor[*int64]()
 )
 
 // belongsToRel is a belongs_to foreign-key column and its optional *Ref
 // summary field on a model.
 type belongsToRel struct {
-	col        *column // the <name>_id column
-	target     string  // the target table's name
-	refField   string  // Product.Category, when present
-	refName    string  // json name of the *Ref field
-	refIndex   []int   // path to the *Ref field on the struct
-	hasRef     bool
+	col      *column // the <name>_id column
+	target   string  // the target table's name
+	refField string  // Product.Category, when present
+	refName  string  // json name of the *Ref field
+	refIndex []int   // path to the *Ref field on the struct
+	hasRef   bool
 }
 
 // manyToManyRel is a []int64 field tagged data:"many_to_many=<target>" and its

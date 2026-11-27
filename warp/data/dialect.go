@@ -94,10 +94,12 @@ type dialect interface {
 
 // columnInfo is what the database says of one column.
 type columnInfo struct {
-	typ     string // the declared type
-	notNull bool
-	dflt    bool // it has a default
-	pk      bool // it is part of the primary key
+	typ       string // the declared type
+	rawType   string // the engine's specific type (e.g. VARCHAR(255) vs LONGTEXT on MySQL)
+	collation string // the column's collation on engines that track it per column
+	notNull   bool
+	dflt      bool // it has a default
+	pk        bool // it is part of the primary key
 }
 
 // indexInfo is what the database says of one index.
@@ -148,7 +150,9 @@ func (sqlite) tableOptions() string { return "" }
 // every time has one width and the text sorts as the times do.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
-func (sqlite) timeValue(t time.Time) any { return t.UTC().Truncate(time.Microsecond).Format(timeLayout) }
+func (sqlite) timeValue(t time.Time) any {
+	return t.UTC().Truncate(time.Microsecond).Format(timeLayout)
+}
 
 func (sqlite) scanTime(src any) (time.Time, error) {
 	var s string

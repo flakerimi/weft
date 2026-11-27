@@ -145,27 +145,38 @@ func TestTxPanicRollsBack(t *testing.T) {
 
 // A transaction of one app is not used by another app's store.
 func TestTxOfAnotherDB(t *testing.T) {
-	c1, s1 := shop[Product](t, dbFile(t))
-	_, s2 := shop[Product](t, dbFile(t))
-	db1 := data.For(c1.App)
-	err := db1.Tx(ctx, func(ctx context.Context) error {
-		if err := s1.Create(ctx, &Product{Name: "Lamp"}); err != nil {
-			return err
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var vars2 map[string]string
+		switch vars["DB_DRIVER"] {
+		case "postgres":
+			vars2 = pgEnv(t)
+		case "mysql":
+			vars2 = mysqlEnv(t)
+		default:
+			vars2 = env(dbFile(t))
 		}
-		if err := s2.Create(ctx, &Product{Name: "Lamp"}); err != nil {
-			return err
+		c1, s1 := shopAt[Product](t, vars)
+		_, s2 := shopAt[Product](t, vars2)
+		db1 := data.For(c1.App)
+		err := db1.Tx(ctx, func(ctx context.Context) error {
+			if err := s1.Create(ctx, &Product{Name: "Lamp"}); err != nil {
+				return err
+			}
+			if err := s2.Create(ctx, &Product{Name: "Lamp"}); err != nil {
+				return err
+			}
+			return errors.New("roll back")
+		})
+		if err == nil {
+			t.Fatal("Tx = nil")
 		}
-		return errors.New("roll back")
+		if _, err := s2.Get(ctx, 1); err != nil {
+			t.Fatalf("the other database's write was rolled back with this one: %v", err)
+		}
+		if count(t, db1) != 0 {
+			t.Fatal("the transaction was not rolled back")
+		}
 	})
-	if err == nil {
-		t.Fatal("Tx = nil")
-	}
-	if _, err := s2.Get(ctx, 1); err != nil {
-		t.Fatalf("the other database's write was rolled back with this one: %v", err)
-	}
-	if count(t, db1) != 0 {
-		t.Fatal("the transaction was not rolled back")
-	}
 }
 
 // A Tx whose request ends, at any moment, never loses a database in memory,
@@ -290,74 +301,85 @@ func TestTxStopsWaitingWhenTheRequestEnds(t *testing.T) {
 // and refuses new ones once it has begun; past the deadline it closes the
 // database and says how many were still running.
 func TestStopWaitsForTx(t *testing.T) {
-	start := func(t *testing.T) (*warp.App, *data.DB, *data.Store[Product]) {
-		t.Helper()
-		app := warp.New(warp.ConfigFrom(env(dbFile(t))))
-		var s *data.Store[Product]
-		app.Use(data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[Product](db, "products") }})
-		if err := app.Start(ctx); err != nil {
-			t.Fatal(err)
+	engines(t, func(t *testing.T, vars map[string]string) {
+		start := func(t *testing.T) (*warp.App, *data.DB, *data.Store[Product]) {
+			t.Helper()
+			var subVars map[string]string
+			switch vars["DB_DRIVER"] {
+			case "postgres":
+				subVars = pgEnv(t)
+			case "mysql":
+				subVars = mysqlEnv(t)
+			default:
+				subVars = env(dbFile(t))
+			}
+			app := warp.New(warp.ConfigFrom(subVars))
+			var s *data.Store[Product]
+			app.Use(data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[Product](db, "products") }})
+			if err := app.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return app, data.For(app), s
 		}
-		return app, data.For(app), s
-	}
 
-	t.Run("in flight commits before Stop returns", func(t *testing.T) {
-		app, db, s := start(t)
-		inside, release := make(chan struct{}), make(chan struct{})
-		committed := make(chan error, 1)
-		go func() {
-			committed <- db.Tx(ctx, func(ctx context.Context) error {
+		t.Run("in flight commits before Stop returns", func(t *testing.T) {
+			app, db, s := start(t)
+			inside, release := make(chan struct{}), make(chan struct{})
+			committed := make(chan error, 1)
+			go func() {
+				committed <- db.Tx(ctx, func(ctx context.Context) error {
+					close(inside)
+					<-release
+					return s.Create(ctx, &Product{Name: "Lamp"})
+				})
+			}()
+			<-inside
+			done := make(chan error, 1)
+			go func() { done <- app.Stop(ctx) }()
+			time.Sleep(200 * time.Millisecond)
+			select {
+			case err := <-done:
+				t.Fatalf("Stop returned %v with a Tx in flight", err)
+			default:
+			}
+			// A Tx begun now is refused.
+			err := db.Tx(ctx, func(ctx context.Context) error { return nil })
+			var e *warp.Error
+			if !errors.As(err, &e) || e.Status != 503 || e.Code != "unavailable" || e.Message != "warp/data: the app is stopping." {
+				t.Errorf("a Tx after Stop began = %v", err)
+			}
+			close(release)
+			if err := <-committed; err != nil {
+				t.Fatalf("the Tx in flight = %v", err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("Stop = %v", err)
+			}
+		})
+
+		t.Run("one that never returns", func(t *testing.T) {
+			app, db, _ := start(t)
+			_, warns := captureLevels(t)
+			inside, release := make(chan struct{}), make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			go db.Tx(ctx, func(ctx context.Context) error {
 				close(inside)
 				<-release
-				return s.Create(ctx, &Product{Name: "Lamp"})
+				return nil
 			})
-		}()
-		<-inside
-		done := make(chan error, 1)
-		go func() { done <- app.Stop(ctx) }()
-		time.Sleep(200 * time.Millisecond)
-		select {
-		case err := <-done:
-			t.Fatalf("Stop returned %v with a Tx in flight", err)
-		default:
-		}
-		// A Tx begun now is refused.
-		err := db.Tx(ctx, func(ctx context.Context) error { return nil })
-		var e *warp.Error
-		if !errors.As(err, &e) || e.Status != 503 || e.Code != "unavailable" || e.Message != "warp/data: the app is stopping." {
-			t.Errorf("a Tx after Stop began = %v", err)
-		}
-		close(release)
-		if err := <-committed; err != nil {
-			t.Fatalf("the Tx in flight = %v", err)
-		}
-		if err := <-done; err != nil {
-			t.Fatalf("Stop = %v", err)
-		}
-	})
-
-	t.Run("one that never returns", func(t *testing.T) {
-		app, db, _ := start(t)
-		_, warns := captureLevels(t)
-		inside, release := make(chan struct{}), make(chan struct{})
-		t.Cleanup(func() { close(release) })
-		go db.Tx(ctx, func(ctx context.Context) error {
-			close(inside)
-			<-release
-			return nil
+			<-inside
+			stopCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+			defer cancel()
+			began := time.Now()
+			app.Stop(stopCtx)
+			if took := time.Since(began); took > 2*time.Second {
+				t.Fatalf("Stop took %v past a deadline of 300 ms", took)
+			}
+			want := "data: 1 transaction was still running when the app had to stop, so the database was closed under it."
+			if !strings.Contains(warns.String(), strconv.Quote(want)) {
+				t.Errorf("warn lines %q, want %q", warns, want)
+			}
 		})
-		<-inside
-		stopCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-		defer cancel()
-		began := time.Now()
-		app.Stop(stopCtx)
-		if took := time.Since(began); took > 2*time.Second {
-			t.Fatalf("Stop took %v past a deadline of 300 ms", took)
-		}
-		want := "data: 1 transaction was still running when the app had to stop, so the database was closed under it."
-		if !strings.Contains(warns.String(), strconv.Quote(want)) {
-			t.Errorf("warn lines %q, want %q", warns, want)
-		}
 	})
 }
 
@@ -365,19 +387,21 @@ func TestStopWaitsForTx(t *testing.T) {
 // outlived the drain makes, is the 503 of a stopping app, not the driver's
 // words.
 func TestCallAfterStopIsUnavailable(t *testing.T) {
-	app := warp.New(warp.ConfigFrom(env(dbFile(t))))
-	var s *data.Store[Product]
-	app.Use(data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[Product](db, "products") }})
-	if err := app.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	app.Stop(ctx)
-	_, err := s.List(ctx, data.Query{})
-	var e *warp.Error
-	if !errors.As(err, &e) || e.Status != 503 || e.Message != "warp/data: the app is stopping." {
-		t.Errorf("List after Stop = %v", err)
-	}
-	if err := s.Create(ctx, &Product{Name: "Lamp"}); !errors.As(err, &e) || e.Status != 503 {
-		t.Errorf("Create after Stop = %v", err)
-	}
+	engines(t, func(t *testing.T, vars map[string]string) {
+		app := warp.New(warp.ConfigFrom(vars))
+		var s *data.Store[Product]
+		app.Use(data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[Product](db, "products") }})
+		if err := app.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		app.Stop(ctx)
+		_, err := s.List(ctx, data.Query{})
+		var e *warp.Error
+		if !errors.As(err, &e) || e.Status != 503 || e.Message != "warp/data: the app is stopping." {
+			t.Errorf("List after Stop = %v", err)
+		}
+		if err := s.Create(ctx, &Product{Name: "Lamp"}); !errors.As(err, &e) || e.Status != 503 {
+			t.Errorf("Create after Stop = %v", err)
+		}
+	})
 }

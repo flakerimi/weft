@@ -448,25 +448,34 @@ func TestMySQLDSNAndRedaction(t *testing.T) {
 		t.Fatalf("pg dsn = %q, %v", pgDSN, err)
 	}
 	for raw, want := range map[string]string{
-		"postgres://weft:s3cret@127.0.0.1:5432/weft":           "postgres://weft:xxxxx@127.0.0.1:5432/weft",
-		"mysql://root:p%40ss@127.0.0.1:3306/weft":              "mysql://root:xxxxx@127.0.0.1:3306/weft",
-		"root:s3cret@tcp(127.0.0.1:3306)/weft?parseTime=true":  "root:xxxxx@tcp(127.0.0.1:3306)/weft?parseTime=true",
-		"file:data/app.db":                                     "file:data/app.db",
+		"postgres://weft:s3cret@127.0.0.1:5432/weft":              "postgres://weft:xxxxx@127.0.0.1:5432/weft",
+		"mysql://root:p%40ss@127.0.0.1:3306/weft":                 "mysql://root:xxxxx@127.0.0.1:3306/weft",
+		"root:s3cret@tcp(127.0.0.1:3306)/weft?parseTime=true":     "root:xxxxx@tcp(127.0.0.1:3306)/weft?parseTime=true",
+		"host=127.0.0.1 user=weft password=s3cret dbname=weft":    "host=127.0.0.1 user=weft password=xxxxx dbname=weft",
+		"host=127.0.0.1 user=weft password='s3c ret' dbname=weft": "host=127.0.0.1 user=weft password=xxxxx dbname=weft",
+		"file:data/app.db": "file:data/app.db",
 	} {
 		if got := redactURL(raw); got != want {
 			t.Errorf("redactURL(%q) = %q, want %q", raw, got, want)
 		}
 	}
 
-	// A unique/sort/filter text field with max > 255 is refused at registration.
-	type TooLongIndexed struct {
+	// A unique text field with max > 255 is refused at registration; sort and filter with max > 255 are allowed.
+	type TooLongUnique struct {
 		Record
 		Slug string `json:"slug" warp:"unique,max=300"`
 	}
-	got := stores(t, func(db *DB) { NewStore[TooLongIndexed](db, "items") })
-	want := []string{`warp: items: TooLongIndexed.Slug has max=300 with unique, sort or filter, which MySQL keeps in VARCHAR(255); use max=255 or less, or remove unique, sort and filter.`}
+	got := stores(t, func(db *DB) { NewStore[TooLongUnique](db, "items") })
+	want := []string{`warp: items: TooLongUnique.Slug has max=300 with unique, which MySQL keeps in VARCHAR(255); use max=255 or less, or remove unique.`}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("mistakes = %v, want %v", got, want)
+	}
+	type LongSortable struct {
+		Record
+		Body string `json:"body" warp:"max=1000" data:"sort,filter"`
+	}
+	if got := stores(t, func(db *DB) { NewStore[LongSortable](db, "items") }); len(got) != 0 {
+		t.Fatalf("LongSortable mistakes = %v, want none", got)
 	}
 }
 

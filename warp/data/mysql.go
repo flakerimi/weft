@@ -39,7 +39,7 @@ func (mysql) columnType(c *column) string {
 }
 
 func mysqlUsesVarchar(c *column) bool {
-	return c.unique || c.sort || c.filter || (c.max > 0 && c.max <= 255)
+	return c.unique || (c.max > 0 && c.max <= 255)
 }
 
 func (mysql) columnCollate(*column) string { return "" }
@@ -100,6 +100,7 @@ func (mysql) columns(ctx context.Context, q querier, table string) (map[string]c
 SELECT COLUMN_NAME,
        DATA_TYPE,
        COLUMN_TYPE,
+       COALESCE(COLLATION_NAME, ''),
        IS_NULLABLE = 'NO',
        COLUMN_DEFAULT IS NOT NULL OR EXTRA LIKE '%auto_increment%',
        COLUMN_KEY = 'PRI'
@@ -116,35 +117,36 @@ SELECT COLUMN_NAME,
 	for rows.Next() {
 		var name, dataType, colType string
 		var info columnInfo
-		if err := rows.Scan(&name, &dataType, &colType, &info.notNull, &info.dflt, &info.pk); err != nil {
+		if err := rows.Scan(&name, &dataType, &colType, &info.collation, &info.notNull, &info.dflt, &info.pk); err != nil {
 			return nil, err
 		}
-		info.typ = normalizeMySQLType(dataType, colType)
+		info.typ, info.rawType = normalizeMySQLType(dataType, colType)
 		cols[name] = info
 	}
 	return cols, rows.Err()
 }
 
-func normalizeMySQLType(dataType, colType string) string {
+func normalizeMySQLType(dataType, colType string) (typ, raw string) {
 	dt := strings.ToLower(strings.TrimSpace(dataType))
 	ct := strings.ToLower(strings.TrimSpace(colType))
 	switch {
 	case ct == "tinyint(1)" || dt == "bool" || dt == "boolean":
-		return "TINYINT(1)"
+		return "TINYINT(1)", "TINYINT(1)"
 	case dt == "bigint":
-		return "BIGINT"
+		return "BIGINT", "BIGINT"
 	case dt == "double":
-		return "DOUBLE"
+		return "DOUBLE", "DOUBLE"
 	case dt == "datetime":
-		return "DATETIME(6)"
+		return "DATETIME(6)", "DATETIME(6)"
 	case dt == "longblob":
-		return "LONGBLOB"
+		return "LONGBLOB", "LONGBLOB"
 	case ct == "varchar(255)":
-		return "VARCHAR(255)"
+		return "LONGTEXT", "VARCHAR(255)"
 	case dt == "longtext":
-		return "LONGTEXT"
+		return "LONGTEXT", "LONGTEXT"
 	}
-	return strings.ToUpper(colType)
+	up := strings.ToUpper(colType)
+	return up, up
 }
 
 func (mysql) madeIndexes(ctx context.Context, q querier, table string) ([]string, error) {

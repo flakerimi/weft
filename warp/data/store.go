@@ -169,11 +169,11 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			fv := rv.FieldByIndex(c.index)
 			if fv.Kind() == reflect.Pointer {
 				if !fv.IsNil() {
-					tr := fv.Elem().Interface().(time.Time).Truncate(time.Microsecond)
+					tr := fv.Elem().Interface().(time.Time).UTC().Truncate(time.Microsecond)
 					fv.Set(reflect.ValueOf(&tr))
 				}
 			} else {
-				fv.Set(reflect.ValueOf(fv.Interface().(time.Time).Truncate(time.Microsecond)))
+				fv.Set(reflect.ValueOf(fv.Interface().(time.Time).UTC().Truncate(time.Microsecond)))
 			}
 		}
 	}

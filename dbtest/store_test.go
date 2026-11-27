@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -165,29 +166,55 @@ func TestTimesAreSetAndRoundTrip(t *testing.T) {
 		c := &clock{time.Date(2026, 11, 25, 10, 0, 0, 123456789, cet)}
 		db.SetClock(c.Now)
 
-		e := Event{Name: "launch", At: time.Date(2026, 12, 1, 9, 0, 0, 987654321, cet), Live: true, Small: -5, Big: 1 << 40}
+		np := time.FixedZone("NPT", 5*3600+45*60) // +05:45
+		ends0 := time.Date(2026, 12, 2, 10, 0, 0, 555666777, np)
+		e := Event{Name: "launch", At: time.Date(2026, 12, 1, 9, 0, 0, 987654321, cet), Ends: &ends0, Live: true, Small: -5, Big: 1 << 40}
 		if err := s.Create(ctx, &e); err != nil {
 			t.Fatal(err)
 		}
 		wantCreated := time.Date(2026, 11, 25, 9, 0, 0, 123456000, time.UTC)
 		wantAt := time.Date(2026, 12, 1, 8, 0, 0, 987654000, time.UTC)
+		wantEnds0 := ends0.UTC().Truncate(time.Microsecond)
 		if e.CreatedAt != wantCreated || e.UpdatedAt != wantCreated {
 			t.Fatalf("times %v %v, want %v in UTC", e.CreatedAt, e.UpdatedAt, wantCreated)
 		}
-		if !e.At.Equal(wantAt) {
-			t.Fatalf("Create At = %v, want %v", e.At, wantAt)
+		if e.At != wantAt || e.At.Location() != time.UTC {
+			t.Fatalf("Create At = %v (%v), want %v in UTC", e.At, e.At.Location(), wantAt)
+		}
+		if e.Ends == nil || *e.Ends != wantEnds0 || e.Ends.Location() != time.UTC {
+			t.Fatalf("Create Ends = %v, want %v in UTC", e.Ends, wantEnds0)
 		}
 		got, err := s.Get(ctx, e.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.At = wantAt
 		e.Blob = []byte{} // a NOT NULL blob is never NULL
 		if !reflect.DeepEqual(got, e) {
 			t.Fatalf("Get =\n%+v\nwant\n%+v", got, e)
 		}
-		if got.Ends != nil || got.Notes != nil {
-			t.Fatalf("nil pointers came back as %v, %v", got.Ends, got.Notes)
+		createJSON, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		getJSON, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(createJSON) != string(getJSON) {
+			t.Fatalf("Create JSON = %s\nGet JSON    = %s", createJSON, getJSON)
+		}
+
+		// A second row with nil pointers comes back with nil pointers.
+		eNil := Event{Name: "afterparty", At: wantAt}
+		if err := s.Create(ctx, &eNil); err != nil {
+			t.Fatal(err)
+		}
+		gotNil, err := s.Get(ctx, eNil.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotNil.Ends != nil || gotNil.Notes != nil {
+			t.Fatalf("nil pointers came back as %v, %v", gotNil.Ends, gotNil.Notes)
 		}
 
 		// Pointers and bytes with values; updated_at moves and created_at stays.

@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	neturl "net/url"
+	"os/exec"
 	"reflect"
 	"strings"
 	"sync"
@@ -237,14 +240,58 @@ func TestPostgresTypeMismatchRefusesTimestampWithoutTimeZone(t *testing.T) {
 func TestPostgresWrongPasswordIsRedacted(t *testing.T) {
 	vars := pgEnv(t)
 	badURL := strings.Replace(vars["DB_URL"], "weft:weft@", "weft:s3cret@", 1)
-	app := warp.New(warp.ConfigFrom(map[string]string{"DB_DRIVER": "postgres", "DB_URL": badURL}))
-	app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[Product](db, "products") }})
-	err := app.Start(ctx)
-	if err == nil {
-		app.Stop(ctx)
-		t.Fatal("Start with wrong password succeeded")
+	u, err := neturl.Parse(vars["DB_URL"])
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "weft:xxxxx@") {
-		t.Fatalf("Start error leaked password: %v", err)
+	kwDSN := fmt.Sprintf("host=%s port=%s user=weft password=s3cret dbname=%s sslmode=disable",
+		u.Hostname(), u.Port(), strings.TrimPrefix(u.Path, "/"))
+	for _, dsn := range []string{badURL, kwDSN} {
+		app := warp.New(warp.ConfigFrom(map[string]string{"DB_DRIVER": "postgres", "DB_URL": dsn}))
+		app.Use(data.Module(), stores{"products", func(db *data.DB) { data.NewStore[Product](db, "products") }})
+		err := app.Start(ctx)
+		if err == nil {
+			app.Stop(ctx)
+			t.Fatalf("Start(%s) with wrong password succeeded", dsn)
+		}
+		if strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "xxxxx") {
+			t.Fatalf("Start(%s) error leaked password: %v", dsn, err)
+		}
+	}
+}
+
+func TestReapDeadRunContainers(t *testing.T) {
+	if _, err := exec.LookPath("podman"); err != nil {
+		t.Skip("podman is not available")
+	}
+	// Start a dummy container labeled with a non-existent PID (99999991).
+	deadName := "weft-test-pg-dead-" + randomHex()
+	out, err := exec.Command("podman", "run", "-d",
+		"--pull=never",
+		"--timeout", "60",
+		"--label", "weft-test-run=99999991-deadbeef",
+		"--name", deadName,
+		"docker.io/library/postgres:18-alpine",
+		"sleep", "30",
+	).CombinedOutput()
+	if err != nil {
+		t.Fatalf("podman run dummy container: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	t.Cleanup(func() {
+		exec.Command("podman", "rm", "-f", "-v", deadName).Run()
+	})
+	if !containerRunning(deadName) {
+		t.Fatalf("expected dummy container %s to be running before reap", deadName)
+	}
+	reapDeadRunContainers()
+	if containerRunning(deadName) {
+		t.Fatalf("expected dummy container %s with dead PID to be removed by reapDeadRunContainers", deadName)
+	}
+	// Ensure our own live containers (if started) were not touched.
+	pgMu.Lock()
+	livePG := pgContainer
+	pgMu.Unlock()
+	if livePG != "" && !containerRunning(livePG) {
+		t.Fatalf("live container %s was removed by reapDeadRunContainers", livePG)
 	}
 }

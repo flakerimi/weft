@@ -252,7 +252,15 @@ func (postgres) busy(err error) bool {
 		strings.Contains(msg, "SQLSTATE 53300")
 }
 
-func (postgres) settingsProblem(context.Context, *sql.DB, string, bool) error {
+func (postgres) settingsProblem(ctx context.Context, pool *sql.DB, _ string, _ bool) error {
+	var verStr string
+	if err := pool.QueryRowContext(ctx, "SHOW server_version_num").Scan(&verStr); err != nil {
+		return err
+	}
+	ver, err := strconv.Atoi(strings.TrimSpace(verStr))
+	if err != nil || ver < 170000 {
+		return fmt.Errorf("PostgreSQL is version %s, and Warp needs PostgreSQL 17 or newer for text collation pg_c_utf8; upgrade PostgreSQL to 17 or newer.", verStr)
+	}
 	return nil
 }
 

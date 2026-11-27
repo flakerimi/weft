@@ -382,7 +382,39 @@ func redactURL(raw string) string {
 			return raw[:colon] + ":xxxxx" + raw[at:]
 		}
 	}
-	return raw
+	return redactKeywordPassword(raw)
+}
+
+func redactKeywordPassword(raw string) string {
+	lower := strings.ToLower(raw)
+	idx := strings.Index(lower, "password=")
+	if idx < 0 {
+		return raw
+	}
+	valStart := idx + len("password=")
+	if valStart >= len(raw) {
+		return raw
+	}
+	if raw[valStart] == '\'' {
+		end := valStart + 1
+		for end < len(raw) {
+			if raw[end] == '\\' && end+1 < len(raw) {
+				end += 2
+				continue
+			}
+			if raw[end] == '\'' {
+				end++
+				break
+			}
+			end++
+		}
+		return raw[:valStart] + "xxxxx" + redactKeywordPassword(raw[end:])
+	}
+	end := valStart
+	for end < len(raw) && raw[end] != ' ' && raw[end] != '\t' {
+		end++
+	}
+	return raw[:valStart] + "xxxxx" + redactKeywordPassword(raw[end:])
 }
 
 func (db *DB) close() error {

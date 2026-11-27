@@ -18,70 +18,83 @@ import (
 // A developer's own SQL runs in the transaction on its context, and on the
 // database outside one.
 func TestOwnSQLJoinsTx(t *testing.T) {
-	c, s := shop[Product](t, dbFile(t))
-	db := data.For(c.App)
-	rows := func(ctx context.Context) int {
-		t.Helper()
-		var n int
-		if err := db.QueryRow(ctx, `SELECT count(*) FROM "products"`).Scan(&n); err != nil {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, s := shopAt[Product](t, vars)
+		db := data.For(c.App)
+		countQ := `SELECT count(*) FROM "products"`
+		insertQ := `INSERT INTO "products" ("name") VALUES (?)`
+		selectQ := `SELECT "name" FROM "products" ORDER BY "id"`
+		switch vars["DB_DRIVER"] {
+		case "postgres":
+			insertQ = `INSERT INTO "products" ("name") VALUES ($1)`
+		case "mysql":
+			countQ = "SELECT count(*) FROM `products`"
+			insertQ = "INSERT INTO `products` (`name`) VALUES (?)"
+			selectQ = "SELECT `name` FROM `products` ORDER BY `id`"
+		}
+		rows := func(ctx context.Context) int {
+			t.Helper()
+			var n int
+			if err := db.QueryRow(ctx, countQ).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+
+		// Outside a Tx: the pool.
+		if _, err := db.Exec(ctx, insertQ, "Lamp"); err != nil {
 			t.Fatal(err)
 		}
-		return n
-	}
+		if n := rows(ctx); n != 1 {
+			t.Fatalf("%d rows, want 1", n)
+		}
 
-	// Outside a Tx: the pool.
-	if _, err := db.Exec(ctx, `INSERT INTO "products" ("name") VALUES (?)`, "Lamp"); err != nil {
-		t.Fatal(err)
-	}
-	if n := rows(ctx); n != 1 {
-		t.Fatalf("%d rows, want 1", n)
-	}
-
-	// Inside: the transaction, which sees its own rows and the store's, and a
-	// rollback undoes the Exec.
-	failed := errors.New("rolled back")
-	err := db.Tx(ctx, func(ctx context.Context) error {
-		if _, err := db.Exec(ctx, `INSERT INTO "products" ("name") VALUES (?)`, "Desk"); err != nil {
-			return err
-		}
-		if err := s.Create(ctx, &Product{Name: "Chair"}); err != nil {
-			return err
-		}
-		if n := rows(ctx); n != 3 {
-			t.Errorf("inside the Tx %d rows, want 3", n)
-		}
-		r, err := db.Query(ctx, `SELECT "name" FROM "products" ORDER BY "id"`)
-		if err != nil {
-			return err
-		}
-		defer r.Close()
-		var names []string
-		for r.Next() {
-			var name string
-			if err := r.Scan(&name); err != nil {
+		// Inside: the transaction, which sees its own rows and the store's, and a
+		// rollback undoes the Exec.
+		failed := errors.New("rolled back")
+		err := db.Tx(ctx, func(ctx context.Context) error {
+			if _, err := db.Exec(ctx, insertQ, "Desk"); err != nil {
 				return err
 			}
-			names = append(names, name)
+			if err := s.Create(ctx, &Product{Name: "Chair"}); err != nil {
+				return err
+			}
+			if n := rows(ctx); n != 3 {
+				t.Errorf("inside the Tx %d rows, want 3", n)
+			}
+			r, err := db.Query(ctx, selectQ)
+			if err != nil {
+				return err
+			}
+			defer r.Close()
+			var names []string
+			for r.Next() {
+				var name string
+				if err := r.Scan(&name); err != nil {
+					return err
+				}
+				names = append(names, name)
+			}
+			if got := strings.Join(names, ","); got != "Lamp,Desk,Chair" {
+				t.Errorf("Query inside the Tx: %s", got)
+			}
+			return failed
+		})
+		if !errors.Is(err, failed) {
+			t.Fatalf("Tx = %v", err)
 		}
-		if got := strings.Join(names, ","); got != "Lamp,Desk,Chair" {
-			t.Errorf("Query inside the Tx: %s", got)
+		if n := rows(ctx); n != 1 {
+			t.Fatalf("after the rollback %d rows, want 1: the Exec was not in the transaction", n)
 		}
-		return failed
-	})
-	if !errors.Is(err, failed) {
-		t.Fatalf("Tx = %v", err)
-	}
-	if n := rows(ctx); n != 1 {
-		t.Fatalf("after the rollback %d rows, want 1: the Exec was not in the transaction", n)
-	}
-	if _, ok, _ := s.First(ctx, "name", "Desk"); ok {
-		t.Fatal("the rolled-back Exec's row is there")
-	}
+		if _, ok, _ := s.First(ctx, "name", "Desk"); ok {
+			t.Fatal("the rolled-back Exec's row is there")
+		}
 
-	// SQL() is still the pool.
-	if db.SQL() == nil {
-		t.Fatal("SQL() is nil")
-	}
+		// SQL() is still the pool.
+		if db.SQL() == nil {
+			t.Fatal("SQL() is nil")
+		}
+	})
 }
 
 func TestOwnSQLBeforeStart(t *testing.T) {

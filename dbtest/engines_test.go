@@ -5,12 +5,12 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	neturl "net/url"
 	"os"
 	"os/exec"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,15 +36,14 @@ var (
 	mysqlStartErr  error
 	mysqlSkip      bool
 
-	dbSeq          atomic.Uint64
-	testRunID      string
-	initialVolumes []string
+	dbSeq     atomic.Uint64
+	testRunID string
 )
 
 func TestMain(m *testing.M) {
 	testRunID = fmt.Sprintf("%d-%s", os.Getpid(), randomHex())
 	if _, err := exec.LookPath("podman"); err == nil {
-		initialVolumes, _ = listPodmanVolumes()
+		reapDeadRunContainers()
 	}
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -54,16 +53,7 @@ func TestMain(m *testing.M) {
 			os.Exit(130)
 		}
 	}()
-	var code int
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				_ = stopContainers()
-				panic(r)
-			}
-		}()
-		code = m.Run()
-	}()
+	code := m.Run()
 	signal.Stop(sigCh)
 	close(sigCh)
 	if err := stopContainers(); err != nil {
@@ -81,28 +71,79 @@ func randomHex() string {
 	return hex.EncodeToString(b[:])
 }
 
-func listPodmanVolumes() ([]string, error) {
-	out, err := exec.Command("podman", "volume", "ls", "--format", "{{.Name}}").Output()
+// reapDeadRunContainers removes weft-test-* containers from earlier runs whose
+// test process was killed by a panic or -timeout before TestMain could return.
+// A container whose run label's PID is still alive (or has no weft-test-run
+// label, such as the owner's containers) is never touched.
+func reapDeadRunContainers() {
+	out, err := exec.Command("podman", "ps", "-a", "--filter", "label=weft-test-run", "--format", "{{.Names}} {{.Labels}}").Output()
 	if err != nil {
-		return nil, err
+		return
 	}
-	var names []string
+	myPID := os.Getpid()
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			names = append(names, line)
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		name, rest, ok := strings.Cut(line, " ")
+		if !ok || !strings.HasPrefix(name, "weft-test-") {
+			continue
+		}
+		var val string
+		if i := strings.Index(rest, "weft-test-run="); i >= 0 {
+			val = rest[i+len("weft-test-run="):]
+		} else if i := strings.Index(rest, "weft-test-run:"); i >= 0 {
+			val = rest[i+len("weft-test-run:"):]
+		} else {
+			continue
+		}
+		if j := strings.IndexAny(val, ", ]"); j >= 0 {
+			val = val[:j]
+		}
+		pidStr, _, ok := strings.Cut(val, "-")
+		if !ok {
+			continue
+		}
+		pid, err := strconv.Atoi(pidStr)
+		if err != nil || pid <= 0 || pid == myPID {
+			continue
+		}
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			exec.Command("podman", "rm", "-f", "-v", name).Run()
 		}
 	}
-	slices.Sort(names)
-	return names, nil
+}
+
+func containerVolumeMounts(name string) ([]string, error) {
+	out, err := exec.Command("podman", "inspect", "--format", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}} {{end}}{{end}}", name).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(msg, "no such container") || strings.Contains(msg, "no such object") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("podman inspect %s: %v (%s)", name, err, msg)
+	}
+	var vols []string
+	for v := range strings.FieldsSeq(string(out)) {
+		vols = append(vols, v)
+	}
+	return vols, nil
 }
 
 func stopContainers() error {
 	var errs []string
+	var runVolumes []string
 	pgMu.Lock()
 	pgName := pgContainer
 	pgContainer = ""
 	pgMu.Unlock()
 	if pgName != "" {
+		if vols, err := containerVolumeMounts(pgName); err != nil {
+			errs = append(errs, fmt.Sprintf("dbtest: %v", err))
+		} else {
+			runVolumes = append(runVolumes, vols...)
+		}
 		if out, err := exec.Command("podman", "rm", "-f", "-v", pgName).CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
 			if !strings.Contains(msg, "no such container") {
@@ -115,6 +156,11 @@ func stopContainers() error {
 	mysqlContainer = ""
 	mysqlMu.Unlock()
 	if myName != "" {
+		if vols, err := containerVolumeMounts(myName); err != nil {
+			errs = append(errs, fmt.Sprintf("dbtest: %v", err))
+		} else {
+			runVolumes = append(runVolumes, vols...)
+		}
 		if out, err := exec.Command("podman", "rm", "-f", "-v", myName).CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
 			if !strings.Contains(msg, "no such container") {
@@ -137,21 +183,14 @@ func stopContainers() error {
 				errs = append(errs, fmt.Sprintf("dbtest: weft-test-* containers from run %s still listed after TestMain: %s", testRunID, strings.Join(left, ", ")))
 			}
 		}
-		if initialVolumes != nil {
-			afterVols, err := listPodmanVolumes()
-			if err != nil {
-				errs = append(errs, fmt.Sprintf("dbtest: podman volume ls failed: %v", err))
-			} else {
-				var leaked []string
-				for _, v := range afterVols {
-					if !slices.Contains(initialVolumes, v) {
-						leaked = append(leaked, v)
-					}
-				}
-				if len(leaked) > 0 {
-					errs = append(errs, fmt.Sprintf("dbtest: new podman volumes left after TestMain: %s", strings.Join(leaked, ", ")))
-				}
-			}
+		if len(runVolumes) > 0 {
+			errs = append(errs, fmt.Sprintf("dbtest: containers from run %s mounted named podman volumes instead of tmpfs: %s", testRunID, strings.Join(runVolumes, ", ")))
+		}
+		volOut, err := exec.Command("podman", "volume", "ls", "--filter", "label=weft-test-run="+testRunID, "--format", "{{.Name}}").CombinedOutput()
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("dbtest: podman volume ls failed: %v (%s)", err, strings.TrimSpace(string(volOut))))
+		} else if leftVols := strings.Fields(string(volOut)); len(leftVols) > 0 {
+			errs = append(errs, fmt.Sprintf("dbtest: podman volumes from run %s still listed after TestMain: %s", testRunID, strings.Join(leftVols, ", ")))
 		}
 	}
 	if len(errs) > 0 {
@@ -173,6 +212,11 @@ func containerHostPort(name string, containerPort int) (int, error) {
 		}
 	}
 	return 0, fmt.Errorf("podman port %s %d returned %q", name, containerPort, strings.TrimSpace(string(out)))
+}
+
+func containerRunning(name string) bool {
+	out, err := exec.Command("podman", "inspect", "--format", "{{.State.Running}}", name).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
 func containerTailLogs(name string) string {
@@ -211,12 +255,12 @@ func ensurePostgres(t *testing.T) string {
 		reportEngineStartErr(t, pgStartErr, pgSkip)
 	}
 	name := "weft-test-pg-" + randomHex()
-	cmd := exec.Command("podman", "run", "-d", "--rm",
+	cmd := exec.Command("podman", "run", "-d",
 		"--pull=never",
 		"--timeout", "1800",
 		"--label", "weft-test-run="+testRunID,
 		"--name", name,
-		"--tmpfs", "/var/lib/postgresql",
+		"--tmpfs", "/var/lib/postgresql:size=256m",
 		"-p", "127.0.0.1::5432",
 		"-e", "POSTGRES_PASSWORD=weft",
 		"-e", "POSTGRES_USER=weft",
@@ -238,6 +282,13 @@ func ensurePostgres(t *testing.T) string {
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
+		if !containerRunning(name) {
+			logs := containerTailLogs(name)
+			exec.Command("podman", "rm", "-f", "-v", name).Run()
+			pgContainer = ""
+			pgStartErr = fmt.Errorf("dbtest: postgres container %s exited before becoming ready (possibly out of memory; logs: %s).", name, logs)
+			reportEngineStartErr(t, pgStartErr, false)
+		}
 		if err := exec.Command("podman", "exec", name, "pg_isready", "-U", "weft", "-d", "weft", "-h", "127.0.0.1").Run(); err == nil {
 			baseDSN := fmt.Sprintf("postgres://weft:weft@127.0.0.1:%d/weft?sslmode=disable", port)
 			if db, err := sql.Open("pgx", baseDSN); err == nil {
@@ -313,16 +364,19 @@ func ensureMySQL(t *testing.T) string {
 		reportEngineStartErr(t, mysqlStartErr, mysqlSkip)
 	}
 	name := "weft-test-mysql-" + randomHex()
-	cmd := exec.Command("podman", "run", "-d", "--rm",
+	cmd := exec.Command("podman", "run", "-d",
 		"--pull=never",
 		"--timeout", "1800",
 		"--label", "weft-test-run="+testRunID,
 		"--name", name,
-		"--tmpfs", "/var/lib/mysql",
+		"--tmpfs", "/var/lib/mysql:size=512m",
 		"-p", "127.0.0.1::3306",
 		"-e", "MYSQL_ROOT_PASSWORD=weft",
 		"-e", "MYSQL_DATABASE=weft",
 		"docker.io/library/mysql:8.4",
+		"--innodb-buffer-pool-size=32M",
+		"--performance-schema=OFF",
+		"--innodb-log-buffer-size=8M",
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		mysqlStartErr = fmt.Errorf("dbtest: podman could not start docker.io/library/mysql:8.4 (%v: %s); start podman or pull docker.io/library/mysql:8.4.", err, strings.TrimSpace(string(out)))
@@ -339,6 +393,13 @@ func ensureMySQL(t *testing.T) string {
 	}
 	deadline := time.Now().Add(60 * time.Second)
 	for {
+		if !containerRunning(name) {
+			logs := containerTailLogs(name)
+			exec.Command("podman", "rm", "-f", "-v", name).Run()
+			mysqlContainer = ""
+			mysqlStartErr = fmt.Errorf("dbtest: mysql container %s exited before becoming ready (possibly out of memory; logs: %s).", name, logs)
+			reportEngineStartErr(t, mysqlStartErr, false)
+		}
 		if err := exec.Command("podman", "exec", name, "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pweft", "--silent").Run(); err == nil {
 			baseDSN := fmt.Sprintf("root:weft@tcp(127.0.0.1:%d)/weft?parseTime=true&loc=UTC", port)
 			if db, err := sql.Open("mysql", baseDSN); err == nil {
