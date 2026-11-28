@@ -59,7 +59,7 @@ func (module) Register(app *warp.App) error {
 | `time.Time` | `TEXT` (RFC 3339 UTC) | `TIMESTAMPTZ` | `DATETIME(6)` |
 | `[]byte` | `BLOB` | `BYTEA` | `LONGBLOB` |
 
-A pointer may be `NULL`; every other column is `NOT NULL` with the zero value as its default (except `belongs_to` foreign keys). A field tagged `json:"-"` is ignored. A field with `unique` gets a unique index, answering 422 `This is already taken.` on conflict (on MySQL, `unique` with `max` over 255 is refused at registration); removing `unique` drops the index at the next start and logs a note, while adding a non-pointer `unique` field to a table with two or more rows stops startup until you fill the column or make it a pointer.
+A pointer may be `NULL`; every other column is `NOT NULL` with the zero value as its default (except `belongs_to` foreign keys). A field tagged `json:"-"` is ignored. A field with `unique` gets a unique index, answering 422 `This is already taken.` on conflict (on MySQL, `unique` with `max` over 255 is refused at registration); removing `unique` drops the index at the next start, with a note in the log; a new non-pointer `unique` field on a table with two or more rows stops startup until it is filled or a pointer.
 
 When a model embeds `data.SoftRecord`, `Delete` sets `deleted_at` in UTC rather than deleting the row, hiding the record from reads and freeing its unique values for new records (partial unique index `WHERE "deleted_at" IS NULL` on SQLite and PostgreSQL; virtual `deleted_flag` column on MySQL). Weft 0.3.0 has no restore method.
 
@@ -84,7 +84,7 @@ type Product struct {
 }
 ```
 
-- **`belongs_to=<table>`** on `<name>_id int64` (or `*int64`) adds a `REFERENCES <table> ("id") ON DELETE RESTRICT` foreign key. An optional `*data.Ref` field `<name>` (`warp:"readonly"`) is batch-populated with `Ref{ID, Name}` from the target's `data:"title"` column (else its `Name` field, else its first text column). Deleting a referenced parent returns 409 (`This category still has 1 product; delete or move it first.`). A `SoftRecord` child cannot `belongs_to` a plain `Record` parent (the parent must embed `data.SoftRecord` too); a plain `Record` child may `belongs_to` either.
+- **`belongs_to=<table>`** on `<name>_id int64` (or `*int64`) adds a `REFERENCES <table> ("id") ON DELETE RESTRICT` foreign key. An optional `*data.Ref` field `<name>` (`warp:"readonly"`) is batch-populated with `Ref{ID, Name}` from the target's `data:"title"` column (else its `Name` field, else its first text column). Deleting a referenced parent returns 409 (`This category still has 1 product; delete or move it first.`). A `SoftRecord` child's parent must be a `SoftRecord` too; a `Record` child's may be either.
 - **`many_to_many=<table>`** on `<singular>_ids []int64` (with an optional `<plural> []data.Ref` tagged `warp:"readonly"`) keeps links in the join table `<tableA>_<tableB>`. On `Create` and `Update`, when sent, the store deduplicates the IDs, verifies they exist, and replaces the links in one transaction; an unknown ID returns 422 (`No tag has id 99.`).
 - **`has_many=<child_table>`** (or `has_many=<child_table>:<fk_col>`) on a `warp:"readonly"` `[]int64` or `[]data.Ref` field batch-loads active child records ordered by `id ASC`.
 
@@ -104,11 +104,13 @@ db.Migrate(data.Migration{
 })
 ```
 
-Steps are `data.RenameTable(from, to)`, `data.DropTable(table)`, `data.RenameColumn(table, from, to)` and `data.DropColumn(table, column)`, recorded in `_warp_migrations`:
+Steps are `data.RenameTable(from, to)`, `data.DropTable(table)`, `data.RenameColumn(table, from, to)`, `data.DropColumn(table, column)` and `data.AddForeignKey(table, column)`, recorded in `_warp_migrations`:
 
-- **Fresh databases:** when `_warp_migrations` is absent and no table a store keeps or a step names exists, Warp baselines `_warp_migrations` (`baseline = true`) without running the steps and lets additive sync create the current schema.
+- **A column becoming `belongs_to`**, such as a 0.0.25 app's plain `category_id int64`: tag it and add `data.AddForeignKey("products", "category_id")`, which SQLite's start asks for. It is an `ALTER TABLE` on PostgreSQL and MySQL, and on SQLite a rebuild keeping the rows, ids and indexes; it refuses while a row points at no record.
+
+- **Fresh databases:** with no `_warp_migrations` and none of the tables, the migrations are recorded as run (`baseline`) and the tables made as the models say.
 - **Immutable history:** keep applied migrations in `db.Migrate` in order and never edit their steps; add a new `Migration` at the end instead. Removing, reordering, or editing an applied migration stops startup. Never drop `_warp_migrations` by hand.
-- **Transactions and MySQL recovery:** SQLite and PostgreSQL run each migration in one transaction. On MySQL, where DDL commits each step implicitly, Warp records `steps_done`, `steps_total`, `in_flight` and per-step digests; if step `k+1` fails, fix step `k+1` in `db.Migrate` and restart to resume at `k+1` without replaying earlier steps.
+- **Transactions:** SQLite and PostgreSQL run the pending migrations in one transaction. MySQL commits each step and records it, so after step `k+1` fails, fix it and start again to resume there.
 
 Run `weft db` (or start with `WARP_DB_DIFF=1`) to compare the live database against the app's models and `db.Migrate` list without modifying the database. It prints `The database matches the app's records.` (exit 0) or a table of differences (`TABLE`, `ITEM`, `DATABASE`, `MODEL`, exit 1).
 
@@ -157,7 +159,7 @@ A store's methods are called with the handler's context:
 | `DeleteBy(ctx, field, value)` | `Delete` for each record whose field equals `value`, or 409 for all |
 | `DeleteBefore(ctx, field, t)` | The same, for a time field before `t` |
 
-`db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. A request cancelled while waiting for the write lock stops waiting and returns the context error; once begun, cancellation interrupts the active statement and rolls back when `fn` returns. When a transaction meets a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`), which the caller may retry. While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. For a model `Good` whose `Validate` method compares `Price` and `Sale`, a custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
+`db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. Cancelling the request stops the wait for the write lock, or the running statement, and rolls back. When a transaction meets a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`), which the caller may retry. While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. For a model `Good` whose `Validate` method compares `Price` and `Sale`, a custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
 
 ```go
 type PriceIn struct {
@@ -192,7 +194,7 @@ Custom SQL goes through `db.Exec`, `db.Query` and `db.QueryRow`, which join any 
 
 ## SQLite's settings
 
-On SQLite, Warp enables foreign keys, the WAL journal, `BEGIN IMMEDIATE` write transactions, and a 5-second busy timeout (which `DB_URL` may raise up to 60000 ms via `_busy_timeout`, `_timeout`, or `_pragma=busy_timeout(N)`, logging any clamped or invalid value). A `DB_URL` that sets `journal_mode` to anything other than WAL (`DB_URL sets journal_mode to delete in _pragma=journal_mode(DELETE), and the store needs wal; remove it from DB_URL.`) or `locking_mode` to `exclusive` (`DB_URL sets locking_mode to exclusive, and the store needs normal; remove it from DB_URL.`) stops startup. If a lock is still busy after the timeout, the request is answered 503 `The database is busy; try again in a moment.` and logged at warn level.
+On SQLite, Warp enables foreign keys, the WAL journal, `BEGIN IMMEDIATE` write transactions, and a 5-second busy timeout (which `DB_URL` may raise up to 60000 ms via `_busy_timeout`, `_timeout`, or `_pragma=busy_timeout(N)`, logging any clamped or invalid value). A `DB_URL` that sets `journal_mode` to anything other than WAL, or `locking_mode` to `exclusive`, stops startup. If a lock is still busy after the timeout, the request is answered 503 `The database is busy; try again in a moment.` and logged at warn level.
 
 ## Testing
 
@@ -228,6 +230,7 @@ func RenameTable(from, to string) Step
 func DropTable(table string) Step
 func RenameColumn(table, from, to string) Step
 func DropColumn(table, column string) Step
+func AddForeignKey(table, column string) Step
 
 type Difference struct {
 	Table    string `json:"table"`

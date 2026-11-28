@@ -524,7 +524,7 @@ func TestMigrateAddsBelongsToForeignKeyAllEngines(t *testing.T) {
 			data.NewStore[V3](db, "products")
 		}})
 		err := app3.Start(ctx)
-		want := `warp: module "data" could not migrate: table products has rows and gains belongs_to column brand_id, which is NOT NULL with no target id for the existing rows; make V3.BrandID a pointer (*int64), or add the column and fill it in yourself before starting.`
+		want := `warp: module "data" could not migrate: table products has rows and gains belongs_to column brand_id, which is NOT NULL with no target id for the existing rows; make V3.BrandID a pointer (*int64), or start once with it a plain int64 not tagged belongs_to, fill it in, then tag it and add the step data.AddForeignKey("products", "brand_id") to db.Migrate, as in db.Migrate(data.Migration{Name: "products_brand_id_fkey", Steps: []data.Step{data.AddForeignKey("products", "brand_id")}}).`
 		if err == nil || err.Error() != want {
 			t.Fatalf("Start V3 = %v\nwant %s", err, want)
 		}
@@ -535,8 +535,8 @@ func TestMigrateAddsBelongsToForeignKeyAllEngines(t *testing.T) {
 //   - On PostgreSQL and MySQL: refuses in one sentence with the dangling count
 //     and the SELECT query when existing rows break the constraint, and adds the
 //     FOREIGN KEY constraint when existing rows are valid.
-//   - On SQLite: refuses in one sentence pointing to a db.Migrate table rebuild,
-//     since SQLite cannot add a foreign key to an existing column with ALTER TABLE.
+//   - On SQLite: refuses in one sentence printing the data.AddForeignKey step
+//     to add, since SQLite cannot add a foreign key with ALTER TABLE.
 func TestMigrateExistingColumnGainsBelongsToAllEngines(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {
 		type FBrand struct {
@@ -579,7 +579,7 @@ func TestMigrateExistingColumnGainsBelongsToAllEngines(t *testing.T) {
 		}})
 		err := appDangling.Start(ctx)
 		if vars["DB_DRIVER"] == "sqlite" {
-			want := `warp: module "data" could not migrate: table products already has column brand_id without a foreign key to fbrands, and SQLite cannot add a foreign key to an existing column; rebuild the table in db.Migrate.`
+			want := `warp: module "data" could not migrate: table products already has column brand_id without a foreign key to fbrands, which SQLite cannot add with ALTER TABLE; add the step data.AddForeignKey("products", "brand_id") to db.Migrate, as in db.Migrate(data.Migration{Name: "products_brand_id_fkey", Steps: []data.Step{data.AddForeignKey("products", "brand_id")}}), and start again.`
 			if err == nil || err.Error() != want {
 				t.Fatalf("sqlite Start with existing column gaining belongs_to = %v\nwant %s", err, want)
 			}
@@ -913,7 +913,7 @@ func TestMigrateRefusesIncompatibleForeignKeyRulesAllEngines(t *testing.T) {
 				switch vars["DB_DRIVER"] {
 				case "sqlite":
 					want = fmt.Sprintf(
-						`warp: module "data" could not migrate: table xitems has foreign key on column brand_id as REFERENCES %s (%s) ON DELETE %s, and XItem.BrandID needs REFERENCES "xbrands" ("id") ON DELETE RESTRICT; rebuild the table in db.Migrate.`,
+						`warp: module "data" could not migrate: table xitems has foreign key on column brand_id as REFERENCES %s (%s) ON DELETE %s, and XItem.BrandID needs REFERENCES "xbrands" ("id") ON DELETE RESTRICT, which SQLite cannot change with ALTER TABLE; rebuild the table by hand (make it anew with that foreign key, copy the rows, drop the old table and rename the new one) before starting.`,
 						tc.target, tc.col, tc.onDelete,
 					)
 				case "postgres":

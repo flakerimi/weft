@@ -104,6 +104,21 @@ type dialect interface {
 	// forShare is the shared row-locking clause appended to a SELECT inside a
 	// transaction (e.g. " FOR SHARE" on PostgreSQL and MySQL, "" on SQLite).
 	forShare() string
+	// addForeignKey makes column of table reference target (id) ON DELETE
+	// RESTRICT, in the transaction q, keeping the table's rows, indexes and
+	// other constraints.
+	addForeignKey(ctx context.Context, q querier, table, column, target string) error
+	// rebuildsToAddForeignKey reports whether addForeignKey rebuilds the
+	// table, which needs a connection whose foreign keys are off.
+	rebuildsToAddForeignKey() bool
+	// setForeignKeys turns the checking of foreign keys on conn on or off,
+	// outside any transaction; nothing where no rebuild needs it.
+	setForeignKeys(ctx context.Context, conn *sql.Conn, on bool) error
+	// brokenForeignKey names the first row in the database, in q, whose
+	// foreign key points at no record ("row 7 of products, whose foreign key
+	// to categories points at no record"), or is "" when there is none; it
+	// is asked after a migration that ran with the foreign keys off.
+	brokenForeignKey(ctx context.Context, q querier) (string, error)
 }
 
 // columnInfo is what the database says of one column.
@@ -916,3 +931,123 @@ func (d sqlite) dropIndexSQL(_, name string) string { return "DROP INDEX " + d.q
 func (sqlite) forUpdate() string { return "" }
 
 func (sqlite) forShare() string { return "" }
+
+// addForeignKey rebuilds the table, as SQLite's ALTER TABLE page describes
+// for a change ALTER TABLE cannot make, on a connection whose foreign keys
+// are off: a table of a new name made from the table's own CREATE TABLE
+// with the foreign key added, the rows copied, the old table dropped, the
+// new one renamed to its name, its indexes and triggers made again, its
+// AUTOINCREMENT sequence kept, and then PRAGMA foreign_key_check on it.
+func (s sqlite) addForeignKey(ctx context.Context, q querier, table, column, target string) error {
+	var create string
+	if err := q.QueryRowContext(ctx, `SELECT "sql" FROM sqlite_master WHERE "type" = 'table' AND "name" = ?`, table).Scan(&create); err != nil {
+		return err
+	}
+	open, end := strings.Index(create, "("), strings.LastIndex(create, ")")
+	if open < 0 || end < open {
+		return fmt.Errorf("SQLite gives table %s the definition %q, which has no column list", table, create)
+	}
+	readAll := func(query string, args ...any) ([]string, error) {
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+		return out, rows.Err()
+	}
+	// The indexes and triggers go with the table when it is dropped.
+	again, err := readAll(`SELECT "sql" FROM sqlite_master WHERE "tbl_name" = ? AND "type" IN ('index', 'trigger') AND "sql" IS NOT NULL ORDER BY "type", "name"`, table)
+	if err != nil {
+		return err
+	}
+	// The stored columns, in order: a generated one is not copied.
+	cols, err := readAll(`SELECT "name" FROM pragma_table_xinfo(?) WHERE "hidden" = 0 ORDER BY "cid"`, table)
+	if err != nil {
+		return err
+	}
+	var seq sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT "seq" FROM sqlite_sequence WHERE "name" = ?`, table).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no such table") {
+		return err
+	}
+	list := make([]string, len(cols))
+	for i, c := range cols {
+		list[i] = s.quote(c)
+	}
+	names := strings.Join(list, ", ")
+	rebuilt := "_warp_rebuild_" + table
+	steps := []string{
+		"CREATE TABLE " + s.quote(rebuilt) + " " + create[open:end] + ", FOREIGN KEY (" + s.quote(column) + ") REFERENCES " + s.quote(target) + " (" + s.quote("id") + ") ON DELETE RESTRICT" + create[end:],
+		"INSERT INTO " + s.quote(rebuilt) + " (" + names + ") SELECT " + names + " FROM " + s.quote(table),
+		"DROP TABLE " + s.quote(table),
+		"ALTER TABLE " + s.quote(rebuilt) + " RENAME TO " + s.quote(table),
+	}
+	for _, st := range append(steps, again...) {
+		if _, err := q.ExecContext(ctx, st); err != nil {
+			return err
+		}
+	}
+	if seq.Valid {
+		if _, err := q.ExecContext(ctx, `UPDATE sqlite_sequence SET "seq" = max("seq", ?) WHERE "name" = ?`, seq.Int64, table); err != nil {
+			return err
+		}
+	}
+	rows, err := q.QueryContext(ctx, `SELECT "rowid", "parent" FROM pragma_foreign_key_check(?)`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		var rowid int64
+		var parent string
+		if err := rows.Scan(&rowid, &parent); err != nil {
+			return err
+		}
+		return fmt.Errorf("row %d of %s points at no record in %s", rowid, table, parent)
+	}
+	return rows.Err()
+}
+
+func (sqlite) rebuildsToAddForeignKey() bool { return true }
+
+func (sqlite) setForeignKeys(ctx context.Context, conn *sql.Conn, on bool) error {
+	want := 0
+	if on {
+		want = 1
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = "+strconv.Itoa(want)); err != nil {
+		return err
+	}
+	var got int
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&got); err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("PRAGMA foreign_keys is %d, not %d", got, want)
+	}
+	return nil
+}
+
+func (sqlite) brokenForeignKey(ctx context.Context, q querier) (string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT "table", "rowid", "parent" FROM pragma_foreign_key_check`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return "", rows.Err()
+	}
+	var table, parent string
+	var rowid sql.NullInt64
+	if err := rows.Scan(&table, &rowid, &parent); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("row %d of %s, whose foreign key to %s points at no record", rowid.Int64, table, parent), nil
+}

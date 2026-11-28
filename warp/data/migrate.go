@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +58,7 @@ const (
 	stepDropTable
 	stepRenameColumn
 	stepDropColumn
+	stepAddForeignKey
 )
 
 // Step is one change inside a Migration.
@@ -86,6 +89,17 @@ func DropColumn(table, column string) Step {
 	return Step{kind: stepDropColumn, table: table, from: column}
 }
 
+// AddForeignKey makes column on table reference the id of the table its
+// field's belongs_to names, ON DELETE RESTRICT, keeping every row: an ALTER
+// TABLE on PostgreSQL and MySQL, and on SQLite, which cannot add a foreign
+// key to a column, a rebuild of the table in the migration's transaction,
+// with its rows, indexes and other constraints. It refuses, changing
+// nothing, while a row points at no record; on a column with that foreign
+// key already it does nothing.
+func AddForeignKey(table, column string) Step {
+	return Step{kind: stepAddForeignKey, table: table, from: column}
+}
+
 func isProtectedRecordCol(col string) bool {
 	return col == "id" || col == "created_at" || col == "updated_at"
 }
@@ -100,6 +114,8 @@ func (st Step) canonical() string {
 		return "rename_column " + st.table + " " + st.from + " " + st.to
 	case stepDropColumn:
 		return "drop_column " + st.table + " " + st.from
+	case stepAddForeignKey:
+		return "add_foreign_key " + st.table + " " + st.from
 	}
 	return "invalid"
 }
@@ -114,6 +130,8 @@ func (st Step) describe() string {
 		return "RenameColumn " + st.table + "." + st.from + " to " + st.to
 	case stepDropColumn:
 		return "DropColumn " + st.table + "." + st.from
+	case stepAddForeignKey:
+		return "AddForeignKey " + st.table + "." + st.from
 	}
 	return "invalid"
 }
@@ -139,6 +157,10 @@ func parseStepCanonical(s string) (Step, bool) {
 	case "drop_column":
 		if len(fields) == 3 {
 			return DropColumn(fields[1], fields[2]), true
+		}
+	case "add_foreign_key":
+		if len(fields) == 3 {
+			return AddForeignKey(fields[1], fields[2]), true
 		}
 	}
 	return Step{}, false
@@ -269,8 +291,25 @@ func (db *DB) Migrate(migrations ...Migration) {
 						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q DropColumn targets %q on %s, which data.Record keeps; target one of the model's own columns.", m.Name, st.from, st.table))
 						stepOK = false
 					}
+				case stepAddForeignKey:
+					if st.table == migrationsTable {
+						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q targets %q, which warp/data keeps its migration history in; target an app table instead.", m.Name, migrationsTable))
+						stepOK = false
+						continue
+					}
+					if !tableName.MatchString(st.table) {
+						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q AddForeignKey table %q is not a table name; use lower-case letters, digits and _, such as %s.", m.Name, st.table, suggestTable(st.table)))
+						stepOK = false
+					}
+					if !tableName.MatchString(st.from) {
+						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q AddForeignKey column %q is not a column name; use lower-case letters, digits and _, such as %s.", m.Name, st.from, suggestTable(st.from)))
+						stepOK = false
+					} else if isProtectedRecordCol(st.from) {
+						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q AddForeignKey targets %q on %s, which data.Record keeps; target one of the model's own columns.", m.Name, st.from, st.table))
+						stepOK = false
+					}
 				default:
-					mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q step #%d is an empty data.Step; build each step with data.RenameTable, data.DropTable, data.RenameColumn or data.DropColumn.", m.Name, sIdx+1))
+					mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q step #%d is an empty data.Step; build each step with data.RenameTable, data.DropTable, data.RenameColumn, data.DropColumn or data.AddForeignKey.", m.Name, sIdx+1))
 					stepOK = false
 				}
 			}
@@ -701,13 +740,147 @@ func inspectStepStateOnMySQL(ctx context.Context, q querier, d dialect, migName 
 		}
 		_, hasFrom := cols[st.from]
 		return len(cols) > 0 && !hasFrom, nil
+	case stepAddForeignKey:
+		fks, err := d.foreignKeys(ctx, q, st.table)
+		if err != nil {
+			return false, err
+		}
+		return len(fks[st.from]) > 0, nil
 	}
 	return false, nil
 }
 
+// belongsToTarget is the table that the field a store keeps on column of
+// table belongs to, or "" when no store's field there is a belongs_to.
+func belongsToTarget(tables []*table, table, column string) string {
+	for _, t := range tables {
+		if t.name != table {
+			continue
+		}
+		if c := t.col(column); c != nil {
+			return c.belongsTo
+		}
+	}
+	return ""
+}
+
+// idsPhrase is "id 4", "ids 4 and 5", or, past five, the first five.
+func idsPhrase(ids []int64, total int) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	switch {
+	case len(parts) == 1 && total == 1:
+		return "id " + parts[0]
+	case total > len(parts):
+		return "the first ids " + strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+	}
+	return "ids " + strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+}
+
+// foreignKeyRefusal checks what step st, an AddForeignKey of column
+// st.from on st.table to target, needs of the rows and keys in q: why it
+// cannot run (the rest of the sentence after "because"), "" when it can;
+// done is true when the column has that foreign key already.
+func foreignKeyRefusal(ctx context.Context, q querier, d dialect, st Step, target string) (reason string, done bool, err error) {
+	fks, err := d.foreignKeys(ctx, q, st.table)
+	if err != nil {
+		return "", false, err
+	}
+	for _, fk := range fks[st.from] {
+		if fk.target == target && fk.column == "id" && (fk.onDelete == "RESTRICT" || fk.onDelete == "NO ACTION") {
+			return "", true, nil
+		}
+	}
+	if colFKs := fks[st.from]; len(colFKs) > 0 {
+		fk := colFKs[0]
+		return fmt.Sprintf("column %s.%s has a foreign key already, as REFERENCES %s (%s) ON DELETE %s; drop that foreign key by hand, or remove the step", st.table, st.from, fk.target, fk.column, fk.onDelete), false, nil
+	}
+	where := " WHERE " + d.quote(st.from) + " IS NOT NULL AND " + d.quote(st.from) + " NOT IN (SELECT " + d.quote("id") + " FROM " + d.quote(target) + ")"
+	var n int
+	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM "+d.quote(st.table)+where).Scan(&n); err != nil {
+		return "", false, err
+	}
+	if n == 0 {
+		return "", false, nil
+	}
+	rows, err := q.QueryContext(ctx, "SELECT "+d.quote("id")+" FROM "+d.quote(st.table)+where+" ORDER BY "+d.quote("id")+" LIMIT 5")
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return "", false, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	rowsWord, them := "rows", "them"
+	if n == 1 {
+		rowsWord, them = "row", "it"
+	}
+	return fmt.Sprintf("table %s has %d %s whose %s has no record in %s (%s); point %s at a record in %s or delete %s, and start again", st.table, n, rowsWord, st.from, target, idsPhrase(ids, n), them, target, them), false, nil
+}
+
+// stepRefused is a step that cannot run, and says why in a sentence of its own.
+type stepRefused struct{ msg string }
+
+func (e stepRefused) Error() string { return e.msg }
+
+// runStep runs step st, number sIdx of migration m, in q.
+func runStep(ctx context.Context, q querier, d dialect, tables []*table, m Migration, sIdx int, st Step) error {
+	if st.kind != stepAddForeignKey {
+		_, err := q.ExecContext(ctx, st.sql(d))
+		return err
+	}
+	target := belongsToTarget(tables, st.table, st.from)
+	if target == "" {
+		return stepRefused{fmt.Sprintf("migration %q cannot run step %d (%s) because no store's field on %s.%s is tagged belongs_to; tag the field data:\"belongs_to=<table>\", or remove the step.", m.Name, sIdx+1, st.describe(), st.table, st.from)}
+	}
+	reason, done, err := foreignKeyRefusal(ctx, q, d, st, target)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return stepRefused{fmt.Sprintf("migration %q cannot run step %d (%s) because %s.", m.Name, sIdx+1, st.describe(), reason)}
+	}
+	if done {
+		return nil
+	}
+	return d.addForeignKey(ctx, q, st.table, st.from, target)
+}
+
+// pendingAddForeignKey reports whether a migration not recorded as complete
+// in recorded has an AddForeignKey step.
+func pendingAddForeignKey(recorded []recordedMigration, migrations []Migration) bool {
+	complete := map[string]bool{}
+	for _, r := range recorded {
+		if r.complete() {
+			complete[r.name] = true
+		}
+	}
+	for _, m := range migrations {
+		if complete[m.Name] {
+			continue
+		}
+		for _, st := range m.Steps {
+			if st.kind == stepAddForeignKey {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // preflightPendingMigrations checks every pending step in order against an
 // in-memory projection of the live database schema before any DDL runs.
-func preflightPendingMigrations(ctx context.Context, q querier, d dialect, pending []Migration, firstStepStart int, isMySQL bool, raw func(error) error) error {
+func preflightPendingMigrations(ctx context.Context, q querier, d dialect, tables []*table, pending []Migration, firstStepStart int, isMySQL bool, raw func(error) error) error {
 	proj := make(map[string]map[string]bool)
 	loadTable := func(name string) (map[string]bool, error) {
 		if cols, ok := proj[name]; ok {
@@ -736,6 +909,9 @@ func preflightPendingMigrations(ctx context.Context, q querier, d dialect, pendi
 		return fmt.Errorf("migration %q cannot run step %d (%s) because %s; fix the migration in db.Migrate, or the database if it was changed by hand, and start again.",
 			m.Name, sIdx+1, st.describe(), reason)
 	}
+	// The tables an earlier pending step renames, drops or changes, whose rows
+	// the live database does not show as the step will find them.
+	touched := map[string]bool{}
 	for mIdx, m := range pending {
 		startStep := 0
 		if mIdx == 0 && firstStepStart > 0 {
@@ -764,6 +940,7 @@ func preflightPendingMigrations(ctx context.Context, q querier, d dialect, pendi
 				}
 				proj[st.to] = fromCols
 				proj[st.from] = nil
+				touched[st.from], touched[st.to] = true, true
 			case stepDropTable:
 				cols, err := loadTable(st.table)
 				if err != nil {
@@ -773,6 +950,7 @@ func preflightPendingMigrations(ctx context.Context, q querier, d dialect, pendi
 					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("table %s does not exist", st.table))
 				}
 				proj[st.table] = nil
+				touched[st.table] = true
 			case stepRenameColumn:
 				cols, err := loadTable(st.table)
 				if err != nil {
@@ -792,6 +970,7 @@ func preflightPendingMigrations(ctx context.Context, q querier, d dialect, pendi
 				}
 				delete(cols, st.from)
 				cols[st.to] = true
+				touched[st.table] = true
 			case stepDropColumn:
 				cols, err := loadTable(st.table)
 				if err != nil {
@@ -804,6 +983,39 @@ func preflightPendingMigrations(ctx context.Context, q querier, d dialect, pendi
 					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("column %s.%s does not exist", st.table, st.from))
 				}
 				delete(cols, st.from)
+				touched[st.table] = true
+			case stepAddForeignKey:
+				cols, err := loadTable(st.table)
+				if err != nil {
+					return err
+				}
+				if cols == nil {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("table %s does not exist", st.table))
+				}
+				if !cols[st.from] {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("column %s.%s does not exist", st.table, st.from))
+				}
+				target := belongsToTarget(tables, st.table, st.from)
+				if target == "" {
+					return fmt.Errorf("migration %q cannot run step %d (%s) because no store's field on %s.%s is tagged belongs_to; tag the field data:\"belongs_to=<table>\", or remove the step.", m.Name, sIdx+1, st.describe(), st.table, st.from)
+				}
+				targetCols, err := loadTable(target)
+				if err != nil {
+					return err
+				}
+				if targetCols == nil {
+					return fmt.Errorf("migration %q cannot run step %d (%s) because table %s, which %s.%s belongs to, does not exist yet; start once without the step and with the field not tagged belongs_to, so the store makes %s, then put both back.", m.Name, sIdx+1, st.describe(), target, st.table, st.from, target)
+				}
+				if touched[st.table] || touched[target] {
+					continue // checked when the step runs, on the rows as the earlier steps leave them
+				}
+				reason, _, err := foreignKeyRefusal(ctx, q, d, st, target)
+				if err != nil {
+					return raw(err)
+				}
+				if reason != "" {
+					return fmt.Errorf("migration %q cannot run step %d (%s) because %s.", m.Name, sIdx+1, st.describe(), reason)
+				}
 			}
 		}
 	}
@@ -876,7 +1088,7 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 		if err := checkPendingMigrationStoreClashes(tables, migrations[startIdx:], resumeStepsDone); err != nil {
 			return err
 		}
-		if err := preflightPendingMigrations(ctx, pool, d, migrations[startIdx:], resumeStepsDone, true, raw); err != nil {
+		if err := preflightPendingMigrations(ctx, pool, d, tables, migrations[startIdx:], resumeStepsDone, true, raw); err != nil {
 			return err
 		}
 
@@ -919,7 +1131,18 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 						return raw(err)
 					}
 				}
-				if _, err := pool.ExecContext(ctx, st.sql(d)); err != nil {
+				if err := runStep(ctx, pool, d, tables, m, sIdx, st); err != nil {
+					var refused stepRefused
+					if errors.As(err, &refused) {
+						if sIdx > 0 {
+							if _, clearErr := pool.ExecContext(ctx, clearInFlightSQL, m.Name); clearErr != nil {
+								return errors.Join(err, raw(clearErr))
+							}
+						} else if _, delErr := pool.ExecContext(ctx, deleteRowSQL, m.Name); delErr != nil {
+							return errors.Join(err, raw(delErr))
+						}
+						return err
+					}
 					if sIdx > 0 {
 						_, clearErr := pool.ExecContext(ctx, clearInFlightSQL, m.Name)
 						errOut := fmt.Errorf("migration %q stopped after step %d of %d on MySQL (step %d: %v); %s, so fix step %d in db.Migrate and start again.",
@@ -949,80 +1172,144 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 		return nil
 	}
 
-	// SQLite and PostgreSQL: acquire the transaction and migration lock FIRST, then read and validate history inside the locked transaction!
-	tx, err := pool.BeginTx(ctx, nil)
+	// SQLite and PostgreSQL: every pending migration in one transaction. On
+	// SQLite an AddForeignKey rebuilds its table, which it can do only with the
+	// connection's foreign keys off (dropping the old table would otherwise
+	// delete the rows of every table pointing at it with ON DELETE CASCADE),
+	// and a connection turns them off only outside a transaction. So whether
+	// one is pending is read first, unlocked, and read again inside the
+	// locked transaction: when the two disagree, it starts again the other way.
+	keysOff := false
+	if d.rebuildsToAddForeignKey() && slices.ContainsFunc(migrations, func(m Migration) bool {
+		return slices.ContainsFunc(m.Steps, func(st Step) bool { return st.kind == stepAddForeignKey })
+	}) {
+		recorded, _, err := readAppliedMigrations(ctx, pool, d)
+		if err != nil {
+			return raw(err)
+		}
+		keysOff = pendingAddForeignKey(recorded, migrations)
+	}
+	for try := 0; ; try++ {
+		again, err := runMigrationsInTx(ctx, pool, d, tables, migrations, now, raw, keysOff)
+		if !again || try > 0 {
+			return err
+		}
+		keysOff = !keysOff
+	}
+}
+
+// runMigrationsInTx runs the pending migrations on SQLite or PostgreSQL in
+// one transaction, holding the migration lock, on a connection whose foreign
+// keys are off when keysOff; again is true when what is pending needs the
+// other setting, and nothing was changed.
+func runMigrationsInTx(ctx context.Context, pool *sql.DB, d dialect, tables []*table, migrations []Migration, now time.Time, raw func(error) error, keysOff bool) (again bool, err error) {
+	conn, err := pool.Conn(ctx)
 	if err != nil {
-		return raw(err)
+		return false, raw(err)
+	}
+	defer conn.Close()
+	if keysOff {
+		if err := d.setForeignKeys(ctx, conn, false); err != nil {
+			return false, raw(err)
+		}
+		// Runs after the transaction ends. A connection whose foreign keys
+		// cannot be turned on again never goes back to the pool.
+		defer func() {
+			if err := d.setForeignKeys(context.WithoutCancel(ctx), conn, true); err != nil {
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}()
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return false, raw(err)
 	}
 	defer tx.Rollback()
 	if err := d.probeWrite(ctx, tx); err != nil {
-		return raw(err)
+		return false, raw(err)
 	}
 	unlock, err := d.migrateLock(ctx, pool, tx)
 	if err != nil {
-		return raw(err)
+		return false, raw(err)
 	}
 	defer unlock()
 
 	recorded, exists, err := readAppliedMigrations(ctx, tx, d)
 	if err != nil {
-		return raw(err)
+		return false, raw(err)
 	}
 	if len(migrations) == 0 && !exists {
-		return nil
+		return false, nil
 	}
 	insertSQL := "INSERT INTO " + d.quote(migrationsTable) + " (" + d.quote("seq") + ", " + d.quote("name") + ", " + d.quote("applied_at") + ", " + d.quote("steps_done") + ", " + d.quote("steps_total") + ", " + d.quote("digest") + ", " + d.quote("in_flight") + ", " + d.quote("baseline") + ") VALUES (" + d.placeholder(1) + ", " + d.placeholder(2) + ", " + d.placeholder(3) + ", " + d.placeholder(4) + ", " + d.placeholder(5) + ", " + d.placeholder(6) + ", " + d.placeholder(7) + ", " + d.placeholder(8) + ")"
 	if !exists && len(migrations) > 0 {
 		fresh, err := isFreshDatabaseForBaseline(ctx, tx, d, tables, migrations)
 		if err != nil {
-			return raw(err)
+			return false, raw(err)
 		}
 		if fresh {
 			if _, err := tx.ExecContext(ctx, migrationsTableCreateSQL(d)); err != nil {
-				return raw(err)
+				return false, raw(err)
 			}
 			for i, m := range migrations {
 				if _, err := tx.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), len(m.Steps), len(m.Steps), stepsDigest(m.Steps), "", true); err != nil {
-					return raw(err)
+					return false, raw(err)
 				}
 			}
 			if err := tx.Commit(); err != nil {
-				return raw(err)
+				return false, raw(err)
 			}
-			return nil
+			return false, nil
 		}
 	}
 
 	startIdx, resumeStepsDone, err := validateMigrationHistory(recorded, migrations)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if startIdx == len(migrations) {
-		return nil
+		return false, nil
+	}
+	if d.rebuildsToAddForeignKey() && pendingAddForeignKey(recorded, migrations) != keysOff {
+		return true, nil
 	}
 	if err := checkPendingMigrationStoreClashes(tables, migrations[startIdx:], resumeStepsDone); err != nil {
-		return err
+		return false, err
 	}
-	if err := preflightPendingMigrations(ctx, tx, d, migrations[startIdx:], resumeStepsDone, false, raw); err != nil {
-		return err
+	if err := preflightPendingMigrations(ctx, tx, d, tables, migrations[startIdx:], resumeStepsDone, false, raw); err != nil {
+		return false, err
 	}
 
 	if _, err := tx.ExecContext(ctx, migrationsTableCreateSQL(d)); err != nil {
-		return raw(err)
+		return false, raw(err)
 	}
 	for i := startIdx; i < len(migrations); i++ {
 		m := migrations[i]
-		for _, st := range m.Steps {
-			if _, err := tx.ExecContext(ctx, st.sql(d)); err != nil {
-				return fmt.Errorf("migration %q failed (%v); fix the migration in db.Migrate, or the database if it was changed by hand, and start again.", m.Name, err)
+		for sIdx, st := range m.Steps {
+			if err := runStep(ctx, tx, d, tables, m, sIdx, st); err != nil {
+				var refused stepRefused
+				if errors.As(err, &refused) {
+					return false, err
+				}
+				return false, fmt.Errorf("migration %q failed (%v); fix the migration in db.Migrate, or the database if it was changed by hand, and start again.", m.Name, err)
 			}
 		}
 		if _, err := tx.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), len(m.Steps), len(m.Steps), stepsDigest(m.Steps), "", false); err != nil {
-			return raw(err)
+			return false, raw(err)
+		}
+	}
+	if keysOff {
+		// With the keys off nothing checked them: every one is checked now.
+		broken, err := d.brokenForeignKey(ctx, tx)
+		if err != nil {
+			return false, raw(err)
+		}
+		if broken != "" {
+			return false, fmt.Errorf("the pending migrations would leave %s; fix the migrations in db.Migrate, or those rows, and start again.", broken)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return raw(err)
+		return false, raw(err)
 	}
-	return nil
+	return false, nil
 }

@@ -307,6 +307,17 @@ func (t *table) fkConstraintSQL(d dialect, c *column) string {
 	return "FOREIGN KEY (" + d.quote(c.name) + ") REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
 }
 
+// addForeignKeyCall is the Go of the step that gives column of table its
+// foreign key, as a sentence prints it.
+func addForeignKeyCall(table, column string) string {
+	return fmt.Sprintf("data.AddForeignKey(%q, %q)", table, column)
+}
+
+// addForeignKeyMigration is the Go of a db.Migrate call with that step alone.
+func addForeignKeyMigration(table, column string) string {
+	return fmt.Sprintf("db.Migrate(data.Migration{Name: %q, Steps: []data.Step{%s}})", table+"_"+column+"_fkey", addForeignKeyCall(table, column))
+}
+
 func (t *table) addForeignKeySQL(d dialect, c *column) string {
 	name := t.name + "_" + c.name + "_fkey"
 	return "ALTER TABLE " + d.quote(t.name) + " ADD CONSTRAINT " + d.quote(name) + " " + t.fkConstraintSQL(d, c)
@@ -788,7 +799,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 					return nil, raw(err)
 				}
 				if n > 0 {
-					return nil, fmt.Errorf("table %s has rows and gains belongs_to column %s, which is NOT NULL with no target id for the existing rows; make %s a pointer (*int64), or add the column and fill it in yourself before starting.", t.name, c.name, c.field)
+					return nil, fmt.Errorf("table %s has rows and gains belongs_to column %s, which is NOT NULL with no target id for the existing rows; make %s a pointer (*int64), or start once with it a plain int64 not tagged belongs_to, fill it in, then tag it and add the step %s to db.Migrate, as in %s.", t.name, c.name, c.field, addForeignKeyCall(t.name, c.name), addForeignKeyMigration(t.name, c.name))
 				}
 			}
 			if len(have) > 0 && !added[c] && c.belongsTo != "" {
@@ -803,7 +814,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 					if fk.target != c.belongsTo || fk.column != "id" || (fk.onDelete != "RESTRICT" && fk.onDelete != "NO ACTION") {
 						wantRef := "REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
 						if _, isSq := d.(sqlite); isSq {
-							return nil, fmt.Errorf("table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and %s needs %s; rebuild the table in db.Migrate.",
+							return nil, fmt.Errorf("table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and %s needs %s, which SQLite cannot change with ALTER TABLE; rebuild the table by hand (make it anew with that foreign key, copy the rows, drop the old table and rename the new one) before starting.",
 								t.name, c.name, fk.target, fk.column, fk.onDelete, c.field, wantRef)
 						}
 						dropClause := "DROP CONSTRAINT " + d.quote(fk.name)
@@ -818,8 +829,8 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				}
 				if len(colFKs) == 0 {
 					if _, isSq := d.(sqlite); isSq {
-						return nil, fmt.Errorf("table %s already has column %s without a foreign key to %s, and SQLite cannot add a foreign key to an existing column; rebuild the table in db.Migrate.",
-							t.name, c.name, c.belongsTo)
+						return nil, fmt.Errorf("table %s already has column %s without a foreign key to %s, which SQLite cannot add with ALTER TABLE; add the step %s to db.Migrate, as in %s, and start again.",
+							t.name, c.name, c.belongsTo, addForeignKeyCall(t.name, c.name), addForeignKeyMigration(t.name, c.name))
 					}
 					whereDangling := " WHERE " + d.quote(c.name) + " IS NOT NULL AND " + d.quote(c.name) + " NOT IN (SELECT " + d.quote("id") + " FROM " + d.quote(c.belongsTo) + ")"
 					var bad int

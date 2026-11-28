@@ -446,3 +446,14 @@ func (d mysql) dropIndexSQL(table, name string) string {
 func (mysql) forUpdate() string { return " FOR UPDATE" }
 
 func (mysql) forShare() string { return " FOR SHARE" }
+
+func (m mysql) addForeignKey(ctx context.Context, q querier, table, column, target string) error {
+	_, err := q.ExecContext(ctx, "ALTER TABLE "+m.quote(table)+" ADD CONSTRAINT "+m.quote(table+"_"+column+"_fkey")+" FOREIGN KEY ("+m.quote(column)+") REFERENCES "+m.quote(target)+" ("+m.quote("id")+") ON DELETE RESTRICT")
+	return err
+}
+
+func (mysql) rebuildsToAddForeignKey() bool { return false }
+
+func (mysql) setForeignKeys(context.Context, *sql.Conn, bool) error { return nil }
+
+func (mysql) brokenForeignKey(context.Context, querier) (string, error) { return "", nil }

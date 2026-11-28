@@ -457,3 +457,14 @@ func (d postgres) dropIndexSQL(_, name string) string { return "DROP INDEX " + d
 func (postgres) forUpdate() string { return " FOR UPDATE" }
 
 func (postgres) forShare() string { return " FOR SHARE" }
+
+func (p postgres) addForeignKey(ctx context.Context, q querier, table, column, target string) error {
+	_, err := q.ExecContext(ctx, "ALTER TABLE "+p.quote(table)+" ADD CONSTRAINT "+p.quote(table+"_"+column+"_fkey")+" FOREIGN KEY ("+p.quote(column)+") REFERENCES "+p.quote(target)+" ("+p.quote("id")+") ON DELETE RESTRICT")
+	return err
+}
+
+func (postgres) rebuildsToAddForeignKey() bool { return false }
+
+func (postgres) setForeignKeys(context.Context, *sql.Conn, bool) error { return nil }
+
+func (postgres) brokenForeignKey(context.Context, querier) (string, error) { return "", nil }

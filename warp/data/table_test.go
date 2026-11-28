@@ -848,6 +848,10 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 				DropColumn("BadTable", "old_col"),
 				DropColumn("products", "BadCol"),
 				DropColumn("products", "created_at"),
+				AddForeignKey("BadTable", "category_id"),
+				AddForeignKey("products", "BadCol"),
+				AddForeignKey("products", "id"),
+				AddForeignKey("_warp_migrations", "name"),
 			}},
 		)
 	})
@@ -856,7 +860,7 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 		`warp: db.Migrate: migration "` + longName + `" is longer than 255 bytes; give it a shorter name.`,
 		`warp: db.Migrate: migration "2026_01_nosteps" has no steps; add at least one Step, such as data.RenameColumn or data.DropColumn.`,
 		`warp: db.Migrate: migration "2026_01_valid" is listed twice; give each Migration a unique name.`,
-		`warp: db.Migrate: migration "2026_02_badsteps" step #1 is an empty data.Step; build each step with data.RenameTable, data.DropTable, data.RenameColumn or data.DropColumn.`,
+		`warp: db.Migrate: migration "2026_02_badsteps" step #1 is an empty data.Step; build each step with data.RenameTable, data.DropTable, data.RenameColumn, data.DropColumn or data.AddForeignKey.`,
 		`warp: db.Migrate: migration "2026_02_badsteps" RenameTable from "BadFrom" is not a table name; use lower-case letters, digits and _, such as badfrom.`,
 		`warp: db.Migrate: migration "2026_02_badsteps" RenameTable to "BadTo" is not a table name; use lower-case letters, digits and _, such as badto.`,
 		`warp: db.Migrate: migration "2026_02_badsteps" RenameTable("same_name", "same_name") names the same table twice; give two different table names.`,
@@ -870,6 +874,10 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 		`warp: db.Migrate: migration "2026_02_badsteps" DropColumn table "BadTable" is not a table name; use lower-case letters, digits and _, such as badtable.`,
 		`warp: db.Migrate: migration "2026_02_badsteps" DropColumn column "BadCol" is not a column name; use lower-case letters, digits and _, such as badcol.`,
 		`warp: db.Migrate: migration "2026_02_badsteps" DropColumn targets "created_at" on products, which data.Record keeps; target one of the model's own columns.`,
+		`warp: db.Migrate: migration "2026_02_badsteps" AddForeignKey table "BadTable" is not a table name; use lower-case letters, digits and _, such as badtable.`,
+		`warp: db.Migrate: migration "2026_02_badsteps" AddForeignKey column "BadCol" is not a column name; use lower-case letters, digits and _, such as badcol.`,
+		`warp: db.Migrate: migration "2026_02_badsteps" AddForeignKey targets "id" on products, which data.Record keeps; target one of the model's own columns.`,
+		`warp: db.Migrate: migration "2026_02_badsteps" targets "_warp_migrations", which warp/data keeps its migration history in; target an app table instead.`,
 	}
 	if !reflect.DeepEqual(gotMig, wantMig) {
 		t.Fatalf("db.Migrate registration mistakes:\n%s\nwant\n%s", strings.Join(gotMig, "\n"), strings.Join(wantMig, "\n"))
@@ -886,6 +894,28 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotAfterStart, wantAfterStart) {
 		t.Fatalf("db.Migrate after start:\n%s\nwant\n%s", strings.Join(gotAfterStart, "\n"), strings.Join(wantAfterStart, "\n"))
+	}
+}
+
+// AddForeignKey is a step of its own: its canonical form reads back as the
+// same step, and its digest is its own, so a migration that ran with it never
+// matches one that lists another step.
+func TestAddForeignKeyStep(t *testing.T) {
+	st := AddForeignKey("products", "category_id")
+	if got := st.canonical(); got != "add_foreign_key products category_id" {
+		t.Errorf("canonical = %q", got)
+	}
+	if got := st.describe(); got != "AddForeignKey products.category_id" {
+		t.Errorf("describe = %q", got)
+	}
+	back, ok := parseStepCanonical(st.canonical())
+	if !ok || back != st {
+		t.Errorf("parseStepCanonical(%q) = %+v, %v; want %+v", st.canonical(), back, ok, st)
+	}
+	for _, other := range []Step{DropColumn("products", "category_id"), RenameColumn("products", "category_id", "category_id"), AddForeignKey("products", "brand_id")} {
+		if stepDigest(other) == stepDigest(st) {
+			t.Errorf("%s has the digest of %s", other.describe(), st.describe())
+		}
 	}
 }
 
