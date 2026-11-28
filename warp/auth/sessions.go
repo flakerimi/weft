@@ -136,9 +136,10 @@ func (m *module) signIn(ctx context.Context, u userRow) error {
 	err := m.db.Tx(ctx, func(ctx context.Context) error {
 		// The password checked may have changed, or the user gone, since it
 		// was read: a sign-in under way while a password changes or is reset
-		// keeps no session. In this transaction, a change after it ends the
-		// session as it ends the others.
-		stored, err := m.users.Get(ctx, u.ID)
+		// keeps no session. The user is held until this transaction ends, so
+		// a change under way is waited for and read, and a change after it
+		// sees this session and ends it as it ends the others.
+		stored, err := m.users.GetForUpdate(ctx, u.ID)
 		if isNotFound(err) || err == nil && stored.PasswordHash != u.PasswordHash {
 			return warp.Unauthorized(errNoMatch)
 		}

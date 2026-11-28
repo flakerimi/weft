@@ -106,8 +106,13 @@ func (s *Store[T]) Get(ctx context.Context, id int64) (T, error) {
 	return s.get(ctx, id, false)
 }
 
-func (s *Store[T]) getForUpdate(ctx context.Context, id int64) (T, error) {
-	return s.get(ctx, id, true)
+// GetForUpdate returns the record with the id, as Get does, and inside Tx
+// holds it until the transaction ends: another transaction that changes,
+// deletes or locks it waits until then, and reads it as this one left it.
+// PostgreSQL and MySQL lock the row; SQLite's transaction holds the whole
+// database already. Outside Tx it is Get.
+func (s *Store[T]) GetForUpdate(ctx context.Context, id int64) (T, error) {
+	return s.get(ctx, id, s.db.inTx(ctx))
 }
 
 func (s *Store[T]) get(ctx context.Context, id int64, lock bool) (T, error) {
