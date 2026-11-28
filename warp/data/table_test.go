@@ -628,6 +628,30 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("mistakes\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+
+	// Foreign key REFERENCES ... ON DELETE RESTRICT in CREATE TABLE across all three dialects.
+	type ChildWithFK struct {
+		Record
+		CategoryID int64  `json:"category_id" data:"belongs_to=categories"`
+		BrandID    *int64 `json:"brand_id" data:"belongs_to=brands"`
+	}
+	fkTable, fkMistakes := tableOf(reflect.TypeFor[ChildWithFK](), "products")
+	if len(fkMistakes) > 0 {
+		t.Fatalf("ChildWithFK mistakes = %v", fkMistakes)
+	}
+	if got := fkTable.createSQL(sqlite{}); !strings.Contains(got, `"category_id" INTEGER NOT NULL REFERENCES "categories" ("id") ON DELETE RESTRICT`) ||
+		!strings.Contains(got, `"brand_id" INTEGER REFERENCES "brands" ("id") ON DELETE RESTRICT`) {
+		t.Fatalf("sqlite FK createSQL = %s", got)
+	}
+	if got := fkTable.createSQL(postgres{}); !strings.Contains(got, `"category_id" BIGINT NOT NULL REFERENCES "categories" ("id") ON DELETE RESTRICT`) ||
+		!strings.Contains(got, `"brand_id" BIGINT REFERENCES "brands" ("id") ON DELETE RESTRICT`) {
+		t.Fatalf("postgres FK createSQL = %s", got)
+	}
+	if got := fkTable.createSQL(mysql{}); !strings.Contains(got, "`category_id` BIGINT NOT NULL") ||
+		!strings.Contains(got, "FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE RESTRICT") ||
+		!strings.Contains(got, "FOREIGN KEY (`brand_id`) REFERENCES `brands` (`id`) ON DELETE RESTRICT") {
+		t.Fatalf("mysql FK createSQL = %s", got)
+	}
 }
 
 func TestTimeText(t *testing.T) {

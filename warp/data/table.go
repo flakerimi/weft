@@ -256,27 +256,49 @@ func (t *table) definition(d dialect, c *column) string {
 		return d.quote(c.name) + " " + d.idColumn()
 	}
 	def := d.quote(c.name) + " " + d.columnType(c) + d.columnCollate(c)
-	if !c.null {
+	if !c.null && c.belongsTo == "" {
 		def += " NOT NULL DEFAULT " + d.zero(c)
+	} else if !c.null {
+		def += " NOT NULL"
+	}
+	if c.belongsTo != "" {
+		if _, isMy := d.(mysql); !isMy {
+			def += " REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
+		}
 	}
 	return def
 }
 
+func (t *table) fkConstraintSQL(d dialect, c *column) string {
+	return "FOREIGN KEY (" + d.quote(c.name) + ") REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
+}
+
 func (t *table) createSQL(d dialect) string {
-	defs := make([]string, len(t.cols))
-	for i, c := range t.cols {
-		defs[i] = t.definition(d, c)
+	defs := make([]string, 0, len(t.cols))
+	for _, c := range t.cols {
+		defs = append(defs, t.definition(d, c))
 	}
 	if t.soft {
 		if my, ok := d.(mysql); ok {
 			defs = append(defs, my.deletedFlagDef())
 		}
 	}
+	if _, isMy := d.(mysql); isMy {
+		for _, c := range t.cols {
+			if c.belongsTo != "" {
+				defs = append(defs, t.fkConstraintSQL(d, c))
+			}
+		}
+	}
 	return "CREATE TABLE " + d.quote(t.name) + " (" + strings.Join(defs, ", ") + ")" + d.tableOptions()
 }
 
 func (t *table) addColumnSQL(d dialect, c *column) string {
-	return "ALTER TABLE " + d.quote(t.name) + " ADD COLUMN " + t.definition(d, c)
+	sql := "ALTER TABLE " + d.quote(t.name) + " ADD COLUMN " + t.definition(d, c)
+	if _, isMy := d.(mysql); isMy && c.belongsTo != "" {
+		sql += ", ADD " + t.fkConstraintSQL(d, c)
+	}
+	return sql
 }
 
 // indexName is the name of the unique index on c.
@@ -674,14 +696,27 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				return nil, fmt.Errorf("table %s has an index %s that does not cover column %s; rename or drop that index yourself, since Warp never changes one.", t.name, name, c.name)
 			}
 		}
+		for _, c := range t.cols {
+			if len(have) > 0 && added[c] && !c.null && c.belongsTo != "" {
+				var n int
+				if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+d.quote(t.name)).Scan(&n); err != nil {
+					return nil, raw(err)
+				}
+				if n > 0 {
+					return nil, fmt.Errorf("table %s has rows and gains belongs_to column %s, which is NOT NULL with no target id for the existing rows; make %s a pointer (*int64), or add the column and fill it in yourself before starting.", t.name, c.name, c.field)
+				}
+			}
+		}
 	}
 	for _, st := range steps {
 		if _, err := tx.ExecContext(ctx, st.sql); err != nil {
-			if name, ok := d.uniqueColumn(err, st.t.name); ok {
-				if c := st.t.col(name); c != nil && added[c] {
-					return nil, fmt.Errorf("table %s has rows and gains column %s, which they would all hold empty, so %s cannot be unique; make the field a pointer so that rows without a value hold NULL, or add the column and fill it in yourself before starting.", st.t.name, c.name, c.field)
-				} else if c != nil {
-					return nil, fmt.Errorf("table %s has the same %s twice or more, so %s cannot be unique; make the values differ, make the field a pointer so that rows without a value hold NULL, or remove the rule.", st.t.name, c.name, c.field)
+			if st.t != nil {
+				if name, ok := d.uniqueColumn(err, st.t.name); ok {
+					if c := st.t.col(name); c != nil && added[c] {
+						return nil, fmt.Errorf("table %s has rows and gains column %s, which they would all hold empty, so %s cannot be unique; make the field a pointer so that rows without a value hold NULL, or add the column and fill it in yourself before starting.", st.t.name, c.name, c.field)
+					} else if c != nil {
+						return nil, fmt.Errorf("table %s has the same %s twice or more, so %s cannot be unique; make the values differ, make the field a pointer so that rows without a value hold NULL, or remove the rule.", st.t.name, c.name, c.field)
+					}
 				}
 			}
 			return nil, raw(err)

@@ -171,6 +171,26 @@ func TestAllAndBelongsToAllEngines(t *testing.T) {
 			if e := c.Post("/api/products", map[string]any{"name": "Table", "category_id": furniture.ID}).Want(422).Error(); e.Fields["category_id"] != fmt.Sprintf("No category has id %d.", furniture.ID) {
 				t.Fatalf("Create pointing to soft-deleted category: %+v", e)
 			}
+
+			// The database schema itself enforces REFERENCES ... ON DELETE RESTRICT:
+			// a raw SQL DELETE of a referenced parent (lighting) or a raw SQL INSERT
+			// with a non-existent category_id is refused by the database engine.
+			db := data.For(c.App)
+			delParentSQL := `DELETE FROM "categories" WHERE "id" = ?`
+			badChildSQL := `INSERT INTO "products" ("name", "category_id") VALUES ('Orphan', 999999)`
+			switch eng.name {
+			case "postgres":
+				delParentSQL = `DELETE FROM "categories" WHERE "id" = $1`
+			case "mysql":
+				delParentSQL = "DELETE FROM `categories` WHERE `id` = ?"
+				badChildSQL = "INSERT INTO `products` (`name`, `category_id`) VALUES ('Orphan', 999999)"
+			}
+			if _, err := db.Exec(ctx, delParentSQL, lighting.ID); err == nil {
+				t.Fatalf("raw SQL DELETE of referenced parent succeeded; want ON DELETE RESTRICT foreign key error")
+			}
+			if _, err := db.Exec(ctx, badChildSQL); err == nil {
+				t.Fatalf("raw SQL INSERT of child with missing parent id succeeded; want foreign key error")
+			}
 		})
 	}
 }
@@ -331,12 +351,15 @@ func TestBelongsToListBatchesQueries(t *testing.T) {
 func TestBelongsToDeleteAndChildCreateDoNotRace(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {
 		var cats *data.Store[RelCategory]
+		var brands *data.Store[RelBrand]
 		var prods *data.Store[RelProduct]
 		c := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
 			db := data.For(app)
 			cats = data.NewStore[RelCategory](db, "categories")
+			brands = data.NewStore[RelBrand](db, "brands")
 			prods = data.NewStore[RelProduct](db, "products")
 			data.Resource(app, "/categories", cats)
+			data.Resource(app, "/brands", brands)
 			data.Resource(app, "/products", prods)
 		}})
 		for i := range 20 {
@@ -376,6 +399,7 @@ func TestBelongsToDeleteInCallerTxSeesCommittedChild(t *testing.T) {
 		c := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
 			db := data.For(app)
 			cats = data.NewStore[RelCategory](db, "categories")
+			data.NewStore[RelBrand](db, "brands")
 			prods = data.NewStore[RelProduct](db, "products")
 		}})
 		db := data.For(c.App)
@@ -430,6 +454,78 @@ func TestBelongsToDeleteInCallerTxSeesCommittedChild(t *testing.T) {
 					t.Fatalf("parent category was deleted despite active child: %v", err)
 				}
 			})
+		}
+	})
+}
+
+func TestMigrateAddsBelongsToForeignKeyAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type Cat struct {
+			data.Record
+			Name string `json:"name"`
+		}
+		type V1 struct {
+			data.Record
+			Name string `json:"name"`
+		}
+		c1 := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			data.NewStore[Cat](db, "categories")
+			data.NewStore[V1](db, "products")
+		}})
+		c1.App.Stop(ctx)
+
+		// V2 adds a nullable belongs_to column to an existing table.
+		type V2 struct {
+			data.Record
+			Name       string `json:"name"`
+			CategoryID *int64 `json:"category_id" data:"belongs_to=categories"`
+		}
+		var cats *data.Store[Cat]
+		var prods *data.Store[V2]
+		c2 := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			cats = data.NewStore[Cat](db, "categories")
+			prods = data.NewStore[V2](db, "products")
+		}})
+		cat := Cat{Name: "Lighting"}
+		if err := cats.Create(ctx, &cat); err != nil {
+			t.Fatal(err)
+		}
+		p := V2{Name: "Lamp", CategoryID: &cat.ID}
+		if err := prods.Create(ctx, &p); err != nil {
+			t.Fatal(err)
+		}
+		// Raw SQL DELETE of the referenced parent is refused by the added FOREIGN KEY constraint.
+		delSQL := `DELETE FROM "categories" WHERE "id" = ?`
+		switch vars["DB_DRIVER"] {
+		case "postgres":
+			delSQL = `DELETE FROM "categories" WHERE "id" = $1`
+		case "mysql":
+			delSQL = "DELETE FROM `categories` WHERE `id` = ?"
+		}
+		if _, err := data.For(c2.App).Exec(ctx, delSQL, cat.ID); err == nil {
+			t.Fatalf("raw SQL DELETE of parent after ALTER TABLE ADD COLUMN succeeded; want ON DELETE RESTRICT foreign key error")
+		}
+		c2.App.Stop(ctx)
+
+		// Adding a non-null belongs_to column to an existing table that already has rows is refused in one sentence.
+		type V3 struct {
+			data.Record
+			Name       string `json:"name"`
+			CategoryID *int64 `json:"category_id" data:"belongs_to=categories"`
+			BrandID    int64  `json:"brand_id" data:"belongs_to=categories"`
+		}
+		app3 := warp.New(warp.ConfigFrom(vars))
+		app3.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			data.NewStore[Cat](db, "categories")
+			data.NewStore[V3](db, "products")
+		}})
+		err := app3.Start(ctx)
+		want := `warp: module "data" could not migrate: table products has rows and gains belongs_to column brand_id, which is NOT NULL with no target id for the existing rows; make V3.BrandID a pointer (*int64), or add the column and fill it in yourself before starting.`
+		if err == nil || err.Error() != want {
+			t.Fatalf("Start V3 = %v\nwant %s", err, want)
 		}
 	})
 }
