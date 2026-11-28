@@ -874,6 +874,38 @@ func TestScaffoldUserBelongsToPages(t *testing.T) {
 	}
 }
 
+// data.Resource registers six routes, and the generated comments say so,
+// with all among the routes :read opens.
+func TestScaffoldCommentsSaySixRoutes(t *testing.T) {
+	s, err := parseScaffold([]string{"product", "name"})
+	if err != nil {
+		t.Fatal(err.msg)
+	}
+	r := newResource(s)
+	model, err2 := r.model()
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	if got := strings.Join(strings.Fields(strings.ReplaceAll(string(model), "//", "")), " "); !strings.Contains(got, "its six routes under /api/products") {
+		t.Errorf("model.go:\n%s", model)
+	}
+	for _, auth := range []bool{true, false} {
+		r.Auth = auth
+		routes, err := r.routes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(strings.Fields(strings.ReplaceAll(string(routes), "//", "")), " ")
+		want := "Register adds the six routes of the products, open to anyone"
+		if auth {
+			want = "Register adds the six routes of the products, each behind its permission: products:read to list, all and show,"
+		}
+		if !strings.Contains(got, want) {
+			t.Errorf("routes.go with auth %v lacks %q:\n%s", auth, want, routes)
+		}
+	}
+}
+
 // unindented is text with each line's leading spaces taken away.
 func unindented(text string) string {
 	lines := strings.Split(text, "\n")
@@ -914,7 +946,7 @@ func goIn(t *testing.T, dir string, args ...string) string {
 
 // In a created app: weft scaffold writes the resource, its Go vets and its
 // story test passes over SQLite, weft gen has run, and the client has the
-// five routes and the schema.
+// six routes and the schema.
 func TestScaffoldInACreatedApp(t *testing.T) {
 	app := scaffoldedApp(t)
 	code, out, errs := scaffold(t, "product", "name:string:required:max=120:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required")

@@ -114,19 +114,18 @@ Steps are `data.RenameTable(from, to)`, `data.DropTable(table)`, `data.RenameCol
 
 Run `weft db` (or start with `WARP_DB_DIFF=1`) to compare the live database against the app's models and `db.Migrate` list without modifying the database. It prints `The database matches the app's records.` (exit 0) or a table of differences (`TABLE`, `ITEM`, `DATABASE`, `MODEL`, exit 1).
 
-## The five routes
+## The six routes
 
-`data.Resource(app, "/products", store, opts...)` registers five CRUD routes:
+`data.Resource(app, "/products", store, opts...)` registers six routes:
 
 | Name | Route | Takes | Answers |
 | --- | --- | --- | --- |
 | `list` | `GET /api/products` | `data.Query` | 200, `data.List[Product]` |
+| `all` | `GET /api/products/all` | `data.AllQuery` (`?q=`) | 200, up to 500 `data.Ref` by title, or 422 when more match |
 | `show` | `GET /api/products/{id}` | `data.ID` | 200, the record, or 404 |
 | `create` | `POST /api/products` | the model body | 201, the record made |
 | `update` | `PATCH /api/products/{id}` | the id and model body | 200, the updated record |
 | `remove` | `DELETE /api/products/{id}` | `data.ID` | 204, 404, or 409 when referenced |
-
-Beside those five, `data.Resource` registers `all` (`GET /api/products/all`), which takes `data.AllQuery` (`?q=`) and answers 200 with `[]data.Ref` (up to 500 records ordered by title, or 422 when more match) for relation pickers, sharing `list`'s permission (`products:read` under `auth.Per("products")`).
 
 `create` checks all rules and `Validate`. `update` checks only sent fields' rules, then lays them over the stored record in a transaction, runs `Validate`, and writes them. A missing id answers 404 (`No product has id 7.`). When the path's last segment differs from the module's name, route names are prefixed (`variants_list`, `api.products.variantsList`). `data.Each(opts...)` applies options to every route; `data.PerAction(auth.Per("products"))` grants `products:read` (`list`, `all`, `show`), `products:create`, `products:edit` and `products:delete`.
 

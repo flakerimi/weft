@@ -43,7 +43,7 @@ The app has:
 
 ## Scaffold a resource
 
-The app's records are resources: a model, its five routes and its test, in a module of its own. `weft scaffold` writes one from its name and typed fields:
+The app's records are resources: a model, its six routes and its test, in a module of its own. `weft scaffold` writes one from its name and typed fields:
 
 ```sh copy
 cd myapp && weft scaffold product name:string:required:unique price:float:min=0 status:enum=draft,live:required --api

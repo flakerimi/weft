@@ -24,7 +24,7 @@ import (
 )
 
 // weft scaffold <name> <field[:type[:modifier...]]>... [--plural <word>] [--api]
-// writes one resource: app/<plural>/ (the model, its five routes through
+// writes one resource: app/<plural>/ (the model, its six routes through
 // data.Resource, and a story test over HTTP), its line in app/modules.go
 // and, unless --api, its table and record pages, then runs weft gen.
 

@@ -46,7 +46,7 @@ func (r *resource) usesTime() bool {
 
 func (r *resource) model() ([]byte, error) {
 	var b strings.Builder
-	b.WriteString(wrap("// ", fmt.Sprintf("Package %s keeps the %s: the model, kept in the %s table, and its five routes under /api/%s. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural), r.Plural, r.Plural)))
+	b.WriteString(wrap("// ", fmt.Sprintf("Package %s keeps the %s: the model, kept in the %s table, and its six routes under /api/%s. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural), r.Plural, r.Plural)))
 	fmt.Fprintf(&b, "package %s\n\n", r.Plural)
 	if r.usesTime() {
 		b.WriteString("import (\n\t\"time\"\n\n\t\"github.com/flakerimi/weft/warp/data\"\n)\n\n")
@@ -78,9 +78,9 @@ func (r *resource) routes() ([]byte, error) {
 	b.WriteString("\t\"github.com/flakerimi/weft/warp/data\"\n)\n\ntype module struct{}\n\n")
 	fmt.Fprintf(&b, "func (module) Name() string { return %q }\n\n", r.Plural)
 	if r.Auth {
-		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the five routes of the %[1]s, each behind its permission: %[2]s:read to list and show, %[2]s:create, %[2]s:edit and %[2]s:delete.", human(r.Plural), r.Plural)))
+		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the six routes of the %[1]s, each behind its permission: %[2]s:read to list, all and show, %[2]s:create, %[2]s:edit and %[2]s:delete.", human(r.Plural), r.Plural)))
 	} else {
-		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the five routes of the %s, open to anyone, since app/modules.go lists no login module.", human(r.Plural))))
+		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the six routes of the %s, open to anyone, since app/modules.go lists no login module.", human(r.Plural))))
 	}
 	fmt.Fprintf(&b, "func (module) Register(app *warp.App) error {\n\tstore := data.NewStore[%s](data.For(app), %q)\n", r.Type, r.Plural)
 	if r.Auth {

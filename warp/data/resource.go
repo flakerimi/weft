@@ -18,15 +18,15 @@ type resourceConfig struct {
 	per  []func(action string) []warp.RouteOption
 }
 
-// Each gives all five routes of a resource the options opts.
+// Each gives all six routes of a resource the options opts.
 func Each(opts ...warp.RouteOption) ResourceOption {
 	return func(c *resourceConfig) { c.each = append(c.each, opts...) }
 }
 
 // PerAction gives each route of a resource the options fn returns for its
-// action: list, show, create, update or remove. fn is called once per action,
-// when Resource registers, and its options come after every Each's. This is
-// how a permission per action is attached.
+// action: list, show, create, update or remove, and all has list's. fn is
+// called once per action, when Resource registers, and its options come after
+// every Each's. This is how a permission per action is attached.
 func PerAction(fn func(action string) []warp.RouteOption) ResourceOption {
 	return func(c *resourceConfig) {
 		if fn != nil {
@@ -58,15 +58,17 @@ type selfChecker interface {
 	Validate(ctx context.Context) error
 }
 
-// Resource registers the five routes of the records store keeps, under path,
-// which is written like /products. They are named list, show, create, update
-// and remove, whatever the options say, when the path's last segment is the
+// Resource registers the six routes of the records store keeps, under path,
+// which is written like /products. They are named list, all, show, create,
+// update and remove, whatever the options say, when the path's last segment is the
 // name of the module registering them; otherwise each name has that segment
 // and _ in front (variants_list, order-items_show), which weft gen writes as
 // api.products.variantsList, so a module may hold more than one resource. Two
 // resources of one module whose paths end in the same segment are a mistake.
 //
 //   - list: GET path takes a Query and answers a List[T], as Store.List does.
+//   - all: GET path/all takes an AllQuery and answers the Refs Store.All does,
+//     for a relation's picker, with list's options.
 //   - show: GET path/{id} answers the record, or 404.
 //   - create: POST path takes a record as its body and answers it made, with
 //     201. Its rules and its own Validate method, when it has one, are

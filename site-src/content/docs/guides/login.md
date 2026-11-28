@@ -51,7 +51,7 @@ There are four roles, each with what the ones below it have: `viewer` has `*:rea
 warp.Get(app, "/goods/cheapest", m.cheapest, warp.Name("cheapest"), auth.Can("goods:read"))
 ```
 
-`auth.Per("products")` gives [`data.Resource`](data.md#the-five-routes) a permission per action: `products:read` to list and show, `products:create`, `products:edit` and `products:delete`. The shop's whole products module is that line:
+`auth.Per("products")` gives [`data.Resource`](data.md#the-six-routes) a permission per action: `products:read` to list, all and show, `products:create`, `products:edit` and `products:delete`. The shop's whole products module is that line:
 
 ```go
 data.Resource(app, "/products", store, data.PerAction(auth.Per("products")))
