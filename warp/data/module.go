@@ -863,6 +863,13 @@ func settle(ctx context.Context, conn *sql.Conn, d dialect) {
 	}
 }
 
+// Busy reports whether err is, or wraps, the 503 a busy database answers:
+// on SQLite a lock held past the busy timeout, on PostgreSQL and MySQL a
+// deadlock, a serialization failure or a lock wait past its timeout. The
+// call was refused or rolled back whole, so work that no request waits on,
+// such as mail sent after the answer, may run it again.
+func Busy(err error) bool { return isUnavailable(err) }
+
 // isUnavailable reports whether err is the busy database's 503.
 func isUnavailable(err error) bool {
 	var e *warp.Error

@@ -223,6 +223,29 @@ const (
 	errMailBusy = "The server is busy sending mail; try again in a moment."
 )
 
+// busyTries is how many times work after the answer runs while the database
+// is busy, the first a millisecond after the last, then twice as long.
+const busyTries = 6
+
+// retryBusy runs work, and again while the database answers that it is busy
+// (on MySQL two transactions that make tokens at once can deadlock, and one
+// is rolled back whole), up to busyTries times and while ctx lasts.
+func retryBusy(ctx context.Context, work func(ctx context.Context) error) error {
+	wait := time.Millisecond
+	for try := 1; ; try++ {
+		err := work(ctx)
+		if err == nil || !data.Busy(err) || try == busyTries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
+}
+
 // later runs work after the request answers, on a goroutine bound to the
 // app: Stop waits for it. Its error is logged, never answered; the log names
 // no address and no token.
@@ -244,7 +267,7 @@ func (m *module) later(work func(ctx context.Context) error) error {
 		defer func() { <-m.laterSlots }()
 		ctx, cancel := context.WithTimeout(base, laterLasts)
 		defer cancel()
-		if err := work(ctx); err != nil {
+		if err := retryBusy(ctx, work); err != nil {
 			slog.Error(fmt.Sprintf("auth: a mail register or forgot asked for was not sent (%v); check the mail module and the database.", err))
 		}
 	}()
