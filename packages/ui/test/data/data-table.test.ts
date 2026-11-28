@@ -204,6 +204,45 @@ describe('DataTable', () => {
     expect($('tbody').textContent).toContain('Polished Brass Lamp')
   })
 
+  it('passes a #<key>-field slot to EntityDialog, which draws every other field itself', async () => {
+    const schema: EntitySchema = { ...SCHEMA, tag_ids: { kind: 'list' } }
+    const fields = [{ name: 'name' }, { name: 'price' }, { name: 'tag_ids', label: 'Tags' }]
+    const { resource, create, update } = makeResource([{ ...PRODUCTS[0]!, tag_ids: [3] }])
+    const m = await cases({ resource, schema, fields, customTagsField: true, defaults: { status: 'draft' } })
+
+    $$('button').find((b) => b.textContent!.trim() === 'New product')!.click()
+    await settle()
+    let dialog = $('[role="dialog"]', overlays()!)
+    // The slot's control sits in EntityDialog's own FormField, labelled from fields.
+    const tags = $<HTMLButtonElement>('.custom-tags', dialog)
+    expect(tags.dataset.kind).toBe('list')
+    expect(tags.dataset.name).toBe('tag_ids')
+    expect(tags.closest('.weft-form-field')?.textContent).toContain('Tags')
+    // The other fields are EntityDialog's.
+    const nameInput = $<HTMLInputElement>('input[name="name"]', dialog)
+    nameInput.value = 'Linen Towel'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    tags.click()
+    await settle()
+    expect(tags.textContent).toContain('Tags: 7')
+    $$('button', dialog).find((b) => b.textContent!.trim() === 'Create')!.click()
+    await settle()
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Linen Towel', tag_ids: [7] }))
+
+    $$('tbody button').find((b) => b.getAttribute('aria-label') === 'Edit Brass Lamp')!.click()
+    await settle()
+    dialog = $('[role="dialog"]', overlays()!)
+    expect($('.custom-tags', dialog).textContent).toContain('Tags: 3')
+    const seen = m.exposed.tagsFieldRecords as (Product | null)[]
+    expect(seen.at(0)).toBeNull()
+    expect(seen.at(-1)).toMatchObject({ id: 1, name: 'Brass Lamp' })
+    $<HTMLButtonElement>('.custom-tags', dialog).click()
+    await settle()
+    $$('button', dialog).find((b) => b.textContent!.trim() === 'Save')!.click()
+    await settle()
+    expect(update).toHaveBeenCalledWith(1, { tag_ids: [3, 7] })
+  })
+
   it('opens ConfirmDialog from a row Delete button, shows an Alert (role="alert") when remove fails, and restores focus to the next row Delete button (or New button) when it succeeds', async () => {
     const { resource } = makeResource()
     let shouldFail = true

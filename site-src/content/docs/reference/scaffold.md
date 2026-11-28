@@ -42,7 +42,7 @@ A relation targets the plural of the field's name (`category:belongs_to` → `ca
 | `app/<plural>/routes.go` | `data.Resource`, with `data.PerAction(auth.Per("<plural>"))` when `app/modules.go` lists `auth.Module()`, else open, which it says |
 | `app/<plural>/<plural>_test.go` | The story over HTTP on SQLite: make two, list sorted, searched and filtered, change, delete, and, with `auth`, 401 without a session |
 | `app/modules.go` | The import and `<plural>.Module()` last in the list; the rest, comments too, kept |
-| `web/components/<Plural>Table.vue`, `<Singular>View.vue` | Islands: a `DataTable` over `api.<plural>` and `schema.<Singular>Input`, and one record; with `auth`, each in a `Guard` for `<plural>:read`, the table with `perm="<plural>"` |
+| `web/components/<Plural>Table.vue`, `<Singular>View.vue` | Islands: a `DataTable` over `api.<plural>` and `schema.<Singular>Input`, a `many_to_many` in its `#<singular>_ids-field` slot, and one record; with `auth`, each in a `Guard` for `<plural>:read`, the table with `perm="<plural>"` |
 | `web/pages/<plural>/index.vue`, `[id].vue` | The table's page and the record's run-time page |
 
 `--api` writes only the Go. A `date` or `datetime` not `required` is a pointer, so an emptied control clears it, and a table with one calls `useDateFields()`. It lists what it wrote under `Scaffolded <name> as <plural>:`.

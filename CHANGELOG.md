@@ -17,7 +17,7 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 - The login works on PostgreSQL and MySQL as on SQLite: its users, sessions, mailed tokens, invitations, API keys and failed-login count, tested on all three. A sign-in holds its user's row, so a password changed or reset at the same moment ends that session on every engine; register's and forgot's mail, sent after the answer, is tried again while the database is busy (two transactions making tokens at once can deadlock on MySQL); `authtest.As` runs no SQL of its own.
 - `Store.GetForUpdate` holds a record until the transaction ends; `data.Busy(err)` reports a busy database's 503.
 - A change from 0.0.25: `DeleteBy` and `DeleteBefore` now soft-delete on a store of `data.SoftRecord`, marking the records deleted as `Delete` does, where they removed the rows; and on any store they answer 409, deleting nothing, for a parent that still has records belonging to it. They delete only the records they checked, so one another transaction moves into their condition meanwhile stays.
-- `weft scaffold`'s dialog for a `many_to_many` resource draws a `date` with a `DatePicker` and a `datetime` with a `DatePicker` and an `InputTime`, the controls `EntityDialog` draws.
+- `DataTable` passes each `#<key>-field` slot to its `EntityDialog`. `weft scaffold` gives a `many_to_many` only its `#<singular>_ids-field` slot, so `EntityDialog` draws every other field, its dates through `useDateFields()`: an edit undone keeps the stored instant, and a cancelled one is forgotten.
 
 ## 0.0.25
 

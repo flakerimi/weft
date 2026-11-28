@@ -775,7 +775,8 @@ func TestScaffoldPagesUsePerm(t *testing.T) {
 
 // A model with no string field (only text) links its rows from the id.
 // A table with relations is guarded as any other, asks for its choices only
-// once the session may read it, and its own many_to_many dialog draws dates.
+// once the session may read it, and its many_to_many gets a field slot of its
+// own, so EntityDialog draws every other field, its dates with useDateFields.
 func TestScaffoldRelationPagesUsePermAndDates(t *testing.T) {
 	s, err := parseScaffold([]string{"product", "name", "category:belongs_to", "tags:many_to_many", "on:date", "at:datetime:required"})
 	if err != nil {
@@ -786,23 +787,22 @@ func TestScaffoldRelationPagesUsePermAndDates(t *testing.T) {
 	table, view := r.tableVue(), r.viewVue()
 	for _, want := range []string{
 		"<Guard perm=\"products:read\">", "perm=\"products\"", "@error=\"listFailed\"",
-		"import { dateToWire, localToWire, requireSession, sessionEnded, wireToDate, wireToLocal, wireTimeText, type EntityFieldConfig, type TableColumn } from '@weft/ui'",
+		"import { requireSession, sessionEnded, useDateFields, wireTimeText, type EntityFieldConfig, type TableColumn } from '@weft/ui'",
 		"  if (!(await requireSession({ perm: 'products:read' }))) return\n  categoriesOptions.value = (await api.categories.all())",
-		"<template #dialog=\"{ state, record }\">",
-		// The dialog's own date and time controls are EntityDialog's: a
-		// DatePicker, and for a datetime an InputTime beside it.
-		`<FormField name="on" label="On">
-          <DatePicker :model-value="wireToDate(state.on)" @update:model-value="setDate(state, 'on', $event)" />
-        </FormField>`,
-		`<FormField name="at" label="At">
-          <DatePicker :model-value="localOf('at', state.at).date" @update:model-value="setLocal(state, 'at', 'date', $event)" />
-        </FormField>
-        <FormField label="At, time">
-          <InputTime :model-value="localOf('at', state.at).time" granularity="minute" @update:model-value="setLocal(state, 'at', 'time', $event)" />
-        </FormField>`,
+		"\nuseDateFields()\n",
+		"  { name: 'tag_ids', label: 'Tags' },\n",
+		`<template #tag_ids-field="{ state, record }">
+      <Select v-if="bindRecord(record)" v-model="state.tag_ids" :items="tagsOptions" multiple placeholder="Tags" />
+    </template>`,
 	} {
 		if !strings.Contains(unindented(table), unindented(want)) {
 			t.Errorf("ProductsTable.vue lacks %q:\n%s", want, table)
+		}
+	}
+	// No copy of EntityDialog's date handling, and no form of its own.
+	for _, copied := range []string{"#dialog", "setDate", "setLocal", "localOf", "halves", "reactive", "<DatePicker", "<InputTime", "wireToLocal", "localToWire", "wireToDate", "dateToWire"} {
+		if strings.Contains(table, copied) {
+			t.Errorf("ProductsTable.vue has %q:\n%s", copied, table)
 		}
 	}
 	// Never the browser's own controls, which a Weft component replaces.
@@ -1032,15 +1032,15 @@ func TestScaffoldRelationsInACreatedApp(t *testing.T) {
 		t.Fatalf("scaffold ticket with helper struct in teams/model.go: exit %d: %s%s", code, out, errs)
 	}
 
-	// Verify ProductsTable.vue renders the many_to_many picker inside DataTable's #dialog slot (never #toolbar)
+	// Verify ProductsTable.vue renders the many_to_many picker in DataTable's #tag_ids-field slot (never #toolbar)
 	// and does not override resource.update with a toolbar ref that wipes tags on edit.
 	prodTableBytes, err := os.ReadFile(filepath.Join(app, "web", "components", "ProductsTable.vue"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	prodTable := string(prodTableBytes)
-	if strings.Contains(prodTable, "#toolbar") || strings.Contains(prodTable, "selectedM2M") || !strings.Contains(prodTable, "<template #dialog=\"{ state, record }\">") || !strings.Contains(prodTable, "v-model=\"state.tag_ids\"") || !strings.Contains(prodTable, "delete patch.tag_ids") {
-		t.Fatalf("ProductsTable.vue must bind state.tag_ids inside #dialog and omit unchanged tag_ids on update:\n%s", prodTable)
+	if strings.Contains(prodTable, "#toolbar") || strings.Contains(prodTable, "selectedM2M") || !strings.Contains(prodTable, "<template #tag_ids-field=\"{ state, record }\">") || !strings.Contains(prodTable, "v-model=\"state.tag_ids\"") || !strings.Contains(prodTable, "delete patch.tag_ids") {
+		t.Fatalf("ProductsTable.vue must bind state.tag_ids in #tag_ids-field and omit unchanged tag_ids on update:\n%s", prodTable)
 	}
 
 	// 3. Step 3 of the documented sequence: add the printed ProductIDs line to app/categories/model.go, and regenerate types.

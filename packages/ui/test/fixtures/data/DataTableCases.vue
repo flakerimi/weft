@@ -18,6 +18,7 @@ export interface Product {
   price: number
   sale: number | null
   status: string
+  tag_ids?: number[]
 }
 
 export type ProductInput = Omit<Product, 'id'>
@@ -51,6 +52,7 @@ const props = withDefaults(
     labels?: Partial<DataTableLabels>
     customStatusCell?: boolean
     customDialogSlot?: boolean
+    customTagsField?: boolean
     input?: Input
     locale?: string
     perm?: string
@@ -83,6 +85,7 @@ const props = withDefaults(
     labels: undefined,
     customStatusCell: false,
     customDialogSlot: false,
+    customTagsField: false,
     input: undefined,
     locale: undefined,
     perm: undefined,
@@ -104,7 +107,13 @@ const savedRecords = ref<Product[]>([])
 const deletedRecords = ref<Product[]>([])
 const errors = ref<unknown[]>([])
 const dialogSchemaSeen = ref<EntitySchema | null>(null)
+const tagsFieldRecords = ref<(Product | null)[]>([])
 const dt = ref<{ refresh(): Promise<void>; edit(r: Product | null): void; askRemove(r: Product): void } | null>(null)
+
+function captureTags(r: Product | null) {
+  tagsFieldRecords.value.push(r)
+  return true
+}
 
 function captureDialog(s: EntitySchema) {
   dialogSchemaSeen.value = s
@@ -121,6 +130,7 @@ defineExpose({
   deletedRecords,
   errors,
   dialogSchemaSeen,
+  tagsFieldRecords,
   dt,
 })
 </script>
@@ -164,6 +174,18 @@ defineExpose({
     >
       <template v-if="customStatusCell" #status-cell="{ row }">
         <span class="custom-status">{{ row.status.toUpperCase() }}</span>
+      </template>
+      <template v-if="customTagsField" #tag_ids-field="{ state, record, rule, field }">
+        <button
+          v-if="captureTags(record)"
+          type="button"
+          class="custom-tags"
+          :data-kind="rule.kind"
+          :data-name="field.name"
+          @click="state.tag_ids = [...(state.tag_ids ?? []), 7]"
+        >
+          Tags: {{ (state.tag_ids ?? []).join(',') }}
+        </button>
       </template>
       <template v-if="customDialogSlot" #dialog="{ schema: s }">
         <div v-if="captureDialog(s)" class="custom-dt-dialog">Custom dialog</div>

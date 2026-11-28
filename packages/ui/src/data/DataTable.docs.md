@@ -57,6 +57,15 @@ button (or `"New <name>"` when empty); if `remove` rejects, the dialog stays
 open with an `Alert` (`role="alert"`). `defineExpose` provides `refresh()`,
 `edit(record)` and `askRemove(record)`.
 
+**A field's own control.** Every `#<key>-field` slot is passed to the
+`EntityDialog`, as `EntityDialog` takes it: the control of that one field,
+inside its `FormField`, with `{ state, record, rule, field }`. The dialog
+still draws every other field, dates included. A list, such as the ids of a
+`many_to_many` (`tag_ids`), has no control of its own and is drawn only
+through its slot: give it one, and name it in `fields`, as
+`{ name: 'tag_ids', label: 'Tags' }`. `#dialog` replaces the whole form
+instead.
+
 **Dates and times.** A field the schema gives a `format` (`date` or
 `datetime`) is drawn in the dialog with the browser's own inputs, or with a
 `DatePicker` and an `InputTime` once `useDateFields()` is called in the setup
