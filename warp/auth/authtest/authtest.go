@@ -6,11 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/auth"
-	"github.com/flakerimi/weft/warp/data"
 	"github.com/flakerimi/weft/warp/warptest"
 )
 
@@ -34,6 +34,12 @@ func Owner(t testing.TB, c *warptest.Client) auth.User {
 	return u
 }
 
+// made is the last number As gave in each app.
+var made = struct {
+	sync.Mutex
+	n map[*warp.App]int
+}{n: map[*warp.App]int{}}
+
 // As makes a new user of role with auth.AddUser, with the email
 // <role>-<n>@example.com and Password, signs a fork of c in as that user, and
 // returns the fork and the user; c is left as it was. It fails the test when
@@ -41,17 +47,19 @@ func Owner(t testing.TB, c *warptest.Client) auth.User {
 func As(t testing.TB, c *warptest.Client, role string) (*warptest.Client, auth.User) {
 	t.Helper()
 	ctx := context.Background()
-	var n int
-	if err := data.For(c.App).QueryRow(ctx, `SELECT count(*) FROM "users"`).Scan(&n); err != nil {
-		t.Fatalf("authtest: the users table cannot be read (%v); call As on an app started with data.Module() and auth.Module().", err)
-	}
+	// The next number As has not given in this app; one a user took by
+	// other means is skipped. No statement of this package's own meets the
+	// engine.
 	for {
-		n++
+		made.Lock()
+		made.n[c.App]++
+		n := made.n[c.App]
+		made.Unlock()
 		email := fmt.Sprintf("%s-%d@example.com", role, n)
 		u, err := auth.AddUser(ctx, c.App, email, Password, role)
 		var e *warp.Error
 		if errors.As(err, &e) && e.Fields["email"] == "This is already taken." {
-			continue // a user was removed, so the count is behind
+			continue
 		}
 		if err != nil {
 			t.Fatalf("authtest: As could not make a user of role %q (%v); give it owner, administrator, member or viewer.", role, err)
