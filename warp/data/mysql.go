@@ -173,6 +173,38 @@ SELECT DISTINCT INDEX_NAME
 	return names, rows.Err()
 }
 
+func (mysql) hasUniquePair(ctx context.Context, q querier, table, colA, colB string) (bool, error) {
+	const query = `
+SELECT INDEX_NAME, COALESCE(COLUMN_NAME, '')
+  FROM information_schema.STATISTICS
+ WHERE TABLE_SCHEMA = DATABASE()
+   AND TABLE_NAME = ?
+   AND NON_UNIQUE = 0
+ ORDER BY INDEX_NAME, SEQ_IN_INDEX`
+	rows, err := q.QueryContext(ctx, query, table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	colsByIdx := map[string][]string{}
+	for rows.Next() {
+		var idx, col string
+		if err := rows.Scan(&idx, &col); err != nil {
+			return false, err
+		}
+		colsByIdx[idx] = append(colsByIdx[idx], col)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, cols := range colsByIdx {
+		if (cols[0] == colA && len(cols) == 2 && cols[1] == colB) || (cols[0] == colB && len(cols) == 2 && cols[1] == colA) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (mysql) foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error) {
 	const query = `
 SELECT k.CONSTRAINT_NAME,

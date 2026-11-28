@@ -45,6 +45,9 @@ type dialect interface {
 	// madeIndexes lists the names of the indexes on table that were made by
 	// CREATE INDEX, not by a constraint of the table's own.
 	madeIndexes(ctx context.Context, q querier, table string) ([]string, error)
+	// hasUniquePair reports whether table has a non-partial unique index or
+	// constraint covering exactly (colA, colB).
+	hasUniquePair(ctx context.Context, q querier, table, colA, colB string) (bool, error)
 	// foreignKeys reads the foreign keys on table, keyed by column name.
 	foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error)
 	// foreignKeyViolation reports whether err is a foreign-key constraint
@@ -225,6 +228,51 @@ func (sqlite) madeIndexes(ctx context.Context, q querier, table string) ([]strin
 		names = append(names, name)
 	}
 	return names, rows.Err()
+}
+
+func (d sqlite) hasUniquePair(ctx context.Context, q querier, table, colA, colB string) (bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT "name" FROM pragma_index_list(?) WHERE "unique" = 1 AND "partial" = 0`, table)
+	if err != nil {
+		return false, err
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return false, err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	for _, name := range names {
+		crows, err := q.QueryContext(ctx, `SELECT COALESCE("name", '') FROM pragma_index_info(?) ORDER BY "seqno"`, name)
+		if err != nil {
+			return false, err
+		}
+		var cols []string
+		for crows.Next() {
+			var c string
+			if err := crows.Scan(&c); err != nil {
+				crows.Close()
+				return false, err
+			}
+			cols = append(cols, c)
+		}
+		if err := crows.Err(); err != nil {
+			crows.Close()
+			return false, err
+		}
+		crows.Close()
+		if slices.Equal(cols, []string{colA, colB}) || slices.Equal(cols, []string{colB, colA}) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (sqlite) foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error) {

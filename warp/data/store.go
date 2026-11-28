@@ -184,6 +184,11 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			return err
 		}
 	}
+	if len(s.t.manyToMany) > 0 {
+		if err := s.t.syncManyToMany(ctx, s.db, q, d, id, rv, s.t.manyToMany); err != nil {
+			return err
+		}
+	}
 	rec := rv.FieldByIndex(s.t.record).Addr().Interface().(*Record)
 	rec.ID, rec.CreatedAt, rec.UpdatedAt = id, now, now
 	for _, c := range cols {
@@ -202,11 +207,6 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	if s.t.soft {
 		if c := s.t.col("deleted_at"); c != nil {
 			rv.FieldByIndex(c.index).SetZero()
-		}
-	}
-	if len(s.t.manyToMany) > 0 {
-		if err := s.t.syncManyToMany(ctx, s.db, q, d, id, rv, s.t.manyToMany); err != nil {
-			return err
 		}
 	}
 	return s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv})

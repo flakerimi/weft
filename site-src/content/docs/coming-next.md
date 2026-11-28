@@ -32,7 +32,7 @@ A client-side router and `layouts/`, for an app whose pages the browser switches
 `warp/data` works today, with SQLite ([Data](guides/data.md)). Not yet, phase W3:
 
 - PostgreSQL, then MySQL;
-- relations (`belongs_to`, `has_many`, `many_to_many`) and soft delete;
+- relations (`belongs_to`, `has_many`, `many_to_many`) and soft delete (with an explicit `join=<table_name>` option when a model has more than one `many_to_many` relation to the same target table);
 - `weft db`.
 
 ## Login and permissions

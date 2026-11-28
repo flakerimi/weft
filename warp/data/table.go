@@ -808,7 +808,15 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 			jt, _, _ := joinTableInfo(t.name, rel.target)
 			if !seenJoin[jt] {
 				seenJoin[jt] = true
-				steps = append(steps, step{t: t, sql: joinTableCreateSQL(d, t.name, rel.target)})
+				haveJoin, err := d.columns(ctx, tx, jt)
+				if err != nil {
+					return nil, raw(err)
+				}
+				if len(haveJoin) == 0 {
+					steps = append(steps, step{t: t, sql: joinTableCreateSQL(d, t.name, rel.target)})
+				} else if err := checkExistingJoinTable(ctx, tx, d, t.name, rel.target, haveJoin); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}

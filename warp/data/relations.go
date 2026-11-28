@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -580,7 +581,12 @@ func (t *table) manyToManyRelByName(name string) *manyToManyRel {
 
 // syncManyToMany validates every target ID in rels on rv (checking that each
 // exists and is not soft-deleted, answering 422 on rel.name: "No <singular>
-// has id <N>.") and replaces the join rows for parentID.
+// has id <N>.") and replaces the join rows for parentID. Target rows are
+// locked in one batched SELECT ... WHERE id IN (...) ORDER BY id ASC FOR
+// UPDATE so concurrent updates listing the same IDs in different orders never
+// deadlock. When the target table embeds SoftRecord, only links to active
+// target rows are deleted on replacement so hidden links to soft-deleted
+// targets are preserved.
 func (t *table) syncManyToMany(ctx context.Context, db *DB, q querier, d dialect, parentID int64, rv reflect.Value, rels []*manyToManyRel) error {
 	for _, rel := range rels {
 		rawIDs := rv.FieldByIndex(rel.index).Interface().([]int64)
@@ -603,32 +609,120 @@ func (t *table) syncManyToMany(ctx context.Context, db *DB, q querier, d dialect
 			if id <= 0 {
 				return warp.Invalid(map[string]string{rel.name: fmt.Sprintf("No %s has id %d.", targetSingular, id)})
 			}
-			sqlText := "SELECT 1 FROM " + d.quote(rel.target) + " WHERE " + d.quote("id") + " = " + d.placeholder(1)
+		}
+		sortedIDs := slices.Clone(ids)
+		slices.Sort(sortedIDs)
+		if len(sortedIDs) > 0 {
+			marks := make([]string, len(sortedIDs))
+			args := make([]any, len(sortedIDs))
+			for i, id := range sortedIDs {
+				marks[i] = d.placeholder(i + 1)
+				args[i] = id
+			}
+			sqlText := "SELECT " + d.quote("id") + " FROM " + d.quote(rel.target) +
+				" WHERE " + d.quote("id") + " IN (" + strings.Join(marks, ", ") + ")"
 			if soft {
 				sqlText += " AND " + d.quote("deleted_at") + " IS NULL"
 			}
-			sqlText += d.forUpdate()
-			var one int
-			err := q.QueryRowContext(ctx, sqlText, id).Scan(&one)
-			if err == sql.ErrNoRows {
-				return warp.Invalid(map[string]string{rel.name: fmt.Sprintf("No %s has id %d.", targetSingular, id)})
-			}
+			sqlText += " ORDER BY " + d.quote("id") + " ASC" + d.forUpdate()
+			rows, err := q.QueryContext(ctx, sqlText, args...)
 			if err != nil {
 				return unavailable(ctx, d, err)
+			}
+			found := make(map[int64]bool, len(sortedIDs))
+			for rows.Next() {
+				var gotID int64
+				if err := rows.Scan(&gotID); err != nil {
+					rows.Close()
+					return unavailable(ctx, d, err)
+				}
+				found[gotID] = true
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return unavailable(ctx, d, err)
+			}
+			rows.Close()
+			for _, id := range ids {
+				if !found[id] {
+					return warp.Invalid(map[string]string{rel.name: fmt.Sprintf("No %s has id %d.", targetSingular, id)})
+				}
 			}
 		}
 		jt, thisCol, targetCol := joinTableInfo(t.name, rel.target)
 		delSQL := "DELETE FROM " + d.quote(jt) + " WHERE " + d.quote(thisCol) + " = " + d.placeholder(1)
+		if soft {
+			delSQL += " AND " + d.quote(targetCol) + " IN (SELECT " + d.quote("id") + " FROM " + d.quote(rel.target) + " WHERE " + d.quote("deleted_at") + " IS NULL)"
+		}
 		if _, err := q.ExecContext(ctx, delSQL, parentID); err != nil {
 			return unavailable(ctx, d, err)
 		}
-		slices.Sort(ids)
 		insSQL := "INSERT INTO " + d.quote(jt) + " (" + d.quote(thisCol) + ", " + d.quote(targetCol) + ") VALUES (" + d.placeholder(1) + ", " + d.placeholder(2) + ")"
-		for _, id := range ids {
+		for _, id := range sortedIDs {
 			if _, err := q.ExecContext(ctx, insSQL, parentID, id); err != nil {
 				return unavailable(ctx, d, err)
 			}
 		}
+	}
+	return nil
+}
+
+// checkExistingJoinTable verifies that an existing many_to_many join table jt
+// between tableA and tableB has the two non-null integer columns, no extra NOT
+// NULL column without a default, both foreign keys to id with ON DELETE
+// CASCADE, and a unique index or constraint on the pair.
+func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB string, have map[string]columnInfo) error {
+	jt, colA, colB := joinTableInfo(tableA, tableB)
+	if tableA > tableB {
+		tableA, tableB = tableB, tableA
+		colA, colB = colB, colA
+	}
+	intCol := &column{kind: kindInteger}
+	wantType := d.columnType(intCol)
+	rebuildTail := "drop or rebuild the join table in db.Migrate."
+	for _, reqCol := range []string{colA, colB} {
+		info, ok := have[reqCol]
+		if !ok {
+			return fmt.Errorf("join table %s has no column %s; %s", jt, reqCol, rebuildTail)
+		}
+		if !strings.EqualFold(info.typ, wantType) {
+			return fmt.Errorf("join table %s has column %s as %s, and many_to_many needs %s; %s", jt, reqCol, info.typ, wantType, rebuildTail)
+		}
+		if !info.notNull {
+			return fmt.Errorf("join table %s has column %s without NOT NULL; %s", jt, reqCol, rebuildTail)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(have)) {
+		if name == colA || name == colB {
+			continue
+		}
+		if info := have[name]; info.notNull && !info.dflt && !info.pk {
+			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; %s", jt, name, rebuildTail)
+		}
+	}
+	fks, err := d.foreignKeys(ctx, q, jt)
+	if err != nil {
+		return err
+	}
+	for _, pair := range []struct{ col, target string }{{colA, tableA}, {colB, tableB}} {
+		colFKs := fks[pair.col]
+		if len(colFKs) == 0 {
+			return fmt.Errorf("join table %s has no foreign key on column %s to %s; %s", jt, pair.col, pair.target, rebuildTail)
+		}
+		for _, fk := range colFKs {
+			if fk.target != pair.target || fk.column != "id" || fk.onDelete != "CASCADE" {
+				wantRef := "REFERENCES " + d.quote(pair.target) + " (" + d.quote("id") + ") ON DELETE CASCADE"
+				return fmt.Errorf("join table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; %s",
+					jt, pair.col, fk.target, fk.column, fk.onDelete, wantRef, rebuildTail)
+			}
+		}
+	}
+	hasUniq, err := d.hasUniquePair(ctx, q, jt, colA, colB)
+	if err != nil {
+		return err
+	}
+	if !hasUniq {
+		return fmt.Errorf("join table %s has no unique constraint on (%s, %s); %s", jt, colA, colB, rebuildTail)
 	}
 	return nil
 }
@@ -704,6 +798,12 @@ func (w *walker) relationField(f reflect.StructField, name, at string, index []i
 				if !tableName.MatchString(target) {
 					w.fail("%s is tagged data:%q, and %q is not a table name; use lower-case letters, digits and _, such as %s.", at, tag, target, suggestTable(target))
 					return true
+				}
+				for _, prev := range w.t.manyToMany {
+					if prev.target == target {
+						w.fail("%s and %s are both tagged data:\"many_to_many=%s\"; use at most one many_to_many relation to %s on a model.", prev.field, at, target, target)
+						return true
+					}
 				}
 				w.t.manyToMany = append(w.t.manyToMany, &manyToManyRel{
 					name: name, field: at, index: index, target: target,

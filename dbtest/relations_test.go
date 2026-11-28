@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1047,7 +1048,19 @@ func TestManyToManyAllEngines(t *testing.T) {
 		}
 
 		// 5. Missing tag id on Create or PATCH -> 422 on tag_ids ("No tag has id 999.")
-		// and rolls back the article create / update!
+		// and rolls back the article create / update! Also (S3-I4) a failed Create
+		// leaves the caller's struct as it was (ID == 0, CreatedAt.IsZero(), UpdatedAt.IsZero()).
+		badArt := M2MArticle{
+			Title:      "Rolled Back",
+			CategoryID: guides.ID,
+			TagIDs:     []int64{goTag.ID, 999},
+		}
+		if err := arts.Create(ctx, &badArt); err == nil {
+			t.Fatalf("arts.Create with missing tag_id succeeded")
+		}
+		if badArt.ID != 0 || !badArt.CreatedAt.IsZero() || !badArt.UpdatedAt.IsZero() {
+			t.Fatalf("failed Create mutated caller struct: ID=%d CreatedAt=%v UpdatedAt=%v", badArt.ID, badArt.CreatedAt, badArt.UpdatedAt)
+		}
 		if e := c.Post("/api/articles", map[string]any{
 			"title":       "Rolled Back",
 			"category_id": guides.ID,
@@ -1070,12 +1083,29 @@ func TestManyToManyAllEngines(t *testing.T) {
 
 		// 6. Soft-deleting sqlTag hides it from existing articles' TagIDs/Tags and
 		// refuses linking a new or updated article to sqlTag.ID with 422!
+		// Also (S3-M1), a PATCH of active tag_ids on a1 replaces only links to active
+		// tags and preserves the hidden link row to soft-deleted sqlTag in articles_tags.
 		c.Delete(fmt.Sprintf("/api/tags/%d", sqlTag.ID)).Want(204)
 		if checkA1, err := arts.Get(ctx, a1.ID); err != nil || len(checkA1.TagIDs) != 0 || len(checkA1.Tags) != 0 {
 			t.Fatalf("Get a1 after soft-deleting sqlTag: TagIDs=%v Tags=%v err=%v", checkA1.TagIDs, checkA1.Tags, err)
 		}
 		if e := c.Patch(fmt.Sprintf("/api/articles/%d", a1.ID), map[string]any{"tag_ids": []int64{sqlTag.ID}}).Want(422).Error(); e.Fields["tag_ids"] != fmt.Sprintf("No tag has id %d.", sqlTag.ID) {
 			t.Fatalf("PATCH with soft-deleted tag_id: %+v", e)
+		}
+		// Now PATCH a1 with active [goTag.ID], then check that the hidden join row
+		// (a1.ID, sqlTag.ID) was NOT dropped by the active-tags replacement!
+		c.Patch(fmt.Sprintf("/api/articles/%d", a1.ID), map[string]any{"tag_ids": []int64{goTag.ID}}).Want(200)
+		db := data.For(c.App)
+		var hiddenCount int
+		hiddenSQL := `SELECT count(*) FROM "articles_tags" WHERE "article_id" = ? AND "tag_id" = ?`
+		switch vars["DB_DRIVER"] {
+		case "postgres":
+			hiddenSQL = `SELECT count(*) FROM "articles_tags" WHERE "article_id" = $1 AND "tag_id" = $2`
+		case "mysql":
+			hiddenSQL = "SELECT count(*) FROM `articles_tags` WHERE `article_id` = ? AND `tag_id` = ?"
+		}
+		if err := db.QueryRow(ctx, hiddenSQL, a1.ID, sqlTag.ID).Scan(&hiddenCount); err != nil || hiddenCount != 1 {
+			t.Fatalf("hidden join row to soft-deleted tag after active PATCH = %d, %v; want 1 preserved", hiddenCount, err)
 		}
 
 		// 7. PATCH with only tag_ids on a non-existent article ID returns 404 NotFound,
@@ -1086,7 +1116,6 @@ func TestManyToManyAllEngines(t *testing.T) {
 		c.Patch(fmt.Sprintf("/api/articles/%d", a1.ID), map[string]any{"tag_ids": []int64{goTag.ID, vueTag.ID}}).Want(200)
 		c.Delete(fmt.Sprintf("/api/articles/%d", a1.ID)).Want(204)
 		var joinCount int
-		db := data.For(c.App)
 		countJoinSQL := `SELECT count(*) FROM "articles_tags" WHERE "article_id" = ?`
 		switch vars["DB_DRIVER"] {
 		case "postgres":
@@ -1167,4 +1196,225 @@ func TestManyToManyListBatchesQueries(t *testing.T) {
 	if len(queries) != 4 {
 		t.Fatalf("List of 20 articles ran %d queries, want 4:\n%v", len(queries), queries)
 	}
+}
+
+// S3-I2: Startup inspects an existing many_to_many join table and refuses
+// when a required id column is missing, nullable, or of the wrong type, when
+// an extra NOT NULL column without a default exists, when either foreign key
+// to id with ON DELETE CASCADE is missing or has another delete rule, or when
+// the unique index on (<a_singular>_id, <b_singular>_id) is missing.
+func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type JTag struct {
+			data.Record
+			Name string `json:"name"`
+		}
+		type JArticle struct {
+			data.Record
+			Title  string  `json:"title"`
+			TagIDs []int64 `json:"tag_ids" data:"many_to_many=jtags"`
+		}
+
+		c0 := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+			db := data.For(app)
+			data.NewStore[JTag](db, "jtags")
+		}})
+		db0 := data.For(c0.App)
+
+		execRaw := func(sqlText string) {
+			t.Helper()
+			if _, err := db0.Exec(ctx, sqlText); err != nil {
+				t.Fatalf("execRaw(%s): %v", sqlText, err)
+			}
+		}
+
+		startWithJoinTable := func(createJoinSQL string) error {
+			t.Helper()
+			switch vars["DB_DRIVER"] {
+			case "sqlite", "postgres":
+				execRaw(`DROP TABLE IF EXISTS "jarticles_jtags"`)
+				execRaw(`DROP TABLE IF EXISTS "jarticles"`)
+			case "mysql":
+				execRaw("DROP TABLE IF EXISTS `jarticles_jtags`")
+				execRaw("DROP TABLE IF EXISTS `jarticles`")
+			}
+			execRaw(createJoinSQL)
+			app := warp.New(warp.ConfigFrom(vars))
+			app.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
+				db := data.For(app)
+				data.NewStore[JTag](db, "jtags")
+				data.NewStore[JArticle](db, "jarticles")
+			}})
+			err := app.Start(ctx)
+			if err == nil {
+				app.Stop(ctx)
+			}
+			return err
+		}
+
+		// Create jarticles once so foreign keys referencing jarticles(id) can be created in raw SQL.
+		c1 := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+			db := data.For(app)
+			data.NewStore[JTag](db, "jtags")
+			data.NewStore[JArticle](db, "jarticles")
+		}})
+		c1.App.Stop(ctx)
+
+		recreateWithJoin := func(createJoinSQL string) error {
+			t.Helper()
+			switch vars["DB_DRIVER"] {
+			case "sqlite", "postgres":
+				execRaw(`DROP TABLE IF EXISTS "jarticles_jtags"`)
+			case "mysql":
+				execRaw("DROP TABLE IF EXISTS `jarticles_jtags`")
+			}
+			execRaw(createJoinSQL)
+			app := warp.New(warp.ConfigFrom(vars))
+			app.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
+				db := data.For(app)
+				data.NewStore[JTag](db, "jtags")
+				data.NewStore[JArticle](db, "jarticles")
+			}})
+			err := app.Start(ctx)
+			if err == nil {
+				app.Stop(ctx)
+			}
+			return err
+		}
+		_ = startWithJoinTable
+
+		// 1. Two-column join table without foreign keys.
+		t.Run("missing foreign key", func(t *testing.T) {
+			var ddl string
+			switch vars["DB_DRIVER"] {
+			case "sqlite":
+				ddl = `CREATE TABLE "jarticles_jtags" ("jarticle_id" INTEGER NOT NULL, "jtag_id" INTEGER NOT NULL, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "postgres":
+				ddl = `CREATE TABLE "jarticles_jtags" ("jarticle_id" BIGINT NOT NULL, "jtag_id" BIGINT NOT NULL, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "mysql":
+				ddl = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`))"
+			}
+			err := recreateWithJoin(ddl)
+			if err == nil || !strings.Contains(err.Error(), "join table jarticles_jtags has no foreign key on column jarticle_id to jarticles") {
+				t.Fatalf("missing foreign key Start = %v", err)
+			}
+		})
+
+		// 2. Foreign key with ON DELETE RESTRICT instead of ON DELETE CASCADE.
+		t.Run("wrong foreign key delete rule", func(t *testing.T) {
+			var ddl string
+			switch vars["DB_DRIVER"] {
+			case "sqlite":
+				ddl = `CREATE TABLE "jarticles_jtags" ("jarticle_id" INTEGER NOT NULL REFERENCES "jarticles" ("id") ON DELETE RESTRICT, "jtag_id" INTEGER NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "postgres":
+				ddl = `CREATE TABLE "jarticles_jtags" ("jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE RESTRICT, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "mysql":
+				ddl = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE RESTRICT, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+			}
+			err := recreateWithJoin(ddl)
+			if err == nil || !strings.Contains(err.Error(), "ON DELETE RESTRICT, and many_to_many needs REFERENCES") || !strings.Contains(err.Error(), "ON DELETE CASCADE") {
+				t.Fatalf("wrong delete rule Start = %v", err)
+			}
+		})
+
+		// 3. Missing unique constraint on (jarticle_id, jtag_id).
+		t.Run("missing unique pair", func(t *testing.T) {
+			var ddl string
+			switch vars["DB_DRIVER"] {
+			case "sqlite":
+				ddl = `CREATE TABLE "jarticles_jtags" ("jarticle_id" INTEGER NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" INTEGER NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE)`
+			case "postgres":
+				ddl = `CREATE TABLE "jarticles_jtags" ("jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE)`
+			case "mysql":
+				ddl = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+			}
+			err := recreateWithJoin(ddl)
+			if err == nil || !strings.Contains(err.Error(), "join table jarticles_jtags has no unique constraint on (jarticle_id, jtag_id)") {
+				t.Fatalf("missing unique pair Start = %v", err)
+			}
+		})
+
+		// 4. Extra NOT NULL column with no default.
+		t.Run("extra required column", func(t *testing.T) {
+			var ddl string
+			switch vars["DB_DRIVER"] {
+			case "sqlite":
+				ddl = `CREATE TABLE "jarticles_jtags" ("jarticle_id" INTEGER NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" INTEGER NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, "note" TEXT NOT NULL, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "postgres":
+				ddl = `CREATE TABLE "jarticles_jtags" ("jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, "note" TEXT NOT NULL, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "mysql":
+				ddl = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `note` VARCHAR(255) NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+			}
+			err := recreateWithJoin(ddl)
+			if err == nil || !strings.Contains(err.Error(), "join table jarticles_jtags has column note, which is NOT NULL with no default") {
+				t.Fatalf("extra required column Start = %v", err)
+			}
+		})
+
+		c0.App.Stop(ctx)
+	})
+}
+
+// S3-I3: Two concurrent PATCHes on two articles listing the same tags in
+// opposite orders ([1, 2, 3, 4] vs [4, 3, 2, 1]) lock target rows in sorted
+// ID order so they never deadlock (30/30 pairs answer 200 + 200 on all three engines).
+func TestManyToManyOppositeOrderPatchesDoNotDeadlock(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var tags *data.Store[M2MTag]
+		var cats *data.Store[M2MCategory]
+		var arts *data.Store[M2MArticle]
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+			db := data.For(app)
+			tags = data.NewStore[M2MTag](db, "tags")
+			cats = data.NewStore[M2MCategory](db, "categories")
+			arts = data.NewStore[M2MArticle](db, "articles")
+			data.Resource(app, "/tags", tags)
+			data.Resource(app, "/categories", cats)
+			data.Resource(app, "/articles", arts)
+		}})
+
+		cat := M2MCategory{Name: "Guides"}
+		if err := cats.Create(ctx, &cat); err != nil {
+			t.Fatal(err)
+		}
+		var forward []int64
+		for i := 1; i <= 4; i++ {
+			tg := M2MTag{Name: fmt.Sprintf("T%d", i)}
+			if err := tags.Create(ctx, &tg); err != nil {
+				t.Fatal(err)
+			}
+			forward = append(forward, tg.ID)
+		}
+		reverse := []int64{forward[3], forward[2], forward[1], forward[0]}
+
+		a1 := M2MArticle{Title: "A1", CategoryID: cat.ID}
+		a2 := M2MArticle{Title: "A2", CategoryID: cat.ID}
+		if err := arts.Create(ctx, &a1); err != nil {
+			t.Fatal(err)
+		}
+		if err := arts.Create(ctx, &a2); err != nil {
+			t.Fatal(err)
+		}
+		p1 := fmt.Sprintf("/api/articles/%d", a1.ID)
+		p2 := fmt.Sprintf("/api/articles/%d", a2.ID)
+
+		for i := range 30 {
+			var s1, s2 int
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				<-start
+				s1 = c.Patch(p1, map[string]any{"tag_ids": forward}).Status
+			})
+			wg.Go(func() {
+				<-start
+				s2 = c.Patch(p2, map[string]any{"tag_ids": reverse}).Status
+			})
+			close(start)
+			wg.Wait()
+			if s1 != 200 || s2 != 200 {
+				t.Fatalf("iter %d: opposite-order PATCHes answered %d and %d, want 200 and 200", i, s1, s2)
+			}
+		}
+	})
 }

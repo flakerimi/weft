@@ -719,6 +719,88 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 	if got := joinTableCreateSQL(mysql{}, "tags", "articles"); got != "CREATE TABLE IF NOT EXISTS `articles_tags` (`article_id` BIGINT NOT NULL, `tag_id` BIGINT NOT NULL, UNIQUE KEY `articles_tags_unique` (`article_id`, `tag_id`), FOREIGN KEY (`article_id`) REFERENCES `articles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`tag_id`) REFERENCES `tags` (`id`) ON DELETE CASCADE) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin" {
 		t.Fatalf("mysql joinTableCreateSQL = %s", got)
 	}
+
+	// S3-I1: Two many_to_many fields on one model pointing to the same target table
+	// are refused at registration in one sentence.
+	type TwoSameM2M struct {
+		Record
+		Name        string  `json:"name"`
+		TagIDs      []int64 `json:"tag_ids" data:"many_to_many=tags"`
+		FeaturedIDs []int64 `json:"featured_ids" data:"many_to_many=tags"`
+	}
+	gotSameM2M := stores(t, func(db *DB) {
+		NewStore[TwoSameM2M](db, "articles")
+	})
+	wantSameM2M := []string{
+		`warp: articles: TwoSameM2M.TagIDs and TwoSameM2M.FeaturedIDs are both tagged data:"many_to_many=tags"; use at most one many_to_many relation to tags on a model.`,
+	}
+	if !reflect.DeepEqual(gotSameM2M, wantSameM2M) {
+		t.Fatalf("two many_to_many to same target:\n%s\nwant\n%s", strings.Join(gotSameM2M, "\n"), strings.Join(wantSameM2M, "\n"))
+	}
+
+	// S3-C1: A many_to_many join table that clashes with a registered store's table
+	// (either when the store is registered first or when the store is registered after),
+	// or two distinct table pairs whose join table names collide (a_b + c vs a + b_c),
+	// is refused at registration in one sentence.
+	type ClashTag struct {
+		Record
+		Name string `json:"name"`
+	}
+	type ClashArticle struct {
+		Record
+		Title  string  `json:"title"`
+		TagIDs []int64 `json:"tag_ids" data:"many_to_many=tags"`
+	}
+	type ClashNote struct {
+		Record
+		Note string `json:"note"`
+	}
+	gotClash1 := stores(t, func(db *DB) {
+		NewStore[ClashNote](db, "articles_tags")
+		NewStore[ClashTag](db, "tags")
+		NewStore[ClashArticle](db, "articles")
+	})
+	wantClash1 := []string{
+		`warp: articles: the many_to_many join table for ClashArticle.TagIDs would be named articles_tags, which is the articles_tags store's table; rename one table.`,
+	}
+	if !reflect.DeepEqual(gotClash1, wantClash1) {
+		t.Fatalf("join table clashes with earlier store:\n%s\nwant\n%s", strings.Join(gotClash1, "\n"), strings.Join(wantClash1, "\n"))
+	}
+
+	gotClash2 := stores(t, func(db *DB) {
+		NewStore[ClashTag](db, "tags")
+		NewStore[ClashArticle](db, "articles")
+		NewStore[ClashNote](db, "articles_tags")
+	})
+	wantClash2 := []string{
+		`warp: articles_tags: the table would be named like the many_to_many join table for ClashArticle.TagIDs of the articles store; rename the table.`,
+	}
+	if !reflect.DeepEqual(gotClash2, wantClash2) {
+		t.Fatalf("store clashes with earlier join table:\n%s\nwant\n%s", strings.Join(gotClash2, "\n"), strings.Join(wantClash2, "\n"))
+	}
+
+	type PairAB struct {
+		Record
+		Name string  `json:"name"`
+		CIDs []int64 `json:"c_ids" data:"many_to_many=c"`
+	}
+	type PairA struct {
+		Record
+		Name  string  `json:"name"`
+		BCIDs []int64 `json:"b_c_ids" data:"many_to_many=b_c"`
+	}
+	gotPairClash := stores(t, func(db *DB) {
+		NewStore[ClashTag](db, "c")
+		NewStore[ClashTag](db, "b_c")
+		NewStore[PairAB](db, "a_b")
+		NewStore[PairA](db, "a")
+	})
+	wantPairClash := []string{
+		`warp: a: the many_to_many join table for PairA.BCIDs would be named a_b_c, which the a_b store's PairAB.CIDs already uses for (a_b, c); rename one table.`,
+	}
+	if !reflect.DeepEqual(gotPairClash, wantPairClash) {
+		t.Fatalf("two pairs clash on join table name:\n%s\nwant\n%s", strings.Join(gotPairClash, "\n"), strings.Join(wantPairClash, "\n"))
+	}
 }
 
 func TestTimeText(t *testing.T) {

@@ -36,7 +36,7 @@ type dataModule struct{ db *DB }
 func (m *dataModule) Name() string { return "data" }
 
 func (m *dataModule) Register(app *warp.App) error {
-	m.db = &DB{app: app, names: map[string]bool{}, indexes: map[string]*indexOwner{}}
+	m.db = &DB{app: app, names: map[string]bool{}, indexes: map[string]*indexOwner{}, joins: map[string]*joinOwner{}}
 	warp.Provide(app, m.db)
 	return nil
 }
@@ -86,6 +86,7 @@ type DB struct {
 	tables    []*table
 	names     map[string]bool        // the tables stores keep
 	indexes   map[string]*indexOwner // the unique indexes they need, by name
+	joins     map[string]*joinOwner  // the many_to_many join tables they need, by name
 	started   bool                   // Migrate ran: no store may be made now
 	clock     func() time.Time
 	queryHook func(string)
@@ -177,6 +178,10 @@ func (db *DB) add(t *table) bool {
 		clashes = append(clashes, fmt.Sprintf("%s: the table would be named like the unique index for %s of the %s store; rename the table.",
 			t.name, other.col.field, other.table))
 	}
+	if other := db.joins[t.name]; other != nil {
+		clashes = append(clashes, fmt.Sprintf("%s: the table would be named like the many_to_many join table for %s of the %s store; rename the table.",
+			t.name, other.field, other.table))
+	}
 	for _, c := range t.cols {
 		if !c.unique {
 			continue
@@ -191,6 +196,20 @@ func (db *DB) add(t *table) bool {
 				t.name, c.field, name, name))
 		}
 	}
+	for _, rel := range t.manyToMany {
+		jt, _, _ := joinTableInfo(t.name, rel.target)
+		pairA, pairB := t.name, rel.target
+		if pairA > pairB {
+			pairA, pairB = pairB, pairA
+		}
+		if db.names[jt] || jt == t.name {
+			clashes = append(clashes, fmt.Sprintf("%s: the many_to_many join table for %s would be named %s, which is the %s store's table; rename one table.",
+				t.name, rel.field, jt, jt))
+		} else if other := db.joins[jt]; other != nil && (other.pairA != pairA || other.pairB != pairB) {
+			clashes = append(clashes, fmt.Sprintf("%s: the many_to_many join table for %s would be named %s, which the %s store's %s already uses for (%s, %s); rename one table.",
+				t.name, rel.field, jt, other.table, other.field, other.pairA, other.pairB))
+		}
+	}
 	ok := !started && !taken && len(clashes) == 0
 	if ok {
 		db.names[t.name] = true
@@ -198,6 +217,16 @@ func (db *DB) add(t *table) bool {
 		for _, c := range t.cols {
 			if c.unique {
 				db.indexes[t.indexName(c)] = &indexOwner{t.name, c}
+			}
+		}
+		for _, rel := range t.manyToMany {
+			jt, _, _ := joinTableInfo(t.name, rel.target)
+			pairA, pairB := t.name, rel.target
+			if pairA > pairB {
+				pairA, pairB = pairB, pairA
+			}
+			if db.joins[jt] == nil {
+				db.joins[jt] = &joinOwner{table: t.name, field: rel.field, pairA: pairA, pairB: pairB}
 			}
 		}
 	}
@@ -246,6 +275,13 @@ func (db *DB) keeper(name string) *table {
 type indexOwner struct {
 	table string
 	col   *column
+}
+
+// joinOwner is the first many_to_many relation that claimed a join table name.
+type joinOwner struct {
+	table        string
+	field        string
+	pairA, pairB string
 }
 
 // open reads DB_DRIVER and DB_URL, opens the database and migrates every

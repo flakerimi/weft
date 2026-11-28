@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	neturl "net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -167,6 +168,47 @@ SELECT ic.relname
 		names = append(names, name)
 	}
 	return names, rows.Err()
+}
+
+func (d postgres) hasUniquePair(ctx context.Context, q querier, table, colA, colB string) (bool, error) {
+	const query = `
+SELECT ic.relname
+  FROM pg_catalog.pg_index i
+  JOIN pg_catalog.pg_class tc ON tc.oid = i.indrelid
+  JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid = tc.relnamespace
+ WHERE n.nspname = current_schema()
+   AND tc.relname = $1
+   AND i.indisunique
+   AND i.indpred IS NULL`
+	rows, err := q.QueryContext(ctx, query, table)
+	if err != nil {
+		return false, err
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return false, err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	for _, name := range names {
+		info, ok, err := d.index(ctx, q, name)
+		if err != nil {
+			return false, err
+		}
+		if ok && !info.partial && (slices.Equal(info.columns, []string{colA, colB}) || slices.Equal(info.columns, []string{colB, colA})) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (postgres) foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error) {
