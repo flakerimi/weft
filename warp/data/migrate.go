@@ -17,10 +17,11 @@ var (
 	migHook   func(migName string, stepNum int) error
 )
 
-// SetMigrationStepHook registers a test callback invoked on MySQL after step
+// TestingMigrationStepHook registers a callback invoked on MySQL after step
 // stepNum (1-based) of migration migName commits its DDL and before steps_done
-// is updated in _warp_migrations. Pass nil to clear.
-func SetMigrationStepHook(fn func(migName string, stepNum int) error) {
+// is updated in _warp_migrations. Pass nil to clear. For tests only; an app
+// never sets it.
+func TestingMigrationStepHook(fn func(migName string, stepNum int) error) {
 	migHookMu.Lock()
 	defer migHookMu.Unlock()
 	migHook = fn
@@ -100,6 +101,46 @@ func (st Step) canonical() string {
 		return "drop_column " + st.table + " " + st.from
 	}
 	return "invalid"
+}
+
+func (st Step) describe() string {
+	switch st.kind {
+	case stepRenameTable:
+		return "RenameTable " + st.from + " to " + st.to
+	case stepDropTable:
+		return "DropTable " + st.table
+	case stepRenameColumn:
+		return "RenameColumn " + st.table + "." + st.from + " to " + st.to
+	case stepDropColumn:
+		return "DropColumn " + st.table + "." + st.from
+	}
+	return "invalid"
+}
+
+func parseStepCanonical(s string) (Step, bool) {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return Step{}, false
+	}
+	switch fields[0] {
+	case "rename_table":
+		if len(fields) == 3 {
+			return RenameTable(fields[1], fields[2]), true
+		}
+	case "drop_table":
+		if len(fields) == 2 {
+			return DropTable(fields[1]), true
+		}
+	case "rename_column":
+		if len(fields) == 4 {
+			return RenameColumn(fields[1], fields[2], fields[3]), true
+		}
+	case "drop_column":
+		if len(fields) == 3 {
+			return DropColumn(fields[1], fields[2]), true
+		}
+	}
+	return Step{}, false
 }
 
 func stepDigest(st Step) string {
@@ -241,30 +282,22 @@ func (db *DB) Migrate(migrations ...Migration) {
 	for _, msg := range mistakes {
 		db.app.Mistake("%s", msg)
 	}
-	if !started {
-		db.validateMigrationStoreClashes()
-	}
 }
 
-// validateMigrationStoreClashes checks whether any registered migration's final
+// checkPendingMigrationStoreClashes checks whether any pending migration's net
 // effect drops or renames away a table or column that a registered store still
-// keeps (including deleted_at on a SoftRecord), reporting each clash once via
-// db.app.Mistake. Note: within one migration, a column that is dropped and then
-// renamed into from another column (a swap: DropColumn(t, "name") followed by
+// keeps (including deleted_at on a SoftRecord). Applied migrations are history
+// and are not checked, so a model may later reuse an old table or column name.
+// Within one migration, a column that is dropped and then renamed into from
+// another column (a swap: DropColumn(t, "name") followed by
 // RenameColumn(t, "full_name", "name")) ends with "name" present, so it is not
 // a clash.
-func (db *DB) validateMigrationStoreClashes() {
-	db.mu.Lock()
-	if db.migClashReported == nil {
-		db.migClashReported = map[string]bool{}
-	}
-	tablesByName := make(map[string]*table, len(db.tables))
-	for _, t := range db.tables {
+func checkPendingMigrationStoreClashes(tables []*table, pending []Migration, firstStepStart int) error {
+	tablesByName := make(map[string]*table, len(tables))
+	for _, t := range tables {
 		tablesByName[t.name] = t
 	}
-	var mistakes []string
-	for _, m := range db.migrations {
-		// Track which columns and tables are restored by a subsequent rename in the same migration (e.g. a swap).
+	for mIdx, m := range pending {
 		restoredTable := map[string]bool{}
 		restoredCol := map[string]bool{}
 		for i, st := range m.Steps {
@@ -289,56 +322,45 @@ func (db *DB) validateMigrationStoreClashes() {
 				}
 			}
 		}
-		for sIdx, st := range m.Steps {
-			key := fmt.Sprintf("%s#%d", m.Name, sIdx)
+		startStep := 0
+		if mIdx == 0 && firstStepStart > 0 {
+			startStep = firstStepStart
+		}
+		for sIdx := startStep; sIdx < len(m.Steps); sIdx++ {
+			st := m.Steps[sIdx]
 			switch st.kind {
 			case stepRenameTable:
 				if t := tablesByName[st.from]; t != nil && !restoredTable[st.from] {
-					if !db.migClashReported[key] {
-						db.migClashReported[key] = true
-						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q renames table %s, which the %s store (%s) still keeps; register the store as %s, or remove the RenameTable.", m.Name, st.from, t.name, t.model, st.to))
-					}
+					return fmt.Errorf("db.Migrate: migration %q renames table %s, which the %s store (%s) still keeps; register the store as %s, or remove the RenameTable.", m.Name, st.from, t.name, t.model, st.to)
 				}
 			case stepDropTable:
 				if t := tablesByName[st.table]; t != nil && !restoredTable[st.table] {
-					if !db.migClashReported[key] {
-						db.migClashReported[key] = true
-						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q drops table %s, which the %s store (%s) still keeps; remove the store, or remove the DropTable.", m.Name, st.table, t.name, t.model))
-					}
+					return fmt.Errorf("db.Migrate: migration %q drops table %s, which the %s store (%s) still keeps; remove the store, or remove the DropTable.", m.Name, st.table, t.name, t.model)
 				}
 			case stepRenameColumn:
 				if t := tablesByName[st.table]; t != nil && !restoredCol[st.table+"."+st.from] {
 					if c := t.col(st.from); c != nil {
-						if !db.migClashReported[key] {
-							db.migClashReported[key] = true
-							fieldLabel := c.field
-							if t.soft && st.from == "deleted_at" {
-								fieldLabel = t.model + ".deleted_at"
-							}
-							mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q renames %s.%s, which %s of the %s store still keeps; rename the field to json:%q, or remove the RenameColumn.", m.Name, st.table, st.from, fieldLabel, t.name, st.to))
+						fieldLabel := c.field
+						if t.soft && st.from == "deleted_at" {
+							fieldLabel = t.model + ".deleted_at"
 						}
+						return fmt.Errorf("db.Migrate: migration %q renames %s.%s, which %s of the %s store still keeps; rename the field to json:%q, or remove the RenameColumn.", m.Name, st.table, st.from, fieldLabel, t.name, st.to)
 					}
 				}
 			case stepDropColumn:
 				if t := tablesByName[st.table]; t != nil && !restoredCol[st.table+"."+st.from] {
 					if c := t.col(st.from); c != nil {
-						if !db.migClashReported[key] {
-							db.migClashReported[key] = true
-							fieldLabel := c.field
-							if t.soft && st.from == "deleted_at" {
-								fieldLabel = t.model + ".deleted_at"
-							}
-							mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q drops %s.%s, which %s of the %s store still keeps; remove the field, or remove the DropColumn.", m.Name, st.table, st.from, fieldLabel, t.name))
+						fieldLabel := c.field
+						if t.soft && st.from == "deleted_at" {
+							fieldLabel = t.model + ".deleted_at"
 						}
+						return fmt.Errorf("db.Migrate: migration %q drops %s.%s, which %s of the %s store still keeps; remove the field, or remove the DropColumn.", m.Name, st.table, st.from, fieldLabel, t.name)
 					}
 				}
 			}
 		}
 	}
-	db.mu.Unlock()
-	for _, msg := range mistakes {
-		db.app.Mistake("%s", msg)
-	}
+	return nil
 }
 
 func (st Step) sql(d dialect) string {
@@ -368,17 +390,25 @@ func migrationsTableCreateSQL(d dialect) string {
 		d.quote("name") + " VARCHAR(255) PRIMARY KEY, " +
 		d.quote("applied_at") + " " + d.columnType(timeCol) + " NOT NULL, " +
 		d.quote("steps_done") + " INTEGER NOT NULL DEFAULT 0, " +
+		d.quote("steps_total") + " INTEGER NOT NULL DEFAULT 0, " +
 		d.quote("digest") + " " + d.columnType(textCol) + " NOT NULL, " +
+		d.quote("in_flight") + " " + d.columnType(textCol) + " NOT NULL, " +
 		d.quote("baseline") + " " + d.columnType(boolCol) + " NOT NULL DEFAULT " + d.zero(boolCol) +
 		")" + d.tableOptions()
 }
 
 type recordedMigration struct {
-	seq       int
-	name      string
-	stepsDone int
-	digest    string
-	baseline  bool
+	seq        int
+	name       string
+	stepsDone  int
+	stepsTotal int
+	digest     string
+	inFlight   string
+	baseline   bool
+}
+
+func (r recordedMigration) complete() bool {
+	return r.baseline || (r.stepsTotal > 0 && r.stepsDone == r.stepsTotal)
 }
 
 func readAppliedMigrations(ctx context.Context, q querier, d dialect) (rowsOut []recordedMigration, exists bool, err error) {
@@ -387,14 +417,22 @@ func readAppliedMigrations(ctx context.Context, q querier, d dialect) (rowsOut [
 		return nil, false, err
 	}
 	_, hasStepsDone := cols["steps_done"]
+	_, hasStepsTotal := cols["steps_total"]
 	_, hasDigest := cols["digest"]
+	_, hasInFlight := cols["in_flight"]
 	_, hasBaseline := cols["baseline"]
 	sel := d.quote("seq") + ", " + d.quote("name")
 	if hasStepsDone {
 		sel += ", " + d.quote("steps_done")
 	}
+	if hasStepsTotal {
+		sel += ", " + d.quote("steps_total")
+	}
 	if hasDigest {
 		sel += ", " + d.quote("digest")
+	}
+	if hasInFlight {
+		sel += ", " + d.quote("in_flight")
 	}
 	if hasBaseline {
 		sel += ", " + d.quote("baseline")
@@ -412,14 +450,23 @@ func readAppliedMigrations(ctx context.Context, q querier, d dialect) (rowsOut [
 		if hasStepsDone {
 			dest = append(dest, &r.stepsDone)
 		}
+		if hasStepsTotal {
+			dest = append(dest, &r.stepsTotal)
+		}
 		if hasDigest {
 			dest = append(dest, &r.digest)
+		}
+		if hasInFlight {
+			dest = append(dest, &r.inFlight)
 		}
 		if hasBaseline {
 			dest = append(dest, &r.baseline)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, true, err
+		}
+		if !hasStepsTotal && r.stepsDone > 0 {
+			r.stepsTotal = r.stepsDone
 		}
 		rowsOut = append(rowsOut, r)
 	}
@@ -465,22 +512,81 @@ func isFreshDatabaseForBaseline(ctx context.Context, q querier, d dialect, table
 	return true, nil
 }
 
+// reconcileMySQLInFlight inspects any recorded row with a stored in_flight step
+// (or an empty 0-step row) before validateMigrationHistory runs. If the stored
+// in-flight step took effect in the schema, its digest and steps_done increment
+// are persisted and in_flight is cleared; if it did not take effect, in_flight
+// is cleared (and a 0-step row is deleted); if the schema is ambiguous, an
+// error is returned immediately.
+func reconcileMySQLInFlight(ctx context.Context, pool *sql.DB, d dialect, recorded []recordedMigration, raw func(error) error) ([]recordedMigration, error) {
+	updateSQL := "UPDATE " + d.quote(migrationsTable) + " SET " + d.quote("steps_done") + " = ?, " + d.quote("digest") + " = ?, " + d.quote("in_flight") + " = '' WHERE " + d.quote("name") + " = ?"
+	clearSQL := "UPDATE " + d.quote(migrationsTable) + " SET " + d.quote("in_flight") + " = '' WHERE " + d.quote("name") + " = ?"
+	deleteSQL := "DELETE FROM " + d.quote(migrationsTable) + " WHERE " + d.quote("name") + " = ?"
+
+	var out []recordedMigration
+	for _, rec := range recorded {
+		if !rec.complete() && rec.inFlight != "" {
+			st, ok := parseStepCanonical(rec.inFlight)
+			if !ok {
+				return nil, fmt.Errorf("migration %q has an unreadable in_flight step %q in _warp_migrations; check _warp_migrations by hand before starting again.", rec.name, rec.inFlight)
+			}
+			alreadyDone, err := inspectStepStateOnMySQL(ctx, pool, d, rec.name, rec.stepsDone+1, st)
+			if err != nil {
+				return nil, err
+			}
+			if alreadyDone {
+				rec.stepsDone++
+				sd := stepDigest(st)
+				if rec.digest == "" {
+					rec.digest = sd
+				} else {
+					rec.digest = rec.digest + "," + sd
+				}
+				rec.inFlight = ""
+				if _, err := pool.ExecContext(ctx, updateSQL, rec.stepsDone, rec.digest, rec.name); err != nil {
+					return nil, raw(err)
+				}
+				out = append(out, rec)
+				continue
+			}
+			rec.inFlight = ""
+			if rec.stepsDone == 0 {
+				if _, err := pool.ExecContext(ctx, deleteSQL, rec.name); err != nil {
+					return nil, raw(err)
+				}
+				continue
+			}
+			if _, err := pool.ExecContext(ctx, clearSQL, rec.name); err != nil {
+				return nil, raw(err)
+			}
+			out = append(out, rec)
+			continue
+		}
+		if !rec.complete() && rec.stepsDone == 0 {
+			if _, err := pool.ExecContext(ctx, deleteSQL, rec.name); err != nil {
+				return nil, raw(err)
+			}
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
 // validateMigrationHistory checks recorded _warp_migrations rows against the
-// app's registered migrations list. It returns the index of the first migration
-// in migrations that is not yet completely applied (and for MySQL, whether that
-// migration is partially applied with stepsDone > 0).
+// app's registered migrations list. Complete rows (steps_done == steps_total or
+// baseline) are distinguished from in-progress rows before any digest
+// comparison.
 func validateMigrationHistory(recorded []recordedMigration, migrations []Migration) (startIdx int, resumeStepsDone int, err error) {
 	regByName := make(map[string]int, len(migrations))
 	for i, m := range migrations {
 		regByName[m.Name] = i
 	}
-	// First check if any recorded migration is missing from the app.
 	for _, rec := range recorded {
 		if _, ok := regByName[rec.name]; !ok {
 			return 0, 0, fmt.Errorf("Migration %q ran on this database but is not in the app; keep it in db.Migrate.", rec.name)
 		}
 	}
-	// Next check if the recorded migrations appear in the same relative order at the start of migrations.
 	for i, rec := range recorded {
 		idx := regByName[rec.name]
 		if idx != i {
@@ -495,28 +601,28 @@ func validateMigrationHistory(recorded []recordedMigration, migrations []Migrati
 			return 0, 0, fmt.Errorf("Migration %q ran on this database but is not in the app; keep it in db.Migrate.", rec.name)
 		}
 		m := migrations[i]
-		// If this migration is still in progress on MySQL (0 <= rec.stepsDone < len(m.Steps) and !rec.baseline and rec.digest != fullDigest):
 		fullDigest := stepsDigest(m.Steps)
-		if !rec.baseline && rec.stepsDone < len(m.Steps) && rec.digest != fullDigest {
-			if rec.stepsDone > len(m.Steps) {
+		if rec.complete() {
+			if rec.stepsTotal > 0 && len(m.Steps) != rec.stepsTotal {
+				return 0, 0, fmt.Errorf("migration %q ran with %d steps on this database; add a new migration for the new step instead of changing it.", rec.name, rec.stepsTotal)
+			}
+			if rec.digest != "" && rec.digest != fullDigest {
 				return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
 			}
-			doneDigest := stepsDigest(m.Steps[:rec.stepsDone])
-			if rec.digest != "" && rec.digest != doneDigest {
-				return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
-			}
-			if i != len(recorded)-1 {
-				return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
-			}
-			return i, rec.stepsDone, nil
+			continue
 		}
-		if !rec.baseline && rec.stepsDone < len(m.Steps) && rec.digest == fullDigest && i == len(recorded)-1 {
-			return i, rec.stepsDone, nil
-		}
-		// Completely applied migration: verify its digest matches fullDigest.
-		if rec.digest != "" && rec.digest != fullDigest {
+		// In-progress MySQL migration (rec.stepsDone < rec.stepsTotal): verify only the completed prefix 1..rec.stepsDone.
+		if rec.stepsDone > len(m.Steps) {
 			return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
 		}
+		doneDigest := stepsDigest(m.Steps[:rec.stepsDone])
+		if rec.digest != "" && rec.digest != doneDigest {
+			return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
+		}
+		if i != len(recorded)-1 {
+			return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
+		}
+		return i, rec.stepsDone, nil
 	}
 	return len(recorded), 0, nil
 }
@@ -584,6 +690,111 @@ func inspectStepStateOnMySQL(ctx context.Context, q querier, d dialect, migName 
 	return false, nil
 }
 
+// preflightPendingMigrations checks every pending step in order against an
+// in-memory projection of the live database schema before any DDL runs.
+func preflightPendingMigrations(ctx context.Context, q querier, d dialect, pending []Migration, firstStepStart int, isMySQL bool, raw func(error) error) error {
+	proj := make(map[string]map[string]bool)
+	loadTable := func(name string) (map[string]bool, error) {
+		if cols, ok := proj[name]; ok {
+			return cols, nil
+		}
+		dbCols, err := d.columns(ctx, q, name)
+		if err != nil {
+			return nil, raw(err)
+		}
+		if len(dbCols) == 0 {
+			proj[name] = nil
+			return nil, nil
+		}
+		m := make(map[string]bool, len(dbCols))
+		for colName := range dbCols {
+			m[colName] = true
+		}
+		proj[name] = m
+		return m, nil
+	}
+	failStep := func(mIdx int, m Migration, sIdx int, st Step, reason string) error {
+		if isMySQL && mIdx == 0 && firstStepStart > 0 {
+			return fmt.Errorf("migration %q stopped after step %d of %d on MySQL (step %d: %s); steps 1..%d ran and are recorded, so fix step %d in db.Migrate and start again.",
+				m.Name, firstStepStart, len(m.Steps), sIdx+1, reason, firstStepStart, sIdx+1)
+		}
+		return fmt.Errorf("migration %q cannot run step %d (%s) because %s; fix the migration in db.Migrate, or the database if it was changed by hand, and start again.",
+			m.Name, sIdx+1, st.describe(), reason)
+	}
+	for mIdx, m := range pending {
+		startStep := 0
+		if mIdx == 0 && firstStepStart > 0 {
+			startStep = firstStepStart
+		}
+		for sIdx := startStep; sIdx < len(m.Steps); sIdx++ {
+			st := m.Steps[sIdx]
+			switch st.kind {
+			case stepRenameTable:
+				fromCols, err := loadTable(st.from)
+				if err != nil {
+					return err
+				}
+				toCols, err := loadTable(st.to)
+				if err != nil {
+					return err
+				}
+				if fromCols == nil && toCols != nil {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("table %s does not exist and table %s already exists", st.from, st.to))
+				}
+				if fromCols == nil {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("table %s does not exist", st.from))
+				}
+				if toCols != nil {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("table %s already exists", st.to))
+				}
+				proj[st.to] = fromCols
+				proj[st.from] = nil
+			case stepDropTable:
+				cols, err := loadTable(st.table)
+				if err != nil {
+					return err
+				}
+				if cols == nil {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("table %s does not exist", st.table))
+				}
+				proj[st.table] = nil
+			case stepRenameColumn:
+				cols, err := loadTable(st.table)
+				if err != nil {
+					return err
+				}
+				if cols == nil {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("table %s does not exist", st.table))
+				}
+				if !cols[st.from] && cols[st.to] {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("column %s.%s does not exist and column %s.%s already exists", st.table, st.from, st.table, st.to))
+				}
+				if !cols[st.from] {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("column %s.%s does not exist", st.table, st.from))
+				}
+				if cols[st.to] {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("column %s.%s already exists", st.table, st.to))
+				}
+				delete(cols, st.from)
+				cols[st.to] = true
+			case stepDropColumn:
+				cols, err := loadTable(st.table)
+				if err != nil {
+					return err
+				}
+				if cols == nil {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("table %s does not exist", st.table))
+				}
+				if !cols[st.from] {
+					return failStep(mIdx, m, sIdx, st, fmt.Sprintf("column %s.%s does not exist", st.table, st.from))
+				}
+				delete(cols, st.from)
+			}
+		}
+	}
+	return nil
+}
+
 func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables []*table, migrations []Migration, now time.Time, url string) error {
 	safeURL := redactURL(url)
 	raw := func(err error) error {
@@ -598,7 +809,6 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 
 	_, isMy := d.(mysql)
 	if isMy {
-		// Acquire the session lock first so concurrent startups serialize before reading history!
 		unlock, err := d.migrateLock(ctx, pool, nil)
 		if err != nil {
 			return raw(err)
@@ -624,13 +834,20 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 				if _, err := pool.ExecContext(ctx, migrationsTableCreateSQL(d)); err != nil {
 					return raw(err)
 				}
-				insertSQL := "INSERT INTO " + d.quote(migrationsTable) + " (" + d.quote("seq") + ", " + d.quote("name") + ", " + d.quote("applied_at") + ", " + d.quote("steps_done") + ", " + d.quote("digest") + ", " + d.quote("baseline") + ") VALUES (?, ?, ?, ?, ?, ?)"
+				insertSQL := "INSERT INTO " + d.quote(migrationsTable) + " (" + d.quote("seq") + ", " + d.quote("name") + ", " + d.quote("applied_at") + ", " + d.quote("steps_done") + ", " + d.quote("steps_total") + ", " + d.quote("digest") + ", " + d.quote("in_flight") + ", " + d.quote("baseline") + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 				for i, m := range migrations {
-					if _, err := pool.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), len(m.Steps), stepsDigest(m.Steps), true); err != nil {
+					if _, err := pool.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), len(m.Steps), len(m.Steps), stepsDigest(m.Steps), "", true); err != nil {
 						return raw(err)
 					}
 				}
 				return nil
+			}
+		}
+
+		if exists {
+			recorded, err = reconcileMySQLInFlight(ctx, pool, d, recorded, raw)
+			if err != nil {
+				return err
 			}
 		}
 
@@ -641,6 +858,12 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 		if startIdx == len(migrations) {
 			return nil
 		}
+		if err := checkPendingMigrationStoreClashes(tables, migrations[startIdx:], resumeStepsDone); err != nil {
+			return err
+		}
+		if err := preflightPendingMigrations(ctx, pool, d, migrations[startIdx:], resumeStepsDone, true, raw); err != nil {
+			return err
+		}
 
 		if err := d.probeWrite(ctx, pool); err != nil {
 			return raw(err)
@@ -648,43 +871,39 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 		if _, err := pool.ExecContext(ctx, migrationsTableCreateSQL(d)); err != nil {
 			return raw(err)
 		}
-		insertSQL := "INSERT INTO " + d.quote(migrationsTable) + " (" + d.quote("seq") + ", " + d.quote("name") + ", " + d.quote("applied_at") + ", " + d.quote("steps_done") + ", " + d.quote("digest") + ", " + d.quote("baseline") + ") VALUES (?, ?, ?, ?, ?, ?)"
-		updateStepSQL := "UPDATE " + d.quote(migrationsTable) + " SET " + d.quote("steps_done") + " = ?, " + d.quote("digest") + " = ? WHERE " + d.quote("name") + " = ?"
+		insertSQL := "INSERT INTO " + d.quote(migrationsTable) + " (" + d.quote("seq") + ", " + d.quote("name") + ", " + d.quote("applied_at") + ", " + d.quote("steps_done") + ", " + d.quote("steps_total") + ", " + d.quote("digest") + ", " + d.quote("in_flight") + ", " + d.quote("baseline") + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+		setInFlightSQL := "UPDATE " + d.quote(migrationsTable) + " SET " + d.quote("in_flight") + " = ?, " + d.quote("steps_total") + " = ? WHERE " + d.quote("name") + " = ?"
+		clearInFlightSQL := "UPDATE " + d.quote(migrationsTable) + " SET " + d.quote("in_flight") + " = '' WHERE " + d.quote("name") + " = ?"
+		deleteRowSQL := "DELETE FROM " + d.quote(migrationsTable) + " WHERE " + d.quote("name") + " = ?"
+		updateStepSQL := "UPDATE " + d.quote(migrationsTable) + " SET " + d.quote("steps_done") + " = ?, " + d.quote("steps_total") + " = ?, " + d.quote("digest") + " = ?, " + d.quote("in_flight") + " = '' WHERE " + d.quote("name") + " = ?"
 
 		for i := startIdx; i < len(migrations); i++ {
 			m := migrations[i]
 			stepStart := 0
+			rowExists := false
 			if i == startIdx && resumeStepsDone > 0 {
 				stepStart = resumeStepsDone
-			} else if i == startIdx && len(recorded) > startIdx {
-				// Row was inserted with steps_done = 0 before a failure on step 1.
-				stepStart = 0
-			} else {
-				if _, err := pool.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), 0, "", false); err != nil {
-					return raw(err)
-				}
+				rowExists = true
 			}
 			for sIdx := stepStart; sIdx < len(m.Steps); sIdx++ {
 				st := m.Steps[sIdx]
-				if i == startIdx && sIdx == stepStart && len(recorded) > startIdx {
-					alreadyDone, err := inspectStepStateOnMySQL(ctx, pool, d, m.Name, sIdx+1, st)
-					if err != nil {
-						return err
+				if !rowExists {
+					if _, err := pool.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), 0, len(m.Steps), "", st.canonical(), false); err != nil {
+						return raw(err)
 					}
-					if alreadyDone {
-						doneCount := sIdx + 1
-						dig := stepsDigest(m.Steps[:doneCount])
-						if _, err := pool.ExecContext(ctx, updateStepSQL, doneCount, dig, m.Name); err != nil {
-							return raw(err)
-						}
-						continue
+					rowExists = true
+				} else {
+					if _, err := pool.ExecContext(ctx, setInFlightSQL, st.canonical(), len(m.Steps), m.Name); err != nil {
+						return raw(err)
 					}
 				}
 				if _, err := pool.ExecContext(ctx, st.sql(d)); err != nil {
 					if sIdx > 0 {
-						return fmt.Errorf("migration %q stopped after step %d of %d on MySQL; steps 1..%d ran and are recorded, so fix step %d in db.Migrate and start again.",
-							m.Name, sIdx, len(m.Steps), sIdx, sIdx+1)
+						_, _ = pool.ExecContext(ctx, clearInFlightSQL, m.Name)
+						return fmt.Errorf("migration %q stopped after step %d of %d on MySQL (step %d: %v); steps 1..%d ran and are recorded, so fix step %d in db.Migrate and start again.",
+							m.Name, sIdx, len(m.Steps), sIdx+1, err, sIdx, sIdx+1)
 					}
+					_, _ = pool.ExecContext(ctx, deleteRowSQL, m.Name)
 					return fmt.Errorf("migration %q failed (%v); fix the migration in db.Migrate, or the database if it was changed by hand, and start again.", m.Name, err)
 				}
 				if err := runMigrationStepHook(m.Name, sIdx+1); err != nil {
@@ -692,7 +911,7 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 				}
 				doneCount := sIdx + 1
 				dig := stepsDigest(m.Steps[:doneCount])
-				if _, err := pool.ExecContext(ctx, updateStepSQL, doneCount, dig, m.Name); err != nil {
+				if _, err := pool.ExecContext(ctx, updateStepSQL, doneCount, len(m.Steps), dig, m.Name); err != nil {
 					return raw(err)
 				}
 			}
@@ -722,7 +941,7 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 	if len(migrations) == 0 && !exists {
 		return nil
 	}
-	insertSQL := "INSERT INTO " + d.quote(migrationsTable) + " (" + d.quote("seq") + ", " + d.quote("name") + ", " + d.quote("applied_at") + ", " + d.quote("steps_done") + ", " + d.quote("digest") + ", " + d.quote("baseline") + ") VALUES (" + d.placeholder(1) + ", " + d.placeholder(2) + ", " + d.placeholder(3) + ", " + d.placeholder(4) + ", " + d.placeholder(5) + ", " + d.placeholder(6) + ")"
+	insertSQL := "INSERT INTO " + d.quote(migrationsTable) + " (" + d.quote("seq") + ", " + d.quote("name") + ", " + d.quote("applied_at") + ", " + d.quote("steps_done") + ", " + d.quote("steps_total") + ", " + d.quote("digest") + ", " + d.quote("in_flight") + ", " + d.quote("baseline") + ") VALUES (" + d.placeholder(1) + ", " + d.placeholder(2) + ", " + d.placeholder(3) + ", " + d.placeholder(4) + ", " + d.placeholder(5) + ", " + d.placeholder(6) + ", " + d.placeholder(7) + ", " + d.placeholder(8) + ")"
 	if !exists && len(migrations) > 0 {
 		fresh, err := isFreshDatabaseForBaseline(ctx, tx, d, tables, migrations)
 		if err != nil {
@@ -733,7 +952,7 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 				return raw(err)
 			}
 			for i, m := range migrations {
-				if _, err := tx.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), len(m.Steps), stepsDigest(m.Steps), true); err != nil {
+				if _, err := tx.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), len(m.Steps), len(m.Steps), stepsDigest(m.Steps), "", true); err != nil {
 					return raw(err)
 				}
 			}
@@ -744,12 +963,18 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 		}
 	}
 
-	startIdx, _, err := validateMigrationHistory(recorded, migrations)
+	startIdx, resumeStepsDone, err := validateMigrationHistory(recorded, migrations)
 	if err != nil {
 		return err
 	}
 	if startIdx == len(migrations) {
 		return nil
+	}
+	if err := checkPendingMigrationStoreClashes(tables, migrations[startIdx:], resumeStepsDone); err != nil {
+		return err
+	}
+	if err := preflightPendingMigrations(ctx, tx, d, migrations[startIdx:], resumeStepsDone, false, raw); err != nil {
+		return err
 	}
 
 	if _, err := tx.ExecContext(ctx, migrationsTableCreateSQL(d)); err != nil {
@@ -762,7 +987,7 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 				return fmt.Errorf("migration %q failed (%v); fix the migration in db.Migrate, or the database if it was changed by hand, and start again.", m.Name, err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), len(m.Steps), stepsDigest(m.Steps), false); err != nil {
+		if _, err := tx.ExecContext(ctx, insertSQL, i+1, m.Name, d.timeValue(now), len(m.Steps), len(m.Steps), stepsDigest(m.Steps), "", false); err != nil {
 			return raw(err)
 		}
 	}

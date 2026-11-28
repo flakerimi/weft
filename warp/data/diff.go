@@ -187,14 +187,14 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 				continue
 			}
 			fullDigest := stepsDigest(m.Steps)
-			if !rec.baseline && rec.stepsDone < len(m.Steps) && rec.digest != fullDigest {
+			if !rec.complete() {
 				diffs = append(diffs, Difference{
 					Table:    migrationsTable,
 					Item:     m.Name,
 					Database: fmt.Sprintf("step %d of %d", rec.stepsDone, len(m.Steps)),
 					Model:    "migration",
 				})
-			} else if rec.digest != "" && rec.digest != fullDigest {
+			} else if (rec.stepsTotal > 0 && len(m.Steps) != rec.stepsTotal) || (rec.digest != "" && rec.digest != fullDigest) {
 				diffs = append(diffs, Difference{
 					Table:    migrationsTable,
 					Item:     m.Name,

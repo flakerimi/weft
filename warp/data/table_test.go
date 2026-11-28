@@ -824,15 +824,9 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 		t.Fatalf("has_many registration mistakes:\n%s\nwant\n%s", strings.Join(gotHM, "\n"), strings.Join(wantHM, "\n"))
 	}
 
-	// Task 5a: db.Migrate registration mistakes (including >255-byte name, db.Migrate after start, and steps targeting a registered store's table or column).
-	type ActiveItem struct {
-		SoftRecord
-		Name string `json:"name"`
-		Sku  string `json:"sku"`
-	}
+	// Task 5a: db.Migrate registration mistakes (including >255-byte name and db.Migrate after start; store clashes are checked at start for pending migrations only).
 	longName := strings.Repeat("a", 256)
 	gotMig := stores(t, func(db *DB) {
-		NewStore[ActiveItem](db, "active_items")
 		db.Migrate(
 			Migration{Name: "", Steps: []Step{DropTable("old_items")}},
 			Migration{Name: longName, Steps: []Step{DropTable("old_items")}},
@@ -855,13 +849,6 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 				DropColumn("products", "BadCol"),
 				DropColumn("products", "created_at"),
 			}},
-			Migration{Name: "2026_03_clashes", Steps: []Step{
-				RenameTable("active_items", "archived_items"),
-				DropTable("active_items"),
-				RenameColumn("active_items", "name", "title"),
-				DropColumn("active_items", "sku"),
-				DropColumn("active_items", "deleted_at"),
-			}},
 		)
 	})
 	wantMig := []string{
@@ -883,27 +870,11 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 		`warp: db.Migrate: migration "2026_02_badsteps" DropColumn table "BadTable" is not a table name; use lower-case letters, digits and _, such as badtable.`,
 		`warp: db.Migrate: migration "2026_02_badsteps" DropColumn column "BadCol" is not a column name; use lower-case letters, digits and _, such as badcol.`,
 		`warp: db.Migrate: migration "2026_02_badsteps" DropColumn targets "created_at" on products, which data.Record keeps; target one of the model's own columns.`,
-		`warp: db.Migrate: migration "2026_03_clashes" renames table active_items, which the active_items store (ActiveItem) still keeps; register the store as archived_items, or remove the RenameTable.`,
-		`warp: db.Migrate: migration "2026_03_clashes" drops table active_items, which the active_items store (ActiveItem) still keeps; remove the store, or remove the DropTable.`,
-		`warp: db.Migrate: migration "2026_03_clashes" renames active_items.name, which ActiveItem.Name of the active_items store still keeps; rename the field to json:"title", or remove the RenameColumn.`,
-		`warp: db.Migrate: migration "2026_03_clashes" drops active_items.sku, which ActiveItem.Sku of the active_items store still keeps; remove the field, or remove the DropColumn.`,
-		`warp: db.Migrate: migration "2026_03_clashes" drops active_items.deleted_at, which ActiveItem.deleted_at of the active_items store still keeps; remove the field, or remove the DropColumn.`,
 	}
 	if !reflect.DeepEqual(gotMig, wantMig) {
 		t.Fatalf("db.Migrate registration mistakes:\n%s\nwant\n%s", strings.Join(gotMig, "\n"), strings.Join(wantMig, "\n"))
 	}
 
-	// Also verify calling db.Migrate BEFORE NewStore reports the same store-clash mistakes, and calling db.Migrate AFTER start reports the after-start mistake.
-	gotMigBeforeStore := stores(t, func(db *DB) {
-		db.Migrate(Migration{Name: "2026_03_drop_sku", Steps: []Step{DropColumn("active_items", "sku")}})
-		NewStore[ActiveItem](db, "active_items")
-	})
-	wantMigBeforeStore := []string{
-		`warp: db.Migrate: migration "2026_03_drop_sku" drops active_items.sku, which ActiveItem.Sku of the active_items store still keeps; remove the field, or remove the DropColumn.`,
-	}
-	if !reflect.DeepEqual(gotMigBeforeStore, wantMigBeforeStore) {
-		t.Fatalf("db.Migrate before NewStore mistakes:\n%s\nwant\n%s", strings.Join(gotMigBeforeStore, "\n"), strings.Join(wantMigBeforeStore, "\n"))
-	}
 	gotAfterStart := stores(t, func(db *DB) {
 		db.mu.Lock()
 		db.started = true

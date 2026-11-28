@@ -248,7 +248,6 @@ func (db *DB) add(t *table) bool {
 	db.mu.Unlock()
 	if ok {
 		db.validateRelationTargets()
-		db.validateMigrationStoreClashes()
 	}
 	switch {
 	case started:
