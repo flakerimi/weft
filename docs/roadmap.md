@@ -104,7 +104,7 @@ What a newcomer meets first works, on every platform.
 
 - PostgreSQL, then MySQL, behind the same `Store`, each tested in CI against a
   real server (done).
-- Relations (`belongs_to`, `has_many`, `many_to_many`) and soft delete (done).
+- Relations (`belongs_to`, `has_many`, `many_to_many`; custom `join=` table naming on `many_to_many` is deferred to a later release) and soft delete (done).
 - `weft db`: how the database differs from the app's records (done).
 - Migrations that can rename and drop (`db.Migrate`), written out and reviewed,
   beside the additive ones Warp makes itself (done).

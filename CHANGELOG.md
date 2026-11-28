@@ -7,6 +7,14 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 0.0.12 have no GitHub Release: they were published at weft.base.al, and
 `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+- `warp/data` supports PostgreSQL 18 (`DB_DRIVER=postgres` with `github.com/jackc/pgx/v5/stdlib`) and MySQL 8.4 (`DB_DRIVER=mysql` with `github.com/go-sql-driver/mysql`) alongside SQLite behind the same `Store[T]`, `Resource`, and `Tx` API, with connection pool defaults (`DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`), 503 on database lock contention or deadlocks, and password masking (`xxxxx`) in `DB_URL` error and log messages.
+- Soft delete via `data.SoftRecord` (`deleted_at`), hiding deleted records from `Get`, `First`, `List`, `All`, `Count`, `Update`, and `Delete` while releasing unique values for new records (partial unique indexes on SQLite and PostgreSQL; virtual `deleted_flag` column on MySQL).
+- Relations in `warp/data` and `weft scaffold`: `belongs_to=<table>` (`ON DELETE RESTRICT` foreign keys, 409 Conflict when deleting a referenced parent, and batch-populated `*data.Ref`), `many_to_many=<table>` (alphabetical `<tableA>_<tableB>` join table with `ON DELETE CASCADE` and batch-populated `[]data.Ref`), `has_many=<child_table>` (`[]int64` or `[]data.Ref`), `GET /api/<plural>/all` (`Store.All`, `data.AllQuery`) for relation pickers, and `weft scaffold` support for `belongs_to:<table>` (`Select` column and form field) and `many_to_many:<table>` (`Badge` list and `Combobox multiple` field).
+- Explicit rename and drop migrations with `db.Migrate` (`data.Migration`, `data.RenameTable`, `data.DropTable`, `data.RenameColumn`, `data.DropColumn`), recorded in `_warp_migrations` with fresh-database baselining, projected-schema preflight checks, per-step digests, and MySQL per-step crash recovery.
+- `db.Diff`, `data.FormatDiff`, `WARP_DB_DIFF=1`, and `weft db` to compare the live database read-only against the app's registered stores and `db.Migrate` list.
+
 ## 0.0.24
 
 - Chrome's Issues panel is empty on weft.base.al. `Input`, `InputNumber`,

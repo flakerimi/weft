@@ -4,7 +4,7 @@ description: Records in SQLite, PostgreSQL and MySQL through warp/data - a model
 order: 25
 ---
 
-On this page you learn how an app keeps its records: the `data` module opens the database and makes the tables, a store keeps one model in one table, and `data.Resource` gives it its routes. The package is `github.com/flakerimi/weft/warp/data`, on `database/sql` with no ORM, over SQLite, PostgreSQL 17+ and MySQL 8.4+. The examples are from `examples/shop`.
+On this page you learn how an app keeps its records: the `data` module opens the database and makes the tables, a store keeps one model in one table, and `data.Resource` gives it its routes. The package is `github.com/flakerimi/weft/warp/data`, on `database/sql` with no ORM, over SQLite, PostgreSQL 18 and MySQL 8.4. The product examples are from `examples/shop`.
 
 ## Setting it up
 
@@ -59,7 +59,7 @@ func (module) Register(app *warp.App) error {
 | `time.Time` | `TEXT` (RFC 3339 UTC) | `TIMESTAMPTZ` | `DATETIME(6)` |
 | `[]byte` | `BLOB` | `BYTEA` | `LONGBLOB` |
 
-A pointer may be `NULL`; every other column is `NOT NULL` with the zero value as its default (except `belongs_to` foreign keys). A field tagged `json:"-"` is ignored. A field with `unique` gets a unique index, answering 422 `This is already taken.` on conflict (on MySQL, `unique` with `max` over 255 is refused at registration).
+A pointer may be `NULL`; every other column is `NOT NULL` with the zero value as its default (except `belongs_to` foreign keys). A field tagged `json:"-"` is ignored. A field with `unique` gets a unique index, answering 422 `This is already taken.` on conflict (on MySQL, `unique` with `max` over 255 is refused at registration); removing `unique` drops the index at the next start and logs a note, while adding a non-pointer `unique` field to a table with two or more rows stops startup until you fill the column or make it a pointer.
 
 When a model embeds `data.SoftRecord`, `Delete` sets `deleted_at` in UTC rather than deleting the row, hiding the record from reads and freeing its unique values for new records (partial unique index `WHERE "deleted_at" IS NULL` on SQLite and PostgreSQL; virtual `deleted_flag` column on MySQL). Weft 0.3.0 has no restore method.
 
@@ -84,7 +84,7 @@ type Product struct {
 }
 ```
 
-- **`belongs_to=<table>`** on `<name>_id int64` (or `*int64`) adds a `REFERENCES <table> ("id") ON DELETE RESTRICT` foreign key. An optional `*data.Ref` field `<name>` (`warp:"readonly"`) is batch-populated with `Ref{ID, Name}` from the target's `data:"title"` column (or first text column). Deleting a referenced parent returns 409 (`Cannot delete this category because products still reference it.`). A `SoftRecord` table cannot be a `belongs_to` target.
+- **`belongs_to=<table>`** on `<name>_id int64` (or `*int64`) adds a `REFERENCES <table> ("id") ON DELETE RESTRICT` foreign key. An optional `*data.Ref` field `<name>` (`warp:"readonly"`) is batch-populated with `Ref{ID, Name}` from the target's `data:"title"` column (else its `Name` field, else its first text column). Deleting a referenced parent returns 409 (`This category still has 1 product; delete or move it first.`). A `SoftRecord` child cannot `belongs_to` a plain `Record` parent (the parent must embed `data.SoftRecord` too); a plain `Record` child may `belongs_to` either.
 - **`many_to_many=<table>`** on `<singular>_ids []int64` (with an optional `<plural> []data.Ref` tagged `warp:"readonly"`) keeps links in the join table `<tableA>_<tableB>`. On `Create` and `Update`, when sent, the store deduplicates the IDs, verifies they exist, and replaces the links in one transaction; an unknown ID returns 422 (`No tag has id 99.`).
 - **`has_many=<child_table>`** (or `has_many=<child_table>:<fk_col>`) on a `warp:"readonly"` `[]int64` or `[]data.Ref` field batch-loads active child records ordered by `id ASC`.
 
@@ -107,23 +107,24 @@ db.Migrate(data.Migration{
 Steps are `data.RenameTable(from, to)`, `data.DropTable(table)`, `data.RenameColumn(table, from, to)` and `data.DropColumn(table, column)`, recorded in `_warp_migrations`:
 
 - **Fresh databases:** when `_warp_migrations` is absent and no table a store keeps or a step names exists, Warp baselines `_warp_migrations` (`baseline = true`) without running the steps and lets additive sync create the current schema.
-- **Immutable history:** keep applied migrations in `db.Migrate` in order and never edit their steps; add a new `Migration` at the end instead. Removing, reordering, or editing an applied migration stops startup.
-- **Transactions and MySQL recovery:** SQLite and PostgreSQL run each migration in one transaction. On MySQL, where DDL commits each step implicitly, Warp records `steps_done` and per-step digests after each step; if step `k+1` fails, fix step `k+1` in `db.Migrate` and restart to resume at `k+1` without replaying earlier steps.
+- **Immutable history:** keep applied migrations in `db.Migrate` in order and never edit their steps; add a new `Migration` at the end instead. Removing, reordering, or editing an applied migration stops startup. Never drop `_warp_migrations` by hand.
+- **Transactions and MySQL recovery:** SQLite and PostgreSQL run each migration in one transaction. On MySQL, where DDL commits each step implicitly, Warp records `steps_done`, `steps_total`, `in_flight` and per-step digests; if step `k+1` fails, fix step `k+1` in `db.Migrate` and restart to resume at `k+1` without replaying earlier steps.
 
 Run `weft db` (or start with `WARP_DB_DIFF=1`) to compare the live database against the app's models and `db.Migrate` list without modifying the database. It prints `The database matches the app's records.` (exit 0) or a table of differences (`TABLE`, `ITEM`, `DATABASE`, `MODEL`, exit 1).
 
 ## The five routes
 
-`data.Resource(app, "/products", store, opts...)` registers five CRUD routes plus the `all` lookup route:
+`data.Resource(app, "/products", store, opts...)` registers five CRUD routes:
 
 | Name | Route | Takes | Answers |
 | --- | --- | --- | --- |
 | `list` | `GET /api/products` | `data.Query` | 200, `data.List[Product]` |
-| `all` | `GET /api/products/all` | `data.AllQuery` (`?q=`) | 200, `[]data.Ref` (up to 500 records ordered by title, else 422) |
 | `show` | `GET /api/products/{id}` | `data.ID` | 200, the record, or 404 |
 | `create` | `POST /api/products` | the model body | 201, the record made |
 | `update` | `PATCH /api/products/{id}` | the id and model body | 200, the updated record |
 | `remove` | `DELETE /api/products/{id}` | `data.ID` | 204, 404, or 409 when referenced |
+
+Beside those five, `data.Resource` registers `all` (`GET /api/products/all`), which takes `data.AllQuery` (`?q=`) and answers 200 with `[]data.Ref` (up to 500 records ordered by title, or 422 when more match) for relation pickers, sharing `list`'s permission (`products:read` under `auth.Per("products")`).
 
 `create` checks all rules and `Validate`. `update` checks only sent fields' rules, then lays them over the stored record in a transaction, runs `Validate`, and writes them. A missing id answers 404 (`No product has id 7.`). When the path's last segment differs from the module's name, route names are prefixed (`variants_list`, `api.products.variantsList`). `data.Each(opts...)` applies options to every route; `data.PerAction(auth.Per("products"))` grants `products:read` (`list`, `all`, `show`), `products:create`, `products:edit` and `products:delete`.
 
@@ -153,9 +154,14 @@ A store's methods are called with the handler's context:
 | `Update(ctx, id, &v, fields)` | Updates the named fields and `updated_at`, returning the record |
 | `Delete(ctx, id)` | Deletes (or soft-deletes) it, or `warp.NotFound` |
 
-`db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. When a transaction meets a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`), which the caller may retry. While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. A custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
+`db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. A request cancelled while waiting for the write lock stops waiting and returns the context error; once begun, cancellation interrupts the active statement and rolls back when `fn` returns. When a transaction meets a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`), which the caller may retry. While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. For a model `Good` whose `Validate` method compares `Price` and `Sale`, a custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
 
 ```go
+type PriceIn struct {
+	ID   int64 `path:"id"`
+	Body Good  `body:"json"`
+}
+
 func (m *goods) price(ctx context.Context, in PriceIn) (Good, error) {
 	var out Good
 	err := m.db.Tx(ctx, func(ctx context.Context) error {
@@ -165,6 +171,9 @@ func (m *goods) price(ctx context.Context, in PriceIn) (Good, error) {
 		}
 		if warp.Sent(ctx, "price") {
 			g.Price = in.Body.Price
+		}
+		if warp.Sent(ctx, "sale") {
+			g.Sale = in.Body.Sale
 		}
 		if err := g.Validate(ctx); err != nil {
 			return err
@@ -180,7 +189,7 @@ Custom SQL goes through `db.Exec`, `db.Query` and `db.QueryRow`, which join any 
 
 ## SQLite's settings
 
-On SQLite, Warp enables foreign keys, the WAL journal, `BEGIN IMMEDIATE` write transactions, and a 5-second busy timeout (which `DB_URL` may raise up to 60000 ms via `_busy_timeout`, `_timeout`, or `_pragma=busy_timeout(N)`, logging any clamped or invalid value). A `DB_URL` that sets `journal_mode` to anything other than WAL or `locking_mode` to `exclusive` stops startup with a sentence naming the setting to remove. If a lock is still busy after the timeout, the request is answered 503 `The database is busy; try again in a moment.` and logged at warn level.
+On SQLite, Warp enables foreign keys, the WAL journal, `BEGIN IMMEDIATE` write transactions, and a 5-second busy timeout (which `DB_URL` may raise up to 60000 ms via `_busy_timeout`, `_timeout`, or `_pragma=busy_timeout(N)`, logging any clamped or invalid value). A `DB_URL` that sets `journal_mode` to anything other than WAL (`DB_URL sets journal_mode to delete in _pragma=journal_mode(DELETE), and the store needs wal; remove it from DB_URL.`) or `locking_mode` to `exclusive` (`DB_URL sets locking_mode to exclusive, and the store needs normal; remove it from DB_URL.`) stops startup. If a lock is still busy after the timeout, the request is answered 503 `The database is busy; try again in a moment.` and logged at warn level.
 
 ## Testing
 
@@ -229,14 +238,14 @@ type Record struct {
 }
 type SoftRecord struct {
 	Record
-	DeletedAt *time.Time `json:"-" data:"deleted_at"`
+	DeletedAt *time.Time `json:"deleted_at,omitempty" warp:"readonly"`
 }
 type Ref struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 }
 type AllQuery struct {
-	Q string `query:"q" warp:"max=200"`
+	Q string `query:"q"`
 }
 type ID struct{ ID int64 `path:"id"` }
 type Query struct {
