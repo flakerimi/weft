@@ -196,6 +196,8 @@ func (t *table) copyFields(dst, src reflect.Value, names []string) {
 	for _, name := range names {
 		if c := t.col(name); c != nil && !c.auto {
 			dst.FieldByIndex(c.index).Set(src.FieldByIndex(c.index))
+		} else if rel := t.manyToManyRelByName(name); rel != nil {
+			dst.FieldByIndex(rel.index).Set(src.FieldByIndex(rel.index))
 		}
 	}
 }

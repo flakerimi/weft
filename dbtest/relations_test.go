@@ -943,3 +943,228 @@ func TestMigrateRefusesIncompatibleForeignKeyRulesAllEngines(t *testing.T) {
 		c0.App.Stop(ctx)
 	})
 }
+
+type M2MTag struct {
+	data.SoftRecord
+	Name string `json:"name" warp:"required,unique" data:"sort,search"`
+}
+
+type M2MCategory struct {
+	data.SoftRecord
+	Name string `json:"name" warp:"required,unique" data:"sort,search"`
+}
+
+type M2MArticle struct {
+	data.Record
+	Title      string     `json:"title" warp:"required,unique" data:"sort,search"`
+	CategoryID int64      `json:"category_id" warp:"required" data:"sort,filter,belongs_to=categories"`
+	Category   *data.Ref  `json:"category,omitempty" warp:"readonly"`
+	TagIDs     []int64    `json:"tag_ids" data:"many_to_many=tags"`
+	Tags       []data.Ref `json:"tags" warp:"readonly"`
+}
+
+// Task 4b: many_to_many (TagIDs []int64 + Tags []data.Ref, join table
+// articles_tags with ON DELETE CASCADE, transactional Create and PATCH update,
+// 422 on missing or soft-deleted target IDs, batched List loading).
+func TestManyToManyAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var tags *data.Store[M2MTag]
+		var cats *data.Store[M2MCategory]
+		var arts *data.Store[M2MArticle]
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+			db := data.For(app)
+			arts = data.NewStore[M2MArticle](db, "articles")
+			tags = data.NewStore[M2MTag](db, "tags")
+			cats = data.NewStore[M2MCategory](db, "categories")
+			data.Resource(app, "/tags", tags)
+			data.Resource(app, "/categories", cats)
+			data.Resource(app, "/articles", arts)
+		}})
+
+		var goTag, vueTag, sqlTag M2MTag
+		c.Post("/api/tags", map[string]any{"name": "Go"}).Want(201).JSON(&goTag)
+		c.Post("/api/tags", map[string]any{"name": "Vue"}).Want(201).JSON(&vueTag)
+		c.Post("/api/tags", map[string]any{"name": "SQL"}).Want(201).JSON(&sqlTag)
+
+		var guides M2MCategory
+		c.Post("/api/categories", map[string]any{"name": "Guides"}).Want(201).JSON(&guides)
+
+		// 1. Create article with duplicate tag_ids [vueTag.ID, goTag.ID, vueTag.ID]:
+		// deduplicated and ordered by target ID ASC.
+		var a1 M2MArticle
+		c.Post("/api/articles", map[string]any{
+			"title":       "Vapor Guide",
+			"category_id": guides.ID,
+			"tag_ids":     []int64{vueTag.ID, goTag.ID, vueTag.ID},
+		}).Want(201).JSON(&a1)
+		wantIDs := []int64{goTag.ID, vueTag.ID}
+		wantRefs := []data.Ref{
+			{ID: goTag.ID, Name: "Go"},
+			{ID: vueTag.ID, Name: "Vue"},
+		}
+		if !reflect.DeepEqual(a1.TagIDs, wantIDs) || !reflect.DeepEqual(a1.Tags, wantRefs) {
+			t.Fatalf("Create a1 TagIDs=%v Tags=%+v; want %v %+v", a1.TagIDs, a1.Tags, wantIDs, wantRefs)
+		}
+
+		// Create article with no tags: TagIDs and Tags are empty slices [] (not null).
+		var a2 M2MArticle
+		c.Post("/api/articles", map[string]any{
+			"title":       "Plain Note",
+			"category_id": guides.ID,
+		}).Want(201).JSON(&a2)
+		if a2.TagIDs == nil || len(a2.TagIDs) != 0 || a2.Tags == nil || len(a2.Tags) != 0 {
+			t.Fatalf("Create a2 empty TagIDs=%v Tags=%v", a2.TagIDs, a2.Tags)
+		}
+
+		// 2. Get and First populate TagIDs and Tags.
+		gotA1, err := arts.Get(ctx, a1.ID)
+		if err != nil || !reflect.DeepEqual(gotA1.TagIDs, wantIDs) || !reflect.DeepEqual(gotA1.Tags, wantRefs) {
+			t.Fatalf("Get a1 = %+v, %v", gotA1, err)
+		}
+		firstA1, ok, err := arts.First(ctx, "title", "Vapor Guide")
+		if err != nil || !ok || !reflect.DeepEqual(firstA1.TagIDs, wantIDs) || !reflect.DeepEqual(firstA1.Tags, wantRefs) {
+			t.Fatalf("First a1 = %+v, %v, %v", firstA1, ok, err)
+		}
+
+		// 3. PATCH omitting tag_ids leaves existing tags untouched and returns them.
+		var patchedTitle M2MArticle
+		c.Patch(fmt.Sprintf("/api/articles/%d", a1.ID), map[string]any{"title": "Vapor 3.6 Guide"}).Want(200).JSON(&patchedTitle)
+		if patchedTitle.Title != "Vapor 3.6 Guide" || !reflect.DeepEqual(patchedTitle.TagIDs, wantIDs) || !reflect.DeepEqual(patchedTitle.Tags, wantRefs) {
+			t.Fatalf("PATCH title only: %+v", patchedTitle)
+		}
+
+		// 4. PATCH sending tag_ids replaces the join rows.
+		var patchedTags M2MArticle
+		c.Patch(fmt.Sprintf("/api/articles/%d", a1.ID), map[string]any{"tag_ids": []int64{sqlTag.ID}}).Want(200).JSON(&patchedTags)
+		if !reflect.DeepEqual(patchedTags.TagIDs, []int64{sqlTag.ID}) || !reflect.DeepEqual(patchedTags.Tags, []data.Ref{{ID: sqlTag.ID, Name: "SQL"}}) {
+			t.Fatalf("PATCH tag_ids=[sql]: %+v", patchedTags)
+		}
+		// PATCH sending empty tag_ids: [] clears all tags.
+		c.Patch(fmt.Sprintf("/api/articles/%d", a2.ID), map[string]any{"tag_ids": []int64{goTag.ID}}).Want(200)
+		c.Patch(fmt.Sprintf("/api/articles/%d", a2.ID), map[string]any{"tag_ids": []int64{}}).Want(200).JSON(&a2)
+		if len(a2.TagIDs) != 0 || len(a2.Tags) != 0 {
+			t.Fatalf("PATCH tag_ids=[]: %+v", a2)
+		}
+
+		// 5. Missing tag id on Create or PATCH -> 422 on tag_ids ("No tag has id 999.")
+		// and rolls back the article create / update!
+		if e := c.Post("/api/articles", map[string]any{
+			"title":       "Rolled Back",
+			"category_id": guides.ID,
+			"tag_ids":     []int64{goTag.ID, 999},
+		}).Want(422).Error(); e.Fields["tag_ids"] != "No tag has id 999." {
+			t.Fatalf("Create with missing tag_id: %+v", e)
+		}
+		if _, found, err := arts.First(ctx, "title", "Rolled Back"); err != nil || found {
+			t.Fatalf("article with bad tag_ids was not rolled back: found=%v err=%v", found, err)
+		}
+		if e := c.Patch(fmt.Sprintf("/api/articles/%d", a1.ID), map[string]any{
+			"title":   "Should Not Stick",
+			"tag_ids": []int64{888},
+		}).Want(422).Error(); e.Fields["tag_ids"] != "No tag has id 888." {
+			t.Fatalf("PATCH with missing tag_id: %+v", e)
+		}
+		if checkA1, err := arts.Get(ctx, a1.ID); err != nil || checkA1.Title != "Vapor 3.6 Guide" || !reflect.DeepEqual(checkA1.TagIDs, []int64{sqlTag.ID}) {
+			t.Fatalf("failed PATCH changed article: %+v, %v", checkA1, err)
+		}
+
+		// 6. Soft-deleting sqlTag hides it from existing articles' TagIDs/Tags and
+		// refuses linking a new or updated article to sqlTag.ID with 422!
+		c.Delete(fmt.Sprintf("/api/tags/%d", sqlTag.ID)).Want(204)
+		if checkA1, err := arts.Get(ctx, a1.ID); err != nil || len(checkA1.TagIDs) != 0 || len(checkA1.Tags) != 0 {
+			t.Fatalf("Get a1 after soft-deleting sqlTag: TagIDs=%v Tags=%v err=%v", checkA1.TagIDs, checkA1.Tags, err)
+		}
+		if e := c.Patch(fmt.Sprintf("/api/articles/%d", a1.ID), map[string]any{"tag_ids": []int64{sqlTag.ID}}).Want(422).Error(); e.Fields["tag_ids"] != fmt.Sprintf("No tag has id %d.", sqlTag.ID) {
+			t.Fatalf("PATCH with soft-deleted tag_id: %+v", e)
+		}
+
+		// 7. PATCH with only tag_ids on a non-existent article ID returns 404 NotFound,
+		// and does not insert any orphan join rows!
+		c.Patch("/api/articles/99999", map[string]any{"tag_ids": []int64{goTag.ID}}).Want(404)
+
+		// 8. Hard-deleting an article cascades and removes its join rows in articles_tags.
+		c.Patch(fmt.Sprintf("/api/articles/%d", a1.ID), map[string]any{"tag_ids": []int64{goTag.ID, vueTag.ID}}).Want(200)
+		c.Delete(fmt.Sprintf("/api/articles/%d", a1.ID)).Want(204)
+		var joinCount int
+		db := data.For(c.App)
+		countJoinSQL := `SELECT count(*) FROM "articles_tags" WHERE "article_id" = ?`
+		switch vars["DB_DRIVER"] {
+		case "postgres":
+			countJoinSQL = `SELECT count(*) FROM "articles_tags" WHERE "article_id" = $1`
+		case "mysql":
+			countJoinSQL = "SELECT count(*) FROM `articles_tags` WHERE `article_id` = ?"
+		}
+		if err := db.QueryRow(ctx, countJoinSQL, a1.ID).Scan(&joinCount); err != nil || joinCount != 0 {
+			t.Fatalf("join rows after article delete = %d, %v; want 0 (ON DELETE CASCADE)", joinCount, err)
+		}
+	})
+}
+
+func TestManyToManyListBatchesQueries(t *testing.T) {
+	var tags *data.Store[M2MTag]
+	var cats *data.Store[M2MCategory]
+	var arts *data.Store[M2MArticle]
+	app := warp.New(warp.ConfigFrom(map[string]string{
+		"DB_DRIVER": "sqlite",
+		"DB_URL":    "file:" + dbFile(t),
+	}))
+	app.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
+		db := data.For(app)
+		tags = data.NewStore[M2MTag](db, "tags")
+		cats = data.NewStore[M2MCategory](db, "categories")
+		arts = data.NewStore[M2MArticle](db, "articles")
+	}})
+	if err := app.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Stop(ctx)
+
+	var tagIDs []int64
+	for i := 1; i <= 4; i++ {
+		tg := M2MTag{Name: fmt.Sprintf("Tag %d", i)}
+		if err := tags.Create(ctx, &tg); err != nil {
+			t.Fatal(err)
+		}
+		tagIDs = append(tagIDs, tg.ID)
+	}
+	for i := 1; i <= 5; i++ {
+		cat := M2MCategory{Name: fmt.Sprintf("Cat %d", i)}
+		if err := cats.Create(ctx, &cat); err != nil {
+			t.Fatal(err)
+		}
+		for j := 1; j <= 4; j++ {
+			a := M2MArticle{
+				Title:      fmt.Sprintf("Art %d-%d", i, j),
+				CategoryID: cat.ID,
+				TagIDs:     []int64{tagIDs[(i+j)%len(tagIDs)], tagIDs[(i+j+1)%len(tagIDs)]},
+			}
+			if err := arts.Create(ctx, &a); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	var queries []string
+	data.SetQueryHook(data.For(app), func(q string) {
+		queries = append(queries, q)
+	})
+	defer data.SetQueryHook(data.For(app), nil)
+
+	// List 20 articles (each has 1 belongs_to Category and 1 many_to_many Tags):
+	// 1 count + 1 rows + 1 belongs_to categories batch + 1 many_to_many tags batch = 4 queries!
+	artList, err := arts.List(ctx, data.Query{PerPage: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artList.Items) != 20 {
+		t.Fatalf("len(artList.Items) = %d, want 20", len(artList.Items))
+	}
+	for _, item := range artList.Items {
+		if item.Category == nil || len(item.TagIDs) != 2 || len(item.Tags) != 2 {
+			t.Fatalf("article missing relations: %+v", item)
+		}
+	}
+	if len(queries) != 4 {
+		t.Fatalf("List of 20 articles ran %d queries, want 4:\n%v", len(queries), queries)
+	}
+}

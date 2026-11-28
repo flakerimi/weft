@@ -145,13 +145,13 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	if v == nil {
 		return fmt.Errorf("data: Create of %s was given a nil record", s.name)
 	}
-	if len(s.t.belongsTo) > 0 && !s.db.inTx(ctx) {
+	if (len(s.t.belongsTo) > 0 || len(s.t.manyToMany) > 0) && !s.db.inTx(ctx) {
 		return s.db.Tx(ctx, func(txCtx context.Context) error {
 			return s.Create(txCtx, v)
 		})
 	}
 	rv := reflect.ValueOf(v).Elem()
-	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, nil, s.db.inTx(ctx)); err != nil {
+	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, nil, false, s.db.inTx(ctx)); err != nil {
 		return err
 	}
 	now := s.db.now()
@@ -204,6 +204,11 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			rv.FieldByIndex(c.index).SetZero()
 		}
 	}
+	if len(s.t.manyToMany) > 0 {
+		if err := s.t.syncManyToMany(ctx, s.db, q, d, id, rv, s.t.manyToMany); err != nil {
+			return err
+		}
+	}
 	return s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv})
 }
 
@@ -223,7 +228,14 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		return out, err
 	}
 	var cols []*column
+	var m2mRels []*manyToManyRel
 	for _, name := range fields {
+		if rel := s.t.manyToManyRelByName(name); rel != nil {
+			if !slices.Contains(m2mRels, rel) {
+				m2mRels = append(m2mRels, rel)
+			}
+			continue
+		}
 		c := s.t.col(name)
 		switch {
 		case c == nil:
@@ -235,7 +247,7 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 			cols = append(cols, c)
 		}
 	}
-	if len(cols) == 0 {
+	if len(cols) == 0 && len(m2mRels) == 0 {
 		return s.Get(ctx, id)
 	}
 	if v == nil {
@@ -248,7 +260,7 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 			break
 		}
 	}
-	if hasBelongsTo && !s.db.inTx(ctx) {
+	if (hasBelongsTo || len(m2mRels) > 0) && !s.db.inTx(ctx) {
 		var txOut T
 		err := s.db.Tx(ctx, func(txCtx context.Context) error {
 			var err error
@@ -258,8 +270,41 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		return txOut, err
 	}
 	rv := reflect.ValueOf(v).Elem()
-	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, cols, s.db.inTx(ctx)); err != nil {
+	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, cols, true, s.db.inTx(ctx)); err != nil {
 		return out, err
+	}
+	outRV := reflect.ValueOf(&out).Elem()
+	if len(cols) == 0 {
+		// Only many_to_many fields were sent: update updated_at, check the record
+		// exists and is active, sync the join rows, and load relations.
+		now := d.timeValue(s.db.now())
+		if d.supportsReturning() {
+			err = s.t.scan(d, q.QueryRowContext(ctx, s.t.updateSQL(d, nil), now, id), outRV)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				return out, s.notFound(id)
+			case err != nil:
+				return out, s.taken(ctx, d, err)
+			}
+		} else {
+			if _, err := q.ExecContext(ctx, s.t.updateSQL(d, nil), now, id); err != nil {
+				return out, s.taken(ctx, d, err)
+			}
+			err = s.t.scan(d, q.QueryRowContext(ctx, s.t.selectSQL(d), id), outRV)
+			if errors.Is(err, sql.ErrNoRows) {
+				return out, s.notFound(id)
+			}
+			if err != nil {
+				return out, unavailable(ctx, d, err)
+			}
+		}
+		if err := s.t.syncManyToMany(ctx, s.db, q, d, id, rv, m2mRels); err != nil {
+			return out, err
+		}
+		if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
+			return out, err
+		}
+		return out, nil
 	}
 	args := make([]any, 0, len(cols)+2)
 	for _, c := range cols {
@@ -270,7 +315,6 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		args = append(args, a)
 	}
 	args = append(args, d.timeValue(s.db.now()), id)
-	outRV := reflect.ValueOf(&out).Elem()
 	if d.supportsReturning() {
 		err = s.t.scan(d, q.QueryRowContext(ctx, s.t.updateSQL(d, cols), args...), outRV)
 		switch {
@@ -278,6 +322,11 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 			return out, s.notFound(id)
 		case err != nil:
 			return out, s.taken(ctx, d, err)
+		}
+		if len(m2mRels) > 0 {
+			if err := s.t.syncManyToMany(ctx, s.db, q, d, id, rv, m2mRels); err != nil {
+				return out, err
+			}
 		}
 		if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
 			return out, err
@@ -293,6 +342,11 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 	}
 	if err != nil {
 		return out, unavailable(ctx, d, err)
+	}
+	if len(m2mRels) > 0 {
+		if err := s.t.syncManyToMany(ctx, s.db, q, d, id, rv, m2mRels); err != nil {
+			return out, err
+		}
 	}
 	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
 		return out, err

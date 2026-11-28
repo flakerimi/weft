@@ -708,6 +708,17 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 	if !reflect.DeepEqual(gotSoft, wantSoft) {
 		t.Fatalf("soft child of hard parent:\n%s\nwant\n%s", strings.Join(gotSoft, "\n"), strings.Join(wantSoft, "\n"))
 	}
+
+	// Task 4b: many_to_many join table DDL across all three dialects.
+	if got := joinTableCreateSQL(sqlite{}, "tags", "articles"); got != `CREATE TABLE IF NOT EXISTS "articles_tags" ("article_id" INTEGER NOT NULL REFERENCES "articles" ("id") ON DELETE CASCADE, "tag_id" INTEGER NOT NULL REFERENCES "tags" ("id") ON DELETE CASCADE, UNIQUE ("article_id", "tag_id"))` {
+		t.Fatalf("sqlite joinTableCreateSQL = %s", got)
+	}
+	if got := joinTableCreateSQL(postgres{}, "articles", "tags"); got != `CREATE TABLE IF NOT EXISTS "articles_tags" ("article_id" BIGINT NOT NULL REFERENCES "articles" ("id") ON DELETE CASCADE, "tag_id" BIGINT NOT NULL REFERENCES "tags" ("id") ON DELETE CASCADE, UNIQUE ("article_id", "tag_id"))` {
+		t.Fatalf("postgres joinTableCreateSQL = %s", got)
+	}
+	if got := joinTableCreateSQL(mysql{}, "tags", "articles"); got != "CREATE TABLE IF NOT EXISTS `articles_tags` (`article_id` BIGINT NOT NULL, `tag_id` BIGINT NOT NULL, UNIQUE KEY `articles_tags_unique` (`article_id`, `tag_id`), FOREIGN KEY (`article_id`) REFERENCES `articles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`tag_id`) REFERENCES `tags` (`id`) ON DELETE CASCADE) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin" {
+		t.Fatalf("mysql joinTableCreateSQL = %s", got)
+	}
 }
 
 func TestTimeText(t *testing.T) {

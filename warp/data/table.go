@@ -802,6 +802,16 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 			}
 		}
 	}
+	seenJoin := map[string]bool{}
+	for _, t := range tables {
+		for _, rel := range t.manyToMany {
+			jt, _, _ := joinTableInfo(t.name, rel.target)
+			if !seenJoin[jt] {
+				seenJoin[jt] = true
+				steps = append(steps, step{t: t, sql: joinTableCreateSQL(d, t.name, rel.target)})
+			}
+		}
+	}
 	for _, st := range steps {
 		if _, err := tx.ExecContext(ctx, st.sql); err != nil {
 			if st.t != nil {

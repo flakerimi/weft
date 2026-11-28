@@ -203,12 +203,14 @@ func (s *Store[T]) All(ctx context.Context, q AllQuery) ([]Ref, error) {
 
 // validateBelongsTo checks that every non-null belongs_to column in cols on rv
 // points to an active record in its target table, and returns a 422 on the
-// first missing foreign key. When inTx is true and the dialect supports row
-// locks, it locks the target row FOR UPDATE so a concurrent parent Delete
-// cannot race past the check.
-func (t *table) validateBelongsTo(ctx context.Context, db *DB, q querier, d dialect, rv reflect.Value, cols []*column, inTx bool) error {
+// first missing foreign key. Pass update=false for Create (checks all
+// belongs_to columns) and update=true for Update (checks only belongs_to
+// columns in cols). When inTx is true and the dialect supports row locks, it
+// locks the target row FOR UPDATE so a concurrent parent Delete cannot race
+// past the check.
+func (t *table) validateBelongsTo(ctx context.Context, db *DB, q querier, d dialect, rv reflect.Value, cols []*column, update, inTx bool) error {
 	for _, rel := range t.belongsTo {
-		if cols != nil && !slices.Contains(cols, rel.col) {
+		if update && !slices.Contains(cols, rel.col) {
 			continue
 		}
 		id, ok := fkValue(rv, rel.col)
@@ -425,10 +427,209 @@ func fetchRefsByIDs(ctx context.Context, db *DB, q querier, d dialect, targetNam
 }
 
 func (t *table) loadManyToMany(ctx context.Context, db *DB, q querier, d dialect, items []reflect.Value) error {
+	if len(t.manyToMany) == 0 || len(items) == 0 {
+		return nil
+	}
+	parentIDs := make([]int64, 0, len(items))
+	seenParents := make(map[int64]bool, len(items))
+	for _, rv := range items {
+		rec := rv.FieldByIndex(t.record).Addr().Interface().(*Record)
+		for _, rel := range t.manyToMany {
+			rv.FieldByIndex(rel.index).Set(reflect.ValueOf([]int64{}))
+			if rel.hasRef {
+				rv.FieldByIndex(rel.refIndex).Set(reflect.ValueOf([]Ref{}))
+			}
+		}
+		if rec.ID > 0 && !seenParents[rec.ID] {
+			seenParents[rec.ID] = true
+			parentIDs = append(parentIDs, rec.ID)
+		}
+	}
+	if len(parentIDs) == 0 {
+		return nil
+	}
+	marks := make([]string, len(parentIDs))
+	args := make([]any, len(parentIDs))
+	for i, id := range parentIDs {
+		marks[i] = d.placeholder(i + 1)
+		args[i] = id
+	}
+	inClause := strings.Join(marks, ", ")
+
+	for _, rel := range t.manyToMany {
+		jt, thisCol, targetCol := joinTableInfo(t.name, rel.target)
+		target := db.keeper(rel.target)
+		var titleColName string
+		soft := false
+		if target != nil {
+			if tc := target.titleColumn(); tc != nil {
+				titleColName = tc.name
+			}
+			soft = target.soft
+		}
+		titleExpr := "''"
+		if titleColName != "" {
+			titleExpr = "COALESCE(tgt." + d.quote(titleColName) + ", '')"
+		}
+		sqlText := "SELECT j." + d.quote(thisCol) + ", tgt." + d.quote("id") + ", " + titleExpr +
+			" FROM " + d.quote(jt) + " AS j" +
+			" JOIN " + d.quote(rel.target) + " AS tgt ON tgt." + d.quote("id") + " = j." + d.quote(targetCol) +
+			" WHERE j." + d.quote(thisCol) + " IN (" + inClause + ")"
+		if soft {
+			sqlText += " AND tgt." + d.quote("deleted_at") + " IS NULL"
+		}
+		sqlText += " ORDER BY j." + d.quote(thisCol) + " ASC, tgt." + d.quote("id") + " ASC"
+
+		rows, err := q.QueryContext(ctx, sqlText, args...)
+		if err != nil {
+			return unavailable(ctx, d, err)
+		}
+		idsByParent := make(map[int64][]int64, len(parentIDs))
+		refsByParent := make(map[int64][]Ref, len(parentIDs))
+		for rows.Next() {
+			var pid, tid int64
+			var tname string
+			if err := rows.Scan(&pid, &tid, &tname); err != nil {
+				rows.Close()
+				return unavailable(ctx, d, err)
+			}
+			if titleColName == "" {
+				tname = strconv.FormatInt(tid, 10)
+			}
+			idsByParent[pid] = append(idsByParent[pid], tid)
+			if rel.hasRef {
+				refsByParent[pid] = append(refsByParent[pid], Ref{ID: tid, Name: tname})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return unavailable(ctx, d, err)
+		}
+		rows.Close()
+
+		for _, rv := range items {
+			rec := rv.FieldByIndex(t.record).Addr().Interface().(*Record)
+			if ids := idsByParent[rec.ID]; len(ids) > 0 {
+				rv.FieldByIndex(rel.index).Set(reflect.ValueOf(ids))
+			}
+			if rel.hasRef {
+				if refs := refsByParent[rec.ID]; len(refs) > 0 {
+					rv.FieldByIndex(rel.refIndex).Set(reflect.ValueOf(refs))
+				}
+			}
+		}
+	}
 	return nil
 }
 
 func (t *table) loadHasMany(ctx context.Context, db *DB, q querier, d dialect, items []reflect.Value) error {
+	return nil
+}
+
+// joinTableInfo returns the join table name and column names for a
+// many_to_many relation between tableA and tableB. The join table name is the
+// two table names in alphabetical order joined with _, and the columns are
+// <singular>_id.
+func joinTableInfo(thisTable, targetTable string) (joinTable, thisCol, targetCol string) {
+	thisCol = singular(thisTable) + "_id"
+	targetCol = singular(targetTable) + "_id"
+	if thisTable == targetTable {
+		thisCol = singular(thisTable) + "_a_id"
+		targetCol = singular(targetTable) + "_b_id"
+	}
+	if thisTable <= targetTable {
+		joinTable = thisTable + "_" + targetTable
+	} else {
+		joinTable = targetTable + "_" + thisTable
+	}
+	return joinTable, thisCol, targetCol
+}
+
+func joinTableCreateSQL(d dialect, tableA, tableB string) string {
+	jt, colA, colB := joinTableInfo(tableA, tableB)
+	if tableA > tableB {
+		tableA, tableB = tableB, tableA
+		colA, colB = colB, colA
+	}
+	intCol := &column{kind: kindInteger}
+	typ := d.columnType(intCol)
+	if _, isMy := d.(mysql); isMy {
+		return "CREATE TABLE IF NOT EXISTS " + d.quote(jt) + " (" +
+			d.quote(colA) + " " + typ + " NOT NULL, " +
+			d.quote(colB) + " " + typ + " NOT NULL, " +
+			"UNIQUE KEY " + d.quote(jt+"_unique") + " (" + d.quote(colA) + ", " + d.quote(colB) + "), " +
+			"FOREIGN KEY (" + d.quote(colA) + ") REFERENCES " + d.quote(tableA) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
+			"FOREIGN KEY (" + d.quote(colB) + ") REFERENCES " + d.quote(tableB) + " (" + d.quote("id") + ") ON DELETE CASCADE" +
+			")" + d.tableOptions()
+	}
+	return "CREATE TABLE IF NOT EXISTS " + d.quote(jt) + " (" +
+		d.quote(colA) + " " + typ + " NOT NULL REFERENCES " + d.quote(tableA) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
+		d.quote(colB) + " " + typ + " NOT NULL REFERENCES " + d.quote(tableB) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
+		"UNIQUE (" + d.quote(colA) + ", " + d.quote(colB) + ")" +
+		")"
+}
+
+func (t *table) manyToManyRelByName(name string) *manyToManyRel {
+	for _, rel := range t.manyToMany {
+		if rel.name == name {
+			return rel
+		}
+	}
+	return nil
+}
+
+// syncManyToMany validates every target ID in rels on rv (checking that each
+// exists and is not soft-deleted, answering 422 on rel.name: "No <singular>
+// has id <N>.") and replaces the join rows for parentID.
+func (t *table) syncManyToMany(ctx context.Context, db *DB, q querier, d dialect, parentID int64, rv reflect.Value, rels []*manyToManyRel) error {
+	for _, rel := range rels {
+		rawIDs := rv.FieldByIndex(rel.index).Interface().([]int64)
+		seen := make(map[int64]bool, len(rawIDs))
+		ids := make([]int64, 0, len(rawIDs))
+		for _, id := range rawIDs {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		target := db.keeper(rel.target)
+		targetSingular := singular(rel.target)
+		soft := false
+		if target != nil {
+			targetSingular = target.singular
+			soft = target.soft
+		}
+		for _, id := range ids {
+			if id <= 0 {
+				return warp.Invalid(map[string]string{rel.name: fmt.Sprintf("No %s has id %d.", targetSingular, id)})
+			}
+			sqlText := "SELECT 1 FROM " + d.quote(rel.target) + " WHERE " + d.quote("id") + " = " + d.placeholder(1)
+			if soft {
+				sqlText += " AND " + d.quote("deleted_at") + " IS NULL"
+			}
+			sqlText += d.forUpdate()
+			var one int
+			err := q.QueryRowContext(ctx, sqlText, id).Scan(&one)
+			if err == sql.ErrNoRows {
+				return warp.Invalid(map[string]string{rel.name: fmt.Sprintf("No %s has id %d.", targetSingular, id)})
+			}
+			if err != nil {
+				return unavailable(ctx, d, err)
+			}
+		}
+		jt, thisCol, targetCol := joinTableInfo(t.name, rel.target)
+		delSQL := "DELETE FROM " + d.quote(jt) + " WHERE " + d.quote(thisCol) + " = " + d.placeholder(1)
+		if _, err := q.ExecContext(ctx, delSQL, parentID); err != nil {
+			return unavailable(ctx, d, err)
+		}
+		slices.Sort(ids)
+		insSQL := "INSERT INTO " + d.quote(jt) + " (" + d.quote(thisCol) + ", " + d.quote(targetCol) + ") VALUES (" + d.placeholder(1) + ", " + d.placeholder(2) + ")"
+		for _, id := range ids {
+			if _, err := q.ExecContext(ctx, insSQL, parentID, id); err != nil {
+				return unavailable(ctx, d, err)
+			}
+		}
+	}
 	return nil
 }
 
