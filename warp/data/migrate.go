@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -573,6 +574,20 @@ func reconcileMySQLInFlight(ctx context.Context, pool *sql.DB, d dialect, record
 	return out, nil
 }
 
+func stepsCountPhrase(n int) string {
+	if n == 1 {
+		return "1 step"
+	}
+	return fmt.Sprintf("%d steps", n)
+}
+
+func stepsRanPhrase(n int) string {
+	if n == 1 {
+		return "step 1 ran and is recorded"
+	}
+	return fmt.Sprintf("steps 1..%d ran and are recorded", n)
+}
+
 // validateMigrationHistory checks recorded _warp_migrations rows against the
 // app's registered migrations list. Complete rows (steps_done == steps_total or
 // baseline) are distinguished from in-progress rows before any digest
@@ -604,7 +619,7 @@ func validateMigrationHistory(recorded []recordedMigration, migrations []Migrati
 		fullDigest := stepsDigest(m.Steps)
 		if rec.complete() {
 			if rec.stepsTotal > 0 && len(m.Steps) != rec.stepsTotal {
-				return 0, 0, fmt.Errorf("migration %q ran with %d steps on this database; add a new migration for the new step instead of changing it.", rec.name, rec.stepsTotal)
+				return 0, 0, fmt.Errorf("migration %q ran with %s on this database; add a new migration for the new step instead of changing it.", rec.name, stepsCountPhrase(rec.stepsTotal))
 			}
 			if rec.digest != "" && rec.digest != fullDigest {
 				return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
@@ -620,7 +635,7 @@ func validateMigrationHistory(recorded []recordedMigration, migrations []Migrati
 			return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
 		}
 		if i != len(recorded)-1 {
-			return 0, 0, fmt.Errorf("migration %q is incomplete (%d of %d steps) before %q on this database; finish %q in db.Migrate before running a later migration.", rec.name, rec.stepsDone, rec.stepsTotal, recorded[i+1].name, rec.name)
+			return 0, 0, fmt.Errorf("migration %q is incomplete (%d of %s) before %q on this database; finish %q in db.Migrate before running a later migration.", rec.name, rec.stepsDone, stepsCountPhrase(rec.stepsTotal), recorded[i+1].name, rec.name)
 		}
 		return i, rec.stepsDone, nil
 	}
@@ -715,8 +730,8 @@ func preflightPendingMigrations(ctx context.Context, q querier, d dialect, pendi
 	}
 	failStep := func(mIdx int, m Migration, sIdx int, st Step, reason string) error {
 		if isMySQL && mIdx == 0 && firstStepStart > 0 {
-			return fmt.Errorf("migration %q stopped after step %d of %d on MySQL (step %d: %s); steps 1..%d ran and are recorded, so fix step %d in db.Migrate and start again.",
-				m.Name, firstStepStart, len(m.Steps), sIdx+1, reason, firstStepStart, sIdx+1)
+			return fmt.Errorf("migration %q stopped after step %d of %d on MySQL (step %d: %s); %s, so fix step %d in db.Migrate and start again.",
+				m.Name, firstStepStart, len(m.Steps), sIdx+1, reason, stepsRanPhrase(firstStepStart), sIdx+1)
 		}
 		return fmt.Errorf("migration %q cannot run step %d (%s) because %s; fix the migration in db.Migrate, or the database if it was changed by hand, and start again.",
 			m.Name, sIdx+1, st.describe(), reason)
@@ -906,12 +921,20 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 				}
 				if _, err := pool.ExecContext(ctx, st.sql(d)); err != nil {
 					if sIdx > 0 {
-						_, _ = pool.ExecContext(ctx, clearInFlightSQL, m.Name)
-						return fmt.Errorf("migration %q stopped after step %d of %d on MySQL (step %d: %v); steps 1..%d ran and are recorded, so fix step %d in db.Migrate and start again.",
-							m.Name, sIdx, len(m.Steps), sIdx+1, err, sIdx, sIdx+1)
+						_, clearErr := pool.ExecContext(ctx, clearInFlightSQL, m.Name)
+						errOut := fmt.Errorf("migration %q stopped after step %d of %d on MySQL (step %d: %v); %s, so fix step %d in db.Migrate and start again.",
+							m.Name, sIdx, len(m.Steps), sIdx+1, err, stepsRanPhrase(sIdx), sIdx+1)
+						if clearErr != nil {
+							return errors.Join(errOut, raw(clearErr))
+						}
+						return errOut
 					}
-					_, _ = pool.ExecContext(ctx, deleteRowSQL, m.Name)
-					return fmt.Errorf("migration %q failed (%v); fix the migration in db.Migrate, or the database if it was changed by hand, and start again.", m.Name, err)
+					_, delErr := pool.ExecContext(ctx, deleteRowSQL, m.Name)
+					errOut := fmt.Errorf("migration %q failed (%v); fix the migration in db.Migrate, or the database if it was changed by hand, and start again.", m.Name, err)
+					if delErr != nil {
+						return errors.Join(errOut, raw(delErr))
+					}
+					return errOut
 				}
 				if err := runMigrationStepHook(m.Name, sIdx+1); err != nil {
 					return err

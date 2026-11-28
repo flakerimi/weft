@@ -831,10 +831,16 @@ func (m *testDifferMod) Diff(_ context.Context, w io.Writer) (bool, error) {
 
 func TestWarpDBDiffEntryPoints(t *testing.T) {
 	t.Setenv("WARP_DB_DIFF", "1")
-	wasExit, wasOut, wasErr := exit, describeOut, describeErr
+	wasExit, wasOut, wasErr, wasNotify := exit, describeOut, describeErr, notifyContext
 	t.Cleanup(func() {
-		exit, describeOut, describeErr = wasExit, wasOut, wasErr
+		exit, describeOut, describeErr, notifyContext = wasExit, wasOut, wasErr, wasNotify
 	})
+	notifyContext = func(parent context.Context, _ ...os.Signal) (context.Context, context.CancelFunc) {
+		t.Errorf("Serve fell through past runDiffAndExit into notifyContext")
+		ctx, cancel := context.WithCancel(parent)
+		cancel()
+		return ctx, cancel
+	}
 
 	for _, entry := range []string{"Serve", "Run", "Start"} {
 		for _, tc := range []struct {

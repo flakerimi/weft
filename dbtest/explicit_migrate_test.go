@@ -2,6 +2,7 @@ package dbtest
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"sync"
 	"testing"
@@ -498,6 +499,27 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 				}})
 				c2.App.Stop(ctx)
 
+				// Attempt appending a 2nd step to the completed 1-step migration 2026_01_rename_old_sku: must refuse with singular "ran with 1 step on this database"!
+				appOneStepAppended := warp.New(warp.ConfigFrom(clashVars))
+				appOneStepAppended.Use(data.Module(), moduleFunc{"r2b", func(app *warp.App) {
+					db := data.For(app)
+					db.Migrate(data.Migration{
+						Name: "2026_01_rename_old_sku",
+						Steps: []data.Step{
+							data.RenameColumn("reuse_items", "old_sku", "sku"),
+							data.DropColumn("reuse_items", "name"),
+						},
+					})
+					data.NewStore[reuseV2](db, "reuse_items")
+				}})
+				wantOneStep := `migration "2026_01_rename_old_sku" ran with 1 step on this database; add a new migration for the new step instead of changing it.`
+				if err := appOneStepAppended.Start(ctx); err == nil || !strings.Contains(err.Error(), wantOneStep) {
+					if err == nil {
+						appOneStepAppended.Stop(ctx)
+					}
+					t.Fatalf("appending to completed 1-step migration = %v, want %q", err, wantOneStep)
+				}
+
 				// Months later, reuseV3 reuses the old column name "old_sku" while keeping the applied migration in db.Migrate. Start must succeed!
 				var sV3 *data.Store[reuseV3]
 				c3 := warptest.New(t, clashVars, data.Module(), moduleFunc{"r3", func(app *warp.App) {
@@ -528,26 +550,94 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 					if err := pV1.Create(ctx, &ada); err != nil {
 						t.Fatal(err)
 					}
-					// Create a 1-column helper table mig_onecol so DropColumn("mig_onecol", "only_col") passes preflight (table and column exist) and fails synchronously in MySQL DDL (Error 1090: can't delete all columns)!
+					// Create a 1-column helper table mig_onecol so DropColumn("mig_onecol", "only_col") passes preflight (table and column exist) and fails synchronously in MySQL DDL (Error 1090: can't delete all columns),
+					// and create FK-linked tables mig_fk_parent and mig_fk_child so DropTable("mig_fk_parent") passes preflight and fails synchronously in MySQL DDL (Error 3730)!
 					if _, err := data.For(cSwap1.App).Exec(ctx, "CREATE TABLE `mig_onecol` (`only_col` INT NOT NULL)"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := data.For(cSwap1.App).Exec(ctx, "CREATE TABLE `mig_fk_parent` (`id` INT PRIMARY KEY, `tag` VARCHAR(32) NOT NULL DEFAULT '')"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := data.For(cSwap1.App).Exec(ctx, "CREATE TABLE `mig_fk_child` (`id` INT PRIMARY KEY, `parent_id` INT, FOREIGN KEY (`parent_id`) REFERENCES `mig_fk_parent` (`id`))"); err != nil {
 						t.Fatal(err)
 					}
 					cSwap1.App.Stop(ctx)
 
-					// 6a. Call 4 (Failed step 1 leaves no row): attempt a migration whose step 1 fails synchronously in MySQL DDL (DropColumn on 1-column table), then abandon that migration completely.
+					// 6a. Call 4 & R3-M1 (Failed step 1 leaves no row; failed step 2 clears in_flight right after the failing start, before any restart):
 					appFailStep1 := warp.New(warp.ConfigFrom(swapVars))
 					appFailStep1.Use(data.Module(), moduleFunc{"p1", func(app *warp.App) {
 						db := data.For(app)
 						db.Migrate(data.Migration{
 							Name:  "2026_00_abandoned_step1",
-							Steps: []data.Step{data.DropColumn("mig_onecol", "only_col")},
+							Steps: []data.Step{data.DropTable("mig_fk_parent")},
 						})
 						data.NewStore[migPersonV1](db, "mig_people")
 					}})
 					if err := appFailStep1.Start(ctx); err == nil {
 						appFailStep1.Stop(ctx)
-						t.Fatal("expected step 1 DropColumn on 1-column table to fail MySQL DDL")
+						t.Fatal("expected step 1 DropTable on FK-referenced parent to fail MySQL DDL")
 					}
+					// Check immediately before any restart via db.Diff that 2026_00_abandoned_step1 has NO row in _warp_migrations!
+					appCheckNoRow := warp.New(warp.ConfigFrom(swapVars))
+					appCheckNoRow.Use(data.Module(), moduleFunc{"p1", func(app *warp.App) {
+						db := data.For(app)
+						data.NewStore[migPersonV1](db, "mig_people")
+					}})
+					noRowDiffs, err := data.For(appCheckNoRow).Diff(ctx)
+					if err != nil || len(noRowDiffs) != 0 {
+						t.Fatalf("after failed step 1 before any restart, Diff = %+v, %v (expected 0 rows in _warp_migrations)", noRowDiffs, err)
+					}
+
+					// Now run a 2-step migration where step 1 renames mig_fk_parent.tag -> label and step 2 fails synchronously via DropTable("mig_fk_parent"),
+					// and check immediately before any restart that the error says "step 1 ran and is recorded" (singular) and in_flight is cleared to '' in _warp_migrations!
+					appFkStep2 := warp.New(warp.ConfigFrom(swapVars))
+					appFkStep2.Use(data.Module(), moduleFunc{"p1", func(app *warp.App) {
+						db := data.For(app)
+						db.Migrate(data.Migration{
+							Name: "2026_00_fk_step2",
+							Steps: []data.Step{
+								data.RenameColumn("mig_fk_parent", "tag", "label"),
+								data.DropTable("mig_fk_parent"),
+							},
+						})
+						data.NewStore[migPersonV1](db, "mig_people")
+					}})
+					errFk2 := appFkStep2.Start(ctx)
+					if errFk2 == nil || !strings.Contains(errFk2.Error(), `migration "2026_00_fk_step2" stopped after step 1 of 2 on MySQL (step 2:`) || !strings.Contains(errFk2.Error(), "step 1 ran and is recorded, so fix step 2 in db.Migrate and start again.") {
+						if errFk2 == nil {
+							appFkStep2.Stop(ctx)
+						}
+						t.Fatalf("MySQL step 2 FK failure Start = %v, want singular 'step 1 ran and is recorded'", errFk2)
+					}
+					var gotInFlight string
+					var gotStepsDone, gotStepsTotal int
+					data.TestingDiffHook(func(ctx context.Context, q interface {
+						ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+						QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+					}) error {
+						return q.QueryRowContext(ctx, "SELECT `steps_done`, `steps_total`, `in_flight` FROM `_warp_migrations` WHERE `name` = '2026_00_fk_step2'").Scan(&gotStepsDone, &gotStepsTotal, &gotInFlight)
+					})
+					_, errHook := data.For(appCheckNoRow).Diff(ctx)
+					data.TestingDiffHook(nil)
+					if errHook != nil || gotStepsDone != 1 || gotStepsTotal != 2 || gotInFlight != "" {
+						t.Fatalf("immediately after failed step 2 before any restart: steps_done=%d steps_total=%d in_flight=%q err=%v (want 1, 2, \"\", nil)", gotStepsDone, gotStepsTotal, gotInFlight, errHook)
+					}
+					// Complete 2026_00_fk_step2 by dropping mig_fk_child in step 2 and removing it so subsequent subtests start with clean history, or clean up the row:
+					cFkFinish := warptest.New(t, swapVars, data.Module(), moduleFunc{"p1", func(app *warp.App) {
+						db := data.For(app)
+						db.Migrate(data.Migration{
+							Name: "2026_00_fk_step2",
+							Steps: []data.Step{
+								data.RenameColumn("mig_fk_parent", "tag", "label"),
+								data.DropTable("mig_fk_child"),
+							},
+						})
+						data.NewStore[migPersonV1](db, "mig_people")
+					}})
+					if _, err := data.For(cFkFinish.App).Exec(ctx, "DELETE FROM `_warp_migrations` WHERE `name` = '2026_00_fk_step2'"); err != nil {
+						t.Fatal(err)
+					}
+					cFkFinish.App.Stop(ctx)
 
 					// 6b. Attempt migration where steps 1 and 2 succeed (DropColumn name, RenameColumn full_name -> name) and step 3 fails synchronously in MySQL DDL (Error 1090).
 					// Notice 2026_00_abandoned_step1 is omitted here, proving failed step 1 left no row!

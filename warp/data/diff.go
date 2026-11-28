@@ -10,7 +10,37 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 )
+
+var (
+	diffHookMu sync.Mutex
+	diffHook   func(ctx context.Context, q interface {
+		ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	}) error
+)
+
+// TestingDiffHook registers a callback invoked inside db.Diff's read
+// transaction. Pass nil to clear. For tests only; an app never sets it.
+func TestingDiffHook(fn func(ctx context.Context, q interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}) error) {
+	diffHookMu.Lock()
+	defer diffHookMu.Unlock()
+	diffHook = fn
+}
+
+func runDiffHook(ctx context.Context, q querier) error {
+	diffHookMu.Lock()
+	fn := diffHook
+	diffHookMu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx, q)
+}
 
 // Difference is one place where the live database and the app's models
 // disagree.
@@ -189,6 +219,9 @@ func formatColSpec(typ string, notNull bool) string {
 }
 
 func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, migrations []Migration) ([]Difference, error) {
+	if err := runDiffHook(ctx, q); err != nil {
+		return nil, err
+	}
 	var diffs []Difference
 	_, isMy := d.(mysql)
 
@@ -372,13 +405,13 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 				})
 			}
 		}
-		if t.soft && isMy {
+		if my, ok := d.(mysql); ok && t.soft {
 			if _, ok := have[deletedFlagColumn]; !ok {
 				diffs = append(diffs, Difference{
 					Table:    t.name,
 					Item:     deletedFlagColumn,
 					Database: "missing",
-					Model:    "TINYINT GENERATED ALWAYS AS (IF(" + d.quote("deleted_at") + " IS NULL, 0, NULL)) VIRTUAL",
+					Model:    strings.TrimPrefix(my.deletedFlagDef(), my.quote(deletedFlagColumn)+" "),
 				})
 			}
 		}
