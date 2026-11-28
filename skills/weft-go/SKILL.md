@@ -85,7 +85,7 @@ Built with `-trimpath -ldflags "-s -w"` and `CGO_ENABLED=0` unless set. It needs
 
 ## Do not
 
-- Add a Go dependency beyond the standard library and Warp but one it cannot replace, such as a database driver.
+- Add a Go dependency you do not need. Go: use the standard library and `github.com/flakerimi/weft/warp`; add a dependency only for what the standard library cannot do, such as a database driver.
 - Register a module from `init`, write `/api` in a route's path, or answer an error with JSON of your own.
 - Compress, render or hash anything per request, or embed large media.
 - Run `scripts/publish-site.sh`, `scripts/rollback-site.sh` or `lisa` for weft.base.al without `--dry-run`: that is the owner's step.
