@@ -2,11 +2,11 @@ package dbtest
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/data"
 	"github.com/flakerimi/weft/warp/warptest"
@@ -611,14 +611,11 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 					}
 					var gotInFlight string
 					var gotStepsDone, gotStepsTotal int
-					data.TestingDiffHook(func(ctx context.Context, q interface {
-						ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-						QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-					}) error {
+					datahook.SetDiff(func(ctx context.Context, q datahook.Querier) error {
 						return q.QueryRowContext(ctx, "SELECT `steps_done`, `steps_total`, `in_flight` FROM `_warp_migrations` WHERE `name` = '2026_00_fk_step2'").Scan(&gotStepsDone, &gotStepsTotal, &gotInFlight)
 					})
 					_, errHook := data.For(appCheckNoRow).Diff(ctx)
-					data.TestingDiffHook(nil)
+					datahook.SetDiff(nil)
 					if errHook != nil || gotStepsDone != 1 || gotStepsTotal != 2 || gotInFlight != "" {
 						t.Fatalf("immediately after failed step 2 before any restart: steps_done=%d steps_total=%d in_flight=%q err=%v (want 1, 2, \"\", nil)", gotStepsDone, gotStepsTotal, gotInFlight, errHook)
 					}
@@ -764,7 +761,7 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 					cBound1.App.Stop(ctx)
 
 					// Crash right after step 1 (DropColumn temp_tag) commits, before steps_done is updated!
-					data.TestingMigrationStepHook(func(migName string, stepNum int) error {
+					datahook.SetMigrationStep(func(migName string, stepNum int) error {
 						if migName == "2026_01_boundary" && stepNum == 1 {
 							return context.Canceled
 						}
@@ -785,13 +782,13 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 					}})
 					if err := appCrash1.Start(ctx); err == nil {
 						appCrash1.Stop(ctx)
-						data.TestingMigrationStepHook(nil)
+						datahook.SetMigrationStep(nil)
 						t.Fatal("expected injected stop after step 1 DDL to fail Start")
 					}
 
 					// R2-C2 (Codex 06:52 Case 2): While step 1 is stored in-flight (its DDL committed before the crash), try restarting with step 1 edited to something else!
 					// Reconciling the stored in-flight step must record step 1 as done and refuse the edited step 1!
-					data.TestingMigrationStepHook(nil)
+					datahook.SetMigrationStep(nil)
 					appCrashEditedInFlight := warp.New(warp.ConfigFrom(boundVars))
 					appCrashEditedInFlight.Use(data.Module(), moduleFunc{"p2", func(app *warp.App) {
 						db := data.For(app)
@@ -812,7 +809,7 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 					}
 
 					// Next, crash right after step 3 (RenameColumn full_name -> name) commits, before steps_done is updated!
-					data.TestingMigrationStepHook(func(migName string, stepNum int) error {
+					datahook.SetMigrationStep(func(migName string, stepNum int) error {
 						if migName == "2026_01_boundary" && stepNum == 3 {
 							return context.Canceled
 						}
@@ -833,10 +830,10 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 					}})
 					if err := appCrash2.Start(ctx); err == nil {
 						appCrash2.Stop(ctx)
-						data.TestingMigrationStepHook(nil)
+						datahook.SetMigrationStep(nil)
 						t.Fatal("expected injected stop after step 3 DDL to fail Start")
 					}
-					data.TestingMigrationStepHook(nil)
+					datahook.SetMigrationStep(nil)
 
 					// Now restart without the hook: step 1 (DropColumn) was already recorded, and step 3 (RenameColumn) is reconciled from in_flight, recorded, and completed!
 					cBoundOk := warptest.New(t, boundVars, data.Module(), moduleFunc{"p2", func(app *warp.App) {

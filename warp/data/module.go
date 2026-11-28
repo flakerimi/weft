@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 )
 
@@ -104,24 +105,12 @@ type DB struct {
 	migClashReported map[string]bool        // deduplicates migration/store clash mistakes
 	started          bool                   // Migrate ran: no store may be made now
 	clock            func() time.Time
-	queryHook        func(string)
 	// stopping is set once Stop begins: no Tx begins after it. txs counts
 	// the Tx calls running, running how many, for Stop to wait for.
 	stopping bool
 	txs      sync.WaitGroup
 	running  int
 	closed   bool // Stop closed the database
-}
-
-// SetQueryHook registers a callback invoked with the SQL text of every query
-// run by stores on db, for tests that verify query batching. Pass nil to clear.
-func SetQueryHook(db *DB, fn func(string)) {
-	if db == nil {
-		return
-	}
-	db.mu.Lock()
-	defer db.mu.Unlock()
-	db.queryHook = fn
 }
 
 type hookedQuerier struct {
@@ -720,10 +709,8 @@ func (db *DB) q(ctx context.Context, conn *sql.DB) (querier, error) {
 		}
 		out = st.tx
 	}
-	db.mu.Lock()
-	hook := db.queryHook
-	db.mu.Unlock()
-	if hook != nil {
+	// The hook a test set with datahook.SetQuery, to count the queries.
+	if hook := datahook.Query(db); hook != nil {
 		out = hookedQuerier{base: out, hook: hook}
 	}
 	return out, nil

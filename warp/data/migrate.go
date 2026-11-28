@@ -11,29 +11,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/flakerimi/weft/internal/datahook"
 )
 
-var (
-	migHookMu sync.Mutex
-	migHook   func(migName string, stepNum int) error
-)
-
-// TestingMigrationStepHook registers a callback invoked on MySQL after step
-// stepNum (1-based) of migration migName commits its DDL and before steps_done
-// is updated in _warp_migrations. Pass nil to clear. For tests only; an app
-// never sets it.
-func TestingMigrationStepHook(fn func(migName string, stepNum int) error) {
-	migHookMu.Lock()
-	defer migHookMu.Unlock()
-	migHook = fn
-}
-
+// runMigrationStepHook calls the hook a test set with
+// datahook.SetMigrationStep, if any.
 func runMigrationStepHook(migName string, stepNum int) error {
-	migHookMu.Lock()
-	fn := migHook
-	migHookMu.Unlock()
+	fn := datahook.MigrationStep()
 	if fn == nil {
 		return nil
 	}

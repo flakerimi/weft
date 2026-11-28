@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/data"
 	"github.com/flakerimi/weft/warp/warptest"
@@ -599,12 +600,9 @@ func TestDiffAllEngines(t *testing.T) {
 					data.NewStore[diffTag](db, "diff_tags")
 					data.NewStore[relPlainProd](db, "diff_products")
 				}})
-				// R2-M1 (diff.go:134): verify via TestingDiffHook that cold Diff runs inside a ReadOnly transaction on PostgreSQL and MySQL!
+				// R2-M1 (diff.go:134): verify via datahook.SetDiff that cold Diff runs inside a ReadOnly transaction on PostgreSQL and MySQL!
 				roTxChecked := false
-				data.TestingDiffHook(func(ctx context.Context, q interface {
-					ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-					QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-				}) error {
+				datahook.SetDiff(func(ctx context.Context, q datahook.Querier) error {
 					switch eng.name {
 					case "sqlite":
 						_, err := q.ExecContext(ctx, `DELETE FROM "diff_categories" WHERE 1 = 0`)
@@ -631,12 +629,12 @@ func TestDiffAllEngines(t *testing.T) {
 					return nil
 				})
 				extraFKDiffs, err := data.For(appPlain).Diff(ctx)
-				data.TestingDiffHook(nil)
+				datahook.SetDiff(nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if !roTxChecked {
-					t.Fatalf("expected TestingDiffHook to verify read-only mode on %s", eng.name)
+					t.Fatalf("expected the diff hook to verify read-only mode on %s", eng.name)
 				}
 				wantExtraFK := []data.Difference{
 					{Table: "diff_products", Item: "category_id", Database: "REFERENCES diff_categories (id) ON DELETE RESTRICT", Model: "no foreign key"},

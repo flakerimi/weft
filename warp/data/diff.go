@@ -10,32 +10,13 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
+
+	"github.com/flakerimi/weft/internal/datahook"
 )
 
-var (
-	diffHookMu sync.Mutex
-	diffHook   func(ctx context.Context, q interface {
-		ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-	}) error
-)
-
-// TestingDiffHook registers a callback invoked inside db.Diff's read
-// transaction. Pass nil to clear. For tests only; an app never sets it.
-func TestingDiffHook(fn func(ctx context.Context, q interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}) error) {
-	diffHookMu.Lock()
-	defer diffHookMu.Unlock()
-	diffHook = fn
-}
-
+// runDiffHook calls the hook a test set with datahook.SetDiff, if any.
 func runDiffHook(ctx context.Context, q querier) error {
-	diffHookMu.Lock()
-	fn := diffHook
-	diffHookMu.Unlock()
+	fn := datahook.Diff()
 	if fn == nil {
 		return nil
 	}

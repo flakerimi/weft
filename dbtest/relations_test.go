@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/data"
 	"github.com/flakerimi/weft/warp/warptest"
@@ -326,10 +327,10 @@ func TestBelongsToListBatchesQueries(t *testing.T) {
 	}
 
 	var queries []string
-	data.SetQueryHook(data.For(app), func(q string) {
+	datahook.SetQuery(data.For(app), func(q string) {
 		queries = append(queries, q)
 	})
-	defer data.SetQueryHook(data.For(app), nil)
+	defer datahook.SetQuery(data.For(app), nil)
 
 	l, err := prods.List(ctx, data.Query{PerPage: 20})
 	if err != nil {
@@ -1174,10 +1175,10 @@ func TestManyToManyListBatchesQueries(t *testing.T) {
 	}
 
 	var queries []string
-	data.SetQueryHook(data.For(app), func(q string) {
+	datahook.SetQuery(data.For(app), func(q string) {
 		queries = append(queries, q)
 	})
-	defer data.SetQueryHook(data.For(app), nil)
+	defer datahook.SetQuery(data.For(app), nil)
 
 	// List 20 articles (each has 1 belongs_to Category and 1 many_to_many Tags):
 	// 1 count + 1 rows + 1 belongs_to categories batch + 1 many_to_many tags batch = 4 queries!
@@ -1829,10 +1830,10 @@ func TestHasManyListBatchesQueries(t *testing.T) {
 		}
 
 		var queries []string
-		data.SetQueryHook(data.For(app), func(q string) {
+		datahook.SetQuery(data.For(app), func(q string) {
 			queries = append(queries, q)
 		})
-		defer data.SetQueryHook(data.For(app), nil)
+		defer datahook.SetQuery(data.For(app), nil)
 
 		// List 5 categories (each has 2 has_many relations: ArticleIDs []int64 and Articles []data.Ref):
 		// 1 count + 1 rows + 1 has_many ArticleIDs batch + 1 has_many Articles batch = 4 queries!
