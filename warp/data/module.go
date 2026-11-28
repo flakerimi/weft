@@ -292,6 +292,10 @@ func (db *DB) open(ctx context.Context) error {
 	tables := slices.Clone(db.tables)
 	db.mu.Unlock()
 
+	if err := checkStartupRelations(tables); err != nil {
+		return err
+	}
+
 	cfg := db.app.Config()
 	driver, url := cfg.Get("DB_DRIVER"), cfg.Get("DB_URL")
 	var d dialect

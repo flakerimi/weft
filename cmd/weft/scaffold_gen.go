@@ -17,6 +17,7 @@ type resource struct {
 	Table, View  string            // ProductsTable, ProductView
 	Auth         bool              // app/modules.go lists auth.Module()
 	Session      bool              // the app has web/session.ts
+	SeedOrder    []string          // target plurals in topological dependency order for story()
 	TargetBodies map[string]string // target plural -> Go literal for seeding a target record in story()
 }
 
@@ -141,27 +142,23 @@ func (r *resource) story() ([]byte, error) {
 	usesTime := pf.Type == "date" || pf.Type == "datetime"
 	pkg, typ, api := r.Plural, r.Plural+"."+r.Type, "/api/"+r.Plural
 
-	var seedTargets []string
-	seenSeed := map[string]bool{}
-	for _, f := range r.Fields {
-		switch f.Type {
-		case "belongs_to":
-			target := pluralOf(f.Name)
-			if !seenSeed[target] {
-				seenSeed[target] = true
-				seedTargets = append(seedTargets, target)
-			}
-		case "many_to_many":
-			target := pluralOf(singularOf(f.Name))
-			if !seenSeed[target] {
-				seenSeed[target] = true
-				seedTargets = append(seedTargets, target)
+	seedTargets := r.SeedOrder
+	if len(seedTargets) == 0 {
+		seenSeed := map[string]bool{}
+		for _, f := range r.Fields {
+			switch f.Type {
+			case "belongs_to", "many_to_many":
+				target := f.targetTable()
+				if !seenSeed[target] {
+					seenSeed[target] = true
+					seedTargets = append(seedTargets, target)
+				}
 			}
 		}
 	}
 	for k, f := range r.Fields {
 		if f.Type == "belongs_to" {
-			target := pluralOf(f.Name)
+			target := f.targetTable()
 			v := "seed_" + target + ".ID"
 			for i := range all[k] {
 				all[k][i].lit = v
@@ -199,11 +196,15 @@ func (r *resource) story() ([]byte, error) {
 		b.WriteString("\tauthtest.Owner(t, c)\n")
 	}
 	for _, target := range seedTargets {
+		v := "seed_" + target
+		if target == "users" {
+			fmt.Fprintf(&b, "\t%s := data.Ref{ID: 1}\n", v)
+			continue
+		}
 		seedBody := r.TargetBodies[target]
 		if seedBody == "" {
 			seedBody = `map[string]any{"name": "alpha"}`
 		}
-		v := "seed_" + target
 		fmt.Fprintf(&b, "\tvar %s data.Ref\n", v)
 		fmt.Fprintf(&b, "\tc.Post(%q, %s).Want(http.StatusCreated).JSON(&%s)\n", "/api/"+target, seedBody, v)
 	}
@@ -214,7 +215,7 @@ func (r *resource) story() ([]byte, error) {
 	for _, f := range r.Fields {
 		switch f.Type {
 		case "belongs_to":
-			target := pluralOf(f.Name)
+			target := f.targetTable()
 			refGo := pascal(f.Name)
 			fmt.Fprintf(&b, "\tif first.%s == nil || first.%s.ID != seed_%s.ID {\n\t\tt.Fatalf(\"first.%s = %%+v, want id %%d\", first.%s, seed_%s.ID)\n\t}\n", refGo, refGo, target, refGo, refGo, target)
 		case "has_many":
@@ -274,9 +275,9 @@ func (r *resource) story() ([]byte, error) {
 	fmt.Fprintf(&b, "\tif %s {\n\t\tt.Errorf(\"GET after the PATCH = %%+v\", shown)\n\t}\n", all[patch][2].differs("shown."+pf.goName()))
 	for _, f := range r.Fields {
 		if f.Type == "many_to_many" {
-			target := pluralOf(singularOf(f.Name))
+			target := f.targetTable()
 			idsGo := f.goName()
-			refsGo := pascal(target)
+			refsGo := pascal(pluralOf(singularOf(f.Name)))
 			fmt.Fprintf(&b, "\tc.Patch(%q+idOf(first), map[string]any{%q: []int64{seed_%s.ID}}).Want(http.StatusOK).JSON(&changed)\n", api+"/", f.jsonName(), target)
 			fmt.Fprintf(&b, "\tif !slices.Equal(changed.%s, []int64{seed_%s.ID}) || len(changed.%s) != 1 || changed.%s[0].ID != seed_%s.ID {\n\t\tt.Errorf(\"PATCH %s answered %%+v\", changed)\n\t}\n", idsGo, target, refsGo, refsGo, target, f.jsonName())
 		}
@@ -340,12 +341,11 @@ func (r *resource) tableVue() string {
 			continue
 		}
 		if f.Type == "belongs_to" || f.Type == "many_to_many" {
-			target := pluralOf(f.Name)
+			target := f.targetTable()
 			if f.Type == "many_to_many" {
-				target = pluralOf(singularOf(f.Name))
 				hasM2M = true
 			}
-			if !seenRelTarget[target] {
+			if target != "users" && !seenRelTarget[target] {
 				seenRelTarget[target] = true
 				relTargets = append(relTargets, target)
 			}
@@ -362,8 +362,12 @@ func (r *resource) tableVue() string {
 		case "int":
 			cfg += ", step: 1"
 		case "belongs_to":
-			target := pluralOf(f.Name)
-			cfg += ", control: 'select', items: " + camel(target) + "Options.value"
+			target := f.targetTable()
+			if target == "users" {
+				cfg += ", step: 1"
+			} else {
+				cfg += ", control: 'select', items: " + camel(target) + "Options.value"
+			}
 		}
 		fields = append(fields, cfg+" },")
 		if f.Type == "text" {
@@ -486,16 +490,12 @@ func (r *resource) tableVue() string {
 				m2mTargets = append(m2mTargets, f.jsonName())
 			}
 		}
-		b.WriteString("\nconst selectedM2M = ref<Record<string, number[]>>({})\n")
-		fmt.Fprintf(&b, "const resource = {\n  ...api.%s,\n  create: (body: %sInput) => api.%s.create({ ...body", r.API, r.Type, r.API)
+		fmt.Fprintf(&b, "\nlet editingRecord: %s | null = null\nfunction bindRecord(rec: %s | null) {\n  editingRecord = rec\n  return true\n}\nfunction sameIDs(a: number[] | undefined, b: number[] | undefined) {\n  return !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i])\n}\n", r.Type, r.Type)
+		fmt.Fprintf(&b, "const resource = {\n  ...api.%s,\n  update: async (id: number, body: Partial<%sInput>) => {\n    const patch: Partial<%sInput> = { ...body }\n", r.API, r.Type, r.Type)
 		for _, jn := range m2mTargets {
-			fmt.Fprintf(&b, ", %s: selectedM2M.value.%s ?? []", jn, jn)
+			fmt.Fprintf(&b, "    if (editingRecord && sameIDs(patch.%s, editingRecord.%s)) delete patch.%s\n", jn, jn, jn)
 		}
-		fmt.Fprintf(&b, " }),\n  update: (id: number, body: Partial<%sInput>) => api.%s.update(id, { ...body", r.Type, r.API)
-		for _, jn := range m2mTargets {
-			fmt.Fprintf(&b, ", %s: selectedM2M.value.%s ?? []", jn, jn)
-		}
-		b.WriteString(" }),\n}\n")
+		fmt.Fprintf(&b, "    if (editingRecord && Object.keys(patch).length === 0) return editingRecord\n    return api.%s.update(id, patch)\n  },\n}\n", r.API)
 	}
 	b.WriteString("</script>\n\n<template>\n  <DataTable\n")
 	if r.Session {
@@ -520,15 +520,52 @@ func (r *resource) tableVue() string {
 	}
 	b.WriteString("  >\n")
 	if hasM2M {
+		b.WriteString("    <template #dialog=\"{ state, record }\">\n      <template v-if=\"bindRecord(record)\">\n")
 		for _, f := range r.Fields {
-			if f.Type == "many_to_many" {
-				target := pluralOf(singularOf(f.Name))
-				jn := f.jsonName()
-				lbl := capital(human(f.Name))
-				fmt.Fprintf(&b, "    <template #toolbar>\n      <FormField label=%q>\n        <Select v-model=\"selectedM2M.%s\" :items=\"%sOptions\" multiple placeholder=%q />\n      </FormField>\n    </template>\n", lbl, jn, camel(target), lbl)
-				break
+			if f.Type == "has_many" {
+				continue
+			}
+			jn := f.jsonName()
+			lbl := capital(human(f.Name))
+			switch f.Type {
+			case "many_to_many":
+				target := f.targetTable()
+				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=\"%sOptions\" multiple placeholder=%q />\n        </FormField>\n", jn, lbl, jn, camel(target), lbl)
+			case "belongs_to":
+				target := f.targetTable()
+				if target == "users" {
+					fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" :step=\"1\" />\n        </FormField>\n", jn, lbl, jn)
+				} else {
+					fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=\"%sOptions\" placeholder=%q />\n        </FormField>\n", jn, lbl, jn, camel(target), lbl)
+				}
+			case "enum":
+				var opts []string
+				for _, c := range f.Choices {
+					opts = append(opts, "{ label: "+ts(capital(human(c)))+", value: "+ts(c)+" }")
+				}
+				itemsLit := "[" + strings.Join(opts, ", ") + "]"
+				if len(f.Choices) <= 4 {
+					fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <RadioGroup v-model=\"state.%s\" :items=%q orientation=\"horizontal\" />\n        </FormField>\n", jn, lbl, jn, itemsLit)
+				} else {
+					fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=%q placeholder=%q />\n        </FormField>\n", jn, lbl, jn, itemsLit, lbl)
+				}
+			case "bool":
+				fmt.Fprintf(&b, "        <FormField name=%q>\n          <Checkbox v-model=\"state.%s\" label=%q />\n        </FormField>\n", jn, jn, lbl)
+			case "int":
+				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" :step=\"1\" />\n        </FormField>\n", jn, lbl, jn)
+			case "float":
+				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
+			case "text":
+				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Textarea v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
+			case "email":
+				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" type=\"email\" />\n        </FormField>\n", jn, lbl, jn)
+			case "url":
+				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" type=\"url\" />\n        </FormField>\n", jn, lbl, jn)
+			default:
+				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
 			}
 		}
+		b.WriteString("      </template>\n    </template>\n")
 	}
 	fmt.Fprintf(&b, "    <template #%s-cell=\"{ row }\">\n      <Link :to=\"`/%s/${row.id}`\">{{ row.%s }}</Link>\n    </template>\n", label, r.Plural, label)
 	for _, f := range r.Fields {

@@ -582,9 +582,6 @@ type querier interface {
 // is ever dropped or changed. It returns a note for each index it dropped.
 // url names the database in its sentences.
 func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url string) ([]string, error) {
-	if err := checkStartupRelations(tables); err != nil {
-		return nil, err
-	}
 	tables = orderTablesForMigration(tables)
 	safeURL := redactURL(url)
 	raw := func(err error) error {

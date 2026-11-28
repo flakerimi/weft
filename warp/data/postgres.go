@@ -93,7 +93,8 @@ SELECT a.attname,
        pg_catalog.format_type(a.atttypid, a.atttypmod),
        a.attnotnull,
        a.atthasdef OR a.attidentity <> '',
-       COALESCE((SELECT TRUE FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY(i.indkey)), FALSE)
+       COALESCE((SELECT TRUE FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY(i.indkey)), FALSE),
+       COALESCE((SELECT TRUE FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND NOT i.indisprimary AND a.attnum = ANY(i.indkey) LIMIT 1), FALSE)
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
@@ -112,7 +113,7 @@ SELECT a.attname,
 	for rows.Next() {
 		var name, rawType string
 		var info columnInfo
-		if err := rows.Scan(&name, &rawType, &info.notNull, &info.dflt, &info.pk); err != nil {
+		if err := rows.Scan(&name, &rawType, &info.notNull, &info.dflt, &info.pk, &info.unique); err != nil {
 			return nil, err
 		}
 		info.typ = normalizePGType(rawType)

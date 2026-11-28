@@ -97,17 +97,31 @@ func parseMySQLTime(s string) (time.Time, error) {
 
 func (mysql) columns(ctx context.Context, q querier, table string) (map[string]columnInfo, error) {
 	const query = `
-SELECT COLUMN_NAME,
-       DATA_TYPE,
-       COLUMN_TYPE,
-       COALESCE(COLLATION_NAME, ''),
-       IS_NULLABLE = 'NO',
-       COLUMN_DEFAULT IS NOT NULL OR EXTRA LIKE '%auto_increment%',
-       COLUMN_KEY = 'PRI'
-  FROM information_schema.COLUMNS
- WHERE TABLE_SCHEMA = DATABASE()
-   AND TABLE_NAME = ?
- ORDER BY ORDINAL_POSITION`
+SELECT c.COLUMN_NAME,
+       c.DATA_TYPE,
+       c.COLUMN_TYPE,
+       COALESCE(c.COLLATION_NAME, ''),
+       c.IS_NULLABLE = 'NO',
+       c.COLUMN_DEFAULT IS NOT NULL OR c.EXTRA LIKE '%auto_increment%',
+       EXISTS (
+           SELECT 1 FROM information_schema.STATISTICS s
+            WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA
+              AND s.TABLE_NAME = c.TABLE_NAME
+              AND s.COLUMN_NAME = c.COLUMN_NAME
+              AND s.INDEX_NAME = 'PRIMARY'
+       ),
+       c.COLUMN_KEY = 'UNI' OR EXISTS (
+           SELECT 1 FROM information_schema.STATISTICS s
+            WHERE s.TABLE_SCHEMA = c.TABLE_SCHEMA
+              AND s.TABLE_NAME = c.TABLE_NAME
+              AND s.COLUMN_NAME = c.COLUMN_NAME
+              AND s.NON_UNIQUE = 0
+              AND s.INDEX_NAME <> 'PRIMARY'
+       )
+  FROM information_schema.COLUMNS c
+ WHERE c.TABLE_SCHEMA = DATABASE()
+   AND c.TABLE_NAME = ?
+ ORDER BY c.ORDINAL_POSITION`
 	rows, err := q.QueryContext(ctx, query, table)
 	if err != nil {
 		return nil, err
@@ -117,7 +131,7 @@ SELECT COLUMN_NAME,
 	for rows.Next() {
 		var name, dataType, colType string
 		var info columnInfo
-		if err := rows.Scan(&name, &dataType, &colType, &info.collation, &info.notNull, &info.dflt, &info.pk); err != nil {
+		if err := rows.Scan(&name, &dataType, &colType, &info.collation, &info.notNull, &info.dflt, &info.pk, &info.unique); err != nil {
 			return nil, err
 		}
 		info.typ, info.rawType = normalizeMySQLType(dataType, colType)

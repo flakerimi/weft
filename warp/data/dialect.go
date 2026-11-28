@@ -114,6 +114,7 @@ type columnInfo struct {
 	notNull   bool
 	dflt      bool // it has a default
 	pk        bool // it is part of the primary key
+	unique    bool // it has a unique index or constraint outside the primary key
 }
 
 // indexInfo is what the database says of one index.

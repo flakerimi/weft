@@ -828,34 +828,25 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 			if info.rawType != "" {
 				shown = info.rawType
 			}
-			up := strings.ToUpper(shown)
-			if isMy && (strings.Contains(up, "TEXT") || strings.Contains(up, "BLOB") || strings.Contains(up, "JSON")) {
-				exprDef := "('')"
-				if strings.Contains(up, "BLOB") {
-					exprDef = "(_binary'')"
-				} else if strings.Contains(up, "JSON") {
-					exprDef = "('{}')"
-				}
-				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT %s, or ALTER TABLE %s DROP COLUMN %s; before starting.",
-					jt, name, d.quote(jt), d.quote(name), shown, exprDef, d.quote(jt), d.quote(name))
+			dropSQL := "ALTER TABLE " + d.quote(jt) + " DROP COLUMN " + d.quote(name)
+			if info.pk {
+				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s; before starting.",
+					jt, name, dropSQL)
 			}
-			dfltLit := "''"
-			switch {
-			case strings.Contains(up, "INT") || strings.Contains(up, "DOUBLE") || strings.Contains(up, "FLOAT") || strings.Contains(up, "REAL") || strings.Contains(up, "NUMERIC") || strings.Contains(up, "DECIMAL"):
-				dfltLit = "0"
-			case strings.Contains(up, "BOOL"):
-				dfltLit = "FALSE"
-			case strings.Contains(up, "BYTEA"):
-				dfltLit = `'\x'`
-			case strings.Contains(up, "TIME") || strings.Contains(up, "DATE"):
+			if info.unique {
+				nullSQL := "ALTER TABLE " + d.quote(jt) + " ALTER COLUMN " + d.quote(name) + " DROP NOT NULL"
 				if isMy {
-					dfltLit = "'0001-01-01 00:00:00.000000'"
-				} else {
-					dfltLit = "'0001-01-01T00:00:00Z'"
+					nullSQL = "ALTER TABLE " + d.quote(jt) + " MODIFY COLUMN " + d.quote(name) + " " + shown + " NULL"
 				}
+				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s; before starting.",
+					jt, name, dropSQL, nullSQL)
 			}
-			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s, or ALTER TABLE %s DROP COLUMN %s; before starting.",
-				jt, name, d.quote(jt), d.quote(name), dfltLit, d.quote(jt), d.quote(name))
+			if alterSQL, ok := joinExtraColumnDefaultSQL(d, jt, name, shown, isMy); ok {
+				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s; before starting.",
+					jt, name, alterSQL, dropSQL)
+			}
+			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or give it a default of its type; before starting.",
+				jt, name, dropSQL)
 		}
 	}
 	fks, err := d.foreignKeys(ctx, q, jt)
@@ -899,6 +890,59 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 		return fmt.Errorf("join table %s has no unique constraint on (%s, %s); run %s; before starting.", jt, colA, colB, uniqSQL)
 	}
 	return nil
+}
+
+func joinExtraColumnDefaultSQL(d dialect, jt, col, shown string, isMy bool) (string, bool) {
+	up := strings.ToUpper(strings.TrimSpace(shown))
+	if strings.HasSuffix(up, "[]") || strings.Contains(up, "ARRAY") {
+		return "", false
+	}
+	base, _, _ := strings.Cut(up, "(")
+	base = strings.TrimSpace(base)
+	for _, suf := range []string{" UNSIGNED", " ZEROFILL"} {
+		base = strings.TrimSuffix(base, suf)
+	}
+	base = strings.TrimSpace(base)
+	if isMy {
+		switch base {
+		case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
+			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT ('')", d.quote(jt), d.quote(col), shown), true
+		case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB":
+			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT (_binary'')", d.quote(jt), d.quote(col), shown), true
+		case "JSON":
+			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT ('{}')", d.quote(jt), d.quote(col), shown), true
+		case "VARCHAR", "CHAR":
+			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ''", d.quote(jt), d.quote(col)), true
+		case "VARBINARY", "BINARY":
+			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT (_binary'')", d.quote(jt), d.quote(col), shown), true
+		case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "FLOAT", "DOUBLE", "DOUBLE PRECISION", "REAL", "DECIMAL", "DEC", "NUMERIC":
+			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", d.quote(jt), d.quote(col)), true
+		case "BOOL", "BOOLEAN":
+			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", d.quote(jt), d.quote(col)), true
+		case "DATETIME":
+			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01 00:00:00.000000'", d.quote(jt), d.quote(col)), true
+		case "DATE":
+			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01'", d.quote(jt), d.quote(col)), true
+		case "TIME":
+			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '00:00:00'", d.quote(jt), d.quote(col)), true
+		}
+		return "", false
+	}
+	switch base {
+	case "TEXT", "VARCHAR", "CHARACTER VARYING", "CHAR", "CHARACTER", "BPCHAR":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ''", d.quote(jt), d.quote(col)), true
+	case "SMALLINT", "INT2", "INTEGER", "INT", "INT4", "BIGINT", "INT8", "REAL", "FLOAT4", "DOUBLE PRECISION", "FLOAT8", "NUMERIC", "DECIMAL":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", d.quote(jt), d.quote(col)), true
+	case "BOOLEAN", "BOOL":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT FALSE", d.quote(jt), d.quote(col)), true
+	case "BYTEA":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '\\x'", d.quote(jt), d.quote(col)), true
+	case "TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP", "TIMESTAMP WITHOUT TIME ZONE":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01T00:00:00Z'", d.quote(jt), d.quote(col)), true
+	case "DATE":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01'", d.quote(jt), d.quote(col)), true
+	}
+	return "", false
 }
 
 // orderTablesForMigration returns tables ordered so that any parent table in a
@@ -1030,6 +1074,11 @@ func hasReadonlyTag(warpTag string) bool {
 	return false
 }
 
+type startupMistakeError struct{ msg string }
+
+func (e startupMistakeError) Error() string             { return e.msg }
+func (startupMistakeError) IsRegistrationMistake() bool { return true }
+
 func checkStartupRelations(tables []*table) error {
 	byName := make(map[string]*table, len(tables))
 	for _, t := range tables {
@@ -1038,30 +1087,30 @@ func checkStartupRelations(tables []*table) error {
 	for _, t := range tables {
 		for _, rel := range t.belongsTo {
 			if byName[rel.target] == nil {
-				return fmt.Errorf("%s: %s is tagged data:\"belongs_to=%s\", and no store keeps table %s; register a store for %s.",
-					t.name, rel.col.field, rel.target, rel.target, rel.target)
+				return startupMistakeError{fmt.Sprintf("warp: %s: %s is tagged data:\"belongs_to=%s\", and no store keeps table %s; register a store for %s.",
+					t.name, rel.col.field, rel.target, rel.target, rel.target)}
 			}
 		}
 		for _, rel := range t.manyToMany {
 			if byName[rel.target] == nil {
-				return fmt.Errorf("%s: %s is tagged data:\"many_to_many=%s\", and no store keeps table %s; register a store for %s.",
-					t.name, rel.field, rel.target, rel.target, rel.target)
+				return startupMistakeError{fmt.Sprintf("warp: %s: %s is tagged data:\"many_to_many=%s\", and no store keeps table %s; register a store for %s.",
+					t.name, rel.field, rel.target, rel.target, rel.target)}
 			}
 		}
 		for _, rel := range t.hasMany {
 			child := byName[rel.target]
 			if child == nil {
-				return fmt.Errorf("%s: %s is tagged data:%q, and no store keeps table %s; register a store for %s.",
-					t.name, rel.field, rel.rawTag, rel.target, rel.target)
+				return startupMistakeError{fmt.Sprintf("warp: %s: %s is tagged data:%q, and no store keeps table %s; register a store for %s.",
+					t.name, rel.field, rel.rawTag, rel.target, rel.target)}
 			}
 			c := child.col(rel.fkCol)
 			if c == nil {
-				return fmt.Errorf("%s: %s is tagged data:%q, and %s (%s) has no column %s; tag it has_many=%s:<column>, or add the belongs_to field to %s.",
-					t.name, rel.field, rel.rawTag, child.name, child.model, rel.fkCol, child.name, child.model)
+				return startupMistakeError{fmt.Sprintf("warp: %s: %s is tagged data:%q, and %s (%s) has no column %s; tag it has_many=%s:<column>, or add the belongs_to field to %s.",
+					t.name, rel.field, rel.rawTag, child.name, child.model, rel.fkCol, child.name, child.model)}
 			}
 			if c.kind != kindInteger {
-				return fmt.Errorf("%s: %s is tagged data:%q, and %s.%s is not an integer column; use an int64 or *int64 belongs_to field on %s.",
-					t.name, rel.field, rel.rawTag, child.name, rel.fkCol, child.model)
+				return startupMistakeError{fmt.Sprintf("warp: %s: %s is tagged data:%q, and %s.%s is not an integer column; use an int64 or *int64 belongs_to field on %s.",
+					t.name, rel.field, rel.rawTag, child.name, rel.fkCol, child.model)}
 			}
 		}
 	}

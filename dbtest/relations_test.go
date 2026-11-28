@@ -1390,7 +1390,8 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 			}
 		})
 
-		// 5. S3R1-I1: Extra VARCHAR(80) NOT NULL PRIMARY KEY with no default is refused on all three engines!
+		// 5. S3R1-I1 & R2-C2: Extra VARCHAR(80) NOT NULL PRIMARY KEY or UNIQUE column with no default is refused on all three engines,
+		// does not offer a constant SET DEFAULT, and running its printed repair allows creating two distinct links!
 		t.Run("extra text primary key without default refused", func(t *testing.T) {
 			var ddl string
 			switch vars["DB_DRIVER"] {
@@ -1405,6 +1406,105 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "join table jarticles_jtags has column external_key, which is NOT NULL with no default") {
 				t.Fatalf("extra text PK without default Start = %v", err)
 			}
+			if strings.Contains(err.Error(), "SET DEFAULT") {
+				t.Fatalf("extra text PK without default offered constant SET DEFAULT: %v", err)
+			}
+			if vars["DB_DRIVER"] != "sqlite" {
+				_, afterRun, ok1 := strings.Cut(err.Error(), "run ")
+				stmt, _, ok2 := strings.Cut(afterRun, "; before starting")
+				if !ok1 || !ok2 {
+					t.Fatalf("expected runnable DROP COLUMN in PK error: %v", err)
+				}
+				execRaw(stmt)
+				var tags *data.Store[JTag]
+				var arts *data.Store[JArticle]
+				cOk := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+					db := data.For(app)
+					tags = data.NewStore[JTag](db, "jtags")
+					arts = data.NewStore[JArticle](db, "jarticles")
+				}})
+				t1, t2 := JTag{Name: "One"}, JTag{Name: "Two"}
+				if err := tags.Create(ctx, &t1); err != nil {
+					t.Fatal(err)
+				}
+				if err := tags.Create(ctx, &t2); err != nil {
+					t.Fatal(err)
+				}
+				art := JArticle{Title: "Two Links", TagIDs: []int64{t1.ID, t2.ID}}
+				if err := arts.Create(ctx, &art); err != nil {
+					t.Fatalf("Create with two links after PK DROP COLUMN failed: %v", err)
+				}
+				cOk.App.Stop(ctx)
+			}
+		})
+
+		// 5b. R2-C2 & R2-M1: Extra UNIQUE column without default offers DROP COLUMN or DROP NOT NULL (never constant SET DEFAULT),
+		// and types without a known safe default (such as INTERVAL / UUID / ENUM) offer only DROP COLUMN.
+		t.Run("extra unique column and unknown-default types", func(t *testing.T) {
+			if vars["DB_DRIVER"] == "sqlite" {
+				return
+			}
+			var uniqDDL, specialDDL string
+			switch vars["DB_DRIVER"] {
+			case "postgres":
+				uniqDDL = `CREATE TABLE "jarticles_jtags" ("jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, "ext_code" VARCHAR(80) NOT NULL UNIQUE, UNIQUE ("jarticle_id", "jtag_id"))`
+				specialDDL = `CREATE TABLE "jarticles_jtags" ("jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, "span" INTERVAL NOT NULL, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "mysql":
+				uniqDDL = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `ext_code` VARCHAR(80) NOT NULL UNIQUE, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+				specialDDL = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `kind` ENUM('a','b') NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+			}
+			errUniq := recreateWithJoin(uniqDDL)
+			if errUniq == nil || strings.Contains(errUniq.Error(), "SET DEFAULT") {
+				t.Fatalf("extra unique column Start = %v (must not offer constant SET DEFAULT)", errUniq)
+			}
+			// Run the second alternative (making the unique column nullable) and verify two distinct links succeed!
+			_, afterOr, ok1 := strings.Cut(errUniq.Error(), ", or ")
+			nullStmt, _, ok2 := strings.Cut(afterOr, "; before starting")
+			if !ok1 || !ok2 {
+				t.Fatalf("expected nullable ALTER in unique error: %v", errUniq)
+			}
+			execRaw(nullStmt)
+			var tags *data.Store[JTag]
+			var arts *data.Store[JArticle]
+			cOk := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+				db := data.For(app)
+				tags = data.NewStore[JTag](db, "jtags")
+				arts = data.NewStore[JArticle](db, "jarticles")
+			}})
+			t1, t2 := JTag{Name: "U1"}, JTag{Name: "U2"}
+			if err := tags.Create(ctx, &t1); err != nil {
+				t.Fatal(err)
+			}
+			if err := tags.Create(ctx, &t2); err != nil {
+				t.Fatal(err)
+			}
+			art := JArticle{Title: "Two Unique-Nullable Links", TagIDs: []int64{t1.ID, t2.ID}}
+			if err := arts.Create(ctx, &art); err != nil {
+				t.Fatalf("Create with two links after making unique column nullable failed: %v", err)
+			}
+			cOk.App.Stop(ctx)
+
+			// Special type without safe constant default (INTERVAL on PG, ENUM on MySQL): offers only DROP COLUMN.
+			errSpec := recreateWithJoin(specialDDL)
+			if errSpec == nil || strings.Contains(errSpec.Error(), "SET DEFAULT") || !strings.Contains(errSpec.Error(), "or give it a default of its type") {
+				t.Fatalf("special type Start = %v", errSpec)
+			}
+			_, afterRun, ok1 := strings.Cut(errSpec.Error(), "run ")
+			dropStmt, _, ok2 := strings.Cut(afterRun, ", or give it a default of its type")
+			if !ok1 || !ok2 {
+				t.Fatalf("expected runnable DROP COLUMN in special type error: %v", errSpec)
+			}
+			execRaw(dropStmt)
+			appSpec := warp.New(warp.ConfigFrom(vars))
+			appSpec.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
+				db := data.For(app)
+				data.NewStore[JTag](db, "jtags")
+				data.NewStore[JArticle](db, "jarticles")
+			}})
+			if err := appSpec.Start(ctx); err != nil {
+				t.Fatalf("Start after special type DROP COLUMN (%s) failed: %v", dropStmt, err)
+			}
+			appSpec.Stop(ctx)
 		})
 
 		// 6. S3R1-I1: Extra database-filled primary key (SQLite INTEGER PRIMARY KEY NOT NULL,
@@ -1697,7 +1797,7 @@ func TestRelationTargetAndColumnStartupChecksAllEngines(t *testing.T) {
 				register: func(db *data.DB) {
 					data.NewStore[ParentMissingChild](db, "categories")
 				},
-				want: `categories: ParentMissingChild.GhostIDs is tagged data:"has_many=ghosts", and no store keeps table ghosts; register a store for ghosts.`,
+				want: `warp: categories: ParentMissingChild.GhostIDs is tagged data:"has_many=ghosts", and no store keeps table ghosts; register a store for ghosts.`,
 			},
 			{
 				name: "has_many missing fk column on child store",
@@ -1705,7 +1805,7 @@ func TestRelationTargetAndColumnStartupChecksAllEngines(t *testing.T) {
 					data.NewStore[ChildNoFK](db, "products")
 					data.NewStore[ParentMissingFKCol](db, "categories")
 				},
-				want: `categories: ParentMissingFKCol.ProductIDs is tagged data:"has_many=products:team_id", and products (ChildNoFK) has no column team_id; tag it has_many=products:<column>, or add the belongs_to field to ChildNoFK.`,
+				want: `warp: categories: ParentMissingFKCol.ProductIDs is tagged data:"has_many=products:team_id", and products (ChildNoFK) has no column team_id; tag it has_many=products:<column>, or add the belongs_to field to ChildNoFK.`,
 			},
 			{
 				name: "has_many non-integer fk column on child store",
@@ -1713,21 +1813,21 @@ func TestRelationTargetAndColumnStartupChecksAllEngines(t *testing.T) {
 					data.NewStore[ChildTextFK](db, "products")
 					data.NewStore[ParentWrongFKType](db, "categories")
 				},
-				want: `categories: ParentWrongFKType.ProductIDs is tagged data:"has_many=products:team_id", and products.team_id is not an integer column; use an int64 or *int64 belongs_to field on ChildTextFK.`,
+				want: `warp: categories: ParentWrongFKType.ProductIDs is tagged data:"has_many=products:team_id", and products.team_id is not an integer column; use an int64 or *int64 belongs_to field on ChildTextFK.`,
 			},
 			{
 				name: "belongs_to missing parent store",
 				register: func(db *data.DB) {
 					data.NewStore[ChildMissingBelongsTo](db, "tickets")
 				},
-				want: `tickets: ChildMissingBelongsTo.TeamID is tagged data:"belongs_to=teams", and no store keeps table teams; register a store for teams.`,
+				want: `warp: tickets: ChildMissingBelongsTo.TeamID is tagged data:"belongs_to=teams", and no store keeps table teams; register a store for teams.`,
 			},
 			{
 				name: "many_to_many missing target store",
 				register: func(db *data.DB) {
 					data.NewStore[PostMissingManyToMany](db, "posts")
 				},
-				want: `posts: PostMissingManyToMany.TagIDs is tagged data:"many_to_many=tags", and no store keeps table tags; register a store for tags.`,
+				want: `warp: posts: PostMissingManyToMany.TagIDs is tagged data:"many_to_many=tags", and no store keeps table tags; register a store for tags.`,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1740,8 +1840,8 @@ func TestRelationTargetAndColumnStartupChecksAllEngines(t *testing.T) {
 					app.Stop(ctx)
 					t.Fatalf("Start succeeded for %s, want error containing %q", tc.name, tc.want)
 				}
-				if !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("Start error = %q, want %q", err.Error(), tc.want)
+				if err.Error() != tc.want {
+					t.Fatalf("Start error = %q, want exact %q", err.Error(), tc.want)
 				}
 			})
 		}
@@ -1760,7 +1860,12 @@ func TestHasManyCreateRollsBackOnLoadFailureAllEngines(t *testing.T) {
 		_ = arts
 		db := data.For(c.App)
 
-		// Drop the child table after startup so loadHasMany fails during Create of a parent with only has_many relations.
+		existing := HMCategory{Name: "Existing Category"}
+		if err := cats.Create(ctx, &existing); err != nil {
+			t.Fatal(err)
+		}
+
+		// Drop the child table after startup so loadHasMany fails during Create and Update of a parent with only has_many relations.
 		switch vars["DB_DRIVER"] {
 		case "sqlite", "postgres":
 			if _, err := db.Exec(ctx, `DROP TABLE "articles"`); err != nil {
@@ -1778,11 +1883,30 @@ func TestHasManyCreateRollsBackOnLoadFailureAllEngines(t *testing.T) {
 			t.Fatal("Create succeeded when child table was dropped")
 		}
 		if cat.ID != 0 {
-			t.Fatalf("cat.ID = %d after failed Create, want 0", cat.ID)
+			t.Fatalf("cat.ID = 0 after failed Create, got %d", cat.ID)
 		}
 		count, err := cats.Count(ctx)
-		if err != nil || count != 0 {
-			t.Fatalf("cats.Count after failed Create = %d, %v; want 0 (transaction rolled back)", count, err)
+		if err != nil || count != 1 {
+			t.Fatalf("cats.Count after failed Create = %d, %v; want 1 (transaction rolled back)", count, err)
+		}
+
+		// R2-M2: Update of a parent with only has_many relations also rolls back when loadRelations fails.
+		_, err = cats.Update(ctx, existing.ID, &HMCategory{Name: "Changed Name"}, []string{"name"})
+		if err == nil {
+			t.Fatal("Update succeeded when child table was dropped")
+		}
+		var rawName string
+		q := `SELECT "name" FROM "categories" WHERE "id" = ?`
+		if vars["DB_DRIVER"] == "postgres" {
+			q = `SELECT "name" FROM "categories" WHERE "id" = $1`
+		} else if vars["DB_DRIVER"] == "mysql" {
+			q = "SELECT `name` FROM `categories` WHERE `id` = ?"
+		}
+		if err := db.QueryRow(ctx, q, existing.ID).Scan(&rawName); err != nil {
+			t.Fatal(err)
+		}
+		if rawName != "Existing Category" {
+			t.Fatalf("name in DB after failed Update = %q, want Existing Category (transaction rolled back)", rawName)
 		}
 	})
 }
