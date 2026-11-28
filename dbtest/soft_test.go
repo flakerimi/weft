@@ -36,7 +36,7 @@ func TestSoftDeleteAllEngines(t *testing.T) {
 				db = d
 				s = data.NewStore[SoftItem](d, "products")
 			}})
-			cl := &clock{time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)}
+			cl := &clock{now: time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)}
 			db.SetClock(cl.Now)
 
 			a := SoftItem{Name: "Lamp", Price: 12.5, Status: "live"}
@@ -58,7 +58,7 @@ func TestSoftDeleteAllEngines(t *testing.T) {
 			}
 
 			// Soft delete Lamp.
-			cl.now = cl.now.Add(time.Hour)
+			cl.set(cl.Now().Add(time.Hour))
 			if err := s.Delete(ctx, a.ID); err != nil {
 				t.Fatal(err)
 			}

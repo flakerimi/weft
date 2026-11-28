@@ -15,6 +15,42 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 - Explicit rename and drop migrations with `db.Migrate` (`data.Migration`, `data.RenameTable`, `data.DropTable`, `data.RenameColumn`, `data.DropColumn`), recorded in `_warp_migrations` with fresh-database baselining, projected-schema preflight checks, per-step digests, and MySQL per-step crash recovery.
 - `db.Diff`, `data.FormatDiff`, `WARP_DB_DIFF=1`, and `weft db` to compare the live database read-only against the app's registered stores and `db.Migrate` list.
 
+## 0.0.25
+
+- Accounts (0.2.0). The login has four roles, owner, administrator, member
+  and viewer, with permissions by grant (`auth.Grant`); sessions kept in a
+  table, so one or all can be ended; invitations, sign-up
+  (`AUTH_REGISTRATION`, `invite` by default) and password reset by mailed
+  links; a count of failed logins per account across addresses; and API keys
+  (`API_KEYS=on`). A reset ends every session and deletes the user's API
+  keys; a password change ends the other sessions and keeps the keys.
+- The `mail` module prints each message to standard error, framed and as it
+  is, so a link copies from a terminal (the log gets one line, `mail
+  printed`, with no body), or sends it over SMTP from a queue in memory;
+  `mailtest` reads it in tests. `auth` needs it: an app made
+  before lists `mail.Module()` before `auth.Module()` in `app/modules.go`.
+- The `middleware` module adds security headers to every answer, one log line
+  per request (`LOG`) and a rate limit on `/api` (`RATE_LIMIT`); `WrapAll`
+  wraps every request an app answers; the server times out a slow request
+  (30 s) and an idle connection (120 s).
+- `@weft/ui` has `useSession()`, `requireSession()`, `sessionEnded()`,
+  `nextPath()`, `perm` on `Button` and `DataTable`, and `Guard`. An app's own
+  `web/session.ts` is no longer written; `weft create` writes pages to sign
+  up, reset a password, and manage one's account and the users, and
+  `weft scaffold` guards its pages by permission.
+- Date and time fields: the `date` rule, `format` in the generated schema,
+  date and time controls in `EntityDialog` (`useDateFields()`), and date
+  fields in the pages `weft scaffold` writes.
+- Upgrading from 0.0.24: `weft upgrade` lists `mail.Module()` before
+  `auth.Module()` in `app/modules.go` (or, when it cannot edit the list,
+  says the line to add and exits 1 before it writes anything), writes the
+  pages and forms the login's links open (`/password`, `/forgot`,
+  `/register`, `/account`, `/users`) and `web/session-check.ts` where the app
+  lacks them, never writing over a file (an app already on the version gets
+  them when it lacks `/password`), and says to list `middleware.Module()`
+  first; an old `web/session.ts` is kept and can go once no page imports it.
+  Everyone signs in once after the upgrade.
+
 ## 0.0.24
 
 - Chrome's Issues panel is empty on weft.base.al. `Input`, `InputNumber`,

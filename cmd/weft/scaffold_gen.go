@@ -15,8 +15,7 @@ type resource struct {
 	Type         string            // Product
 	API          string            // products, as weft gen names api.products
 	Table, View  string            // ProductsTable, ProductView
-	Auth         bool              // app/modules.go lists auth.Module()
-	Session      bool              // the app has web/session.ts
+	Auth         bool              // app/modules.go lists auth.Module(): the pages show by permission
 	SeedOrder    []string          // target plurals in topological dependency order for story()
 	TargetBodies map[string]string // target plural -> Go literal for seeding a target record in story()
 }
@@ -333,6 +332,7 @@ func (r *resource) tableVue() string {
 	seenRelTarget := map[string]bool{}
 	hasM2M := false
 	used := map[string]bool{}
+	times := false // a column is a date or a datetime, written with wireTimeText
 	if label == "id" {
 		columns = append(columns, "{ key: 'id', label: 'Id', sortable: true, rowHeader: true },")
 	}
@@ -380,6 +380,9 @@ func (r *resource) tableVue() string {
 			used["number"] = true
 		case "belongs_to":
 			col += ", format: (_, row) => row." + f.Name + "?.name ?? ''"
+		case "date", "datetime":
+			col += ", format: (v) => wireTimeText(v, '" + f.Type + "')"
+			times = true
 		}
 		if f.Name == label {
 			col += ", rowHeader: true"
@@ -400,11 +403,8 @@ func (r *resource) tableVue() string {
 	var b strings.Builder
 	b.WriteString("<script setup vapor lang=\"ts\">\n")
 	b.WriteString(wrap("// ", fmt.Sprintf("An island on /%s: the %s from the server, searched, sorted, filtered and paged there, through DataTable, which makes, changes and deletes them in its dialog with the rules the server has. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural))))
-	switch {
-	case len(relTargets) > 0:
+	if len(relTargets) > 0 {
 		b.WriteString("import { computed, onMounted, ref } from 'vue'\n")
-	case r.Session:
-		b.WriteString("import { onMounted, ref } from 'vue'\n")
 	}
 	imports := "TableColumn"
 	if len(filters) > 0 {
@@ -412,45 +412,76 @@ func (r *resource) tableVue() string {
 	} else {
 		imports = "EntityFieldConfig, TableColumn"
 	}
-	fmt.Fprintf(&b, "import type { %s } from '@weft/ui'\n", imports)
+	// The many_to_many dialog draws its own date and time controls, with the
+	// conversions the wire needs.
+	dialogDate, dialogDatetime := false, false
+	if hasM2M {
+		for _, f := range r.Fields {
+			dialogDate = dialogDate || f.Type == "date"
+			dialogDatetime = dialogDatetime || f.Type == "datetime"
+		}
+	}
+	var values []string
+	if dialogDate {
+		values = append(values, "dateToWire")
+	}
+	if dialogDatetime {
+		values = append(values, "localToWire")
+	}
+	if r.Auth && len(relTargets) > 0 {
+		values = append(values, "requireSession")
+	}
+	if r.Auth {
+		values = append(values, "sessionEnded")
+	}
+	if times {
+		values = append(values, "useDateFields")
+	}
+	if dialogDate {
+		values = append(values, "wireToDate")
+	}
+	if dialogDatetime {
+		values = append(values, "wireToLocal")
+	}
+	if times {
+		values = append(values, "wireTimeText")
+	}
+	if len(values) > 0 {
+		fmt.Fprintf(&b, "import { %s, type %s } from '@weft/ui'\n", strings.Join(values, ", "), strings.ReplaceAll(imports, ", ", ", type "))
+	} else {
+		fmt.Fprintf(&b, "import type { %s } from '@weft/ui'\n", imports)
+	}
 	apiImports := "api, schema, type " + r.Type
-	if r.Session {
+	if r.Auth {
 		apiImports = "api, ApiError, schema, type " + r.Type
 	}
 	if hasM2M {
 		apiImports += ", type " + r.Type + "Input"
 	}
-	if r.Session {
-		fmt.Fprintf(&b, "import { %s } from '../.weft-types/api.ts'\n", apiImports)
-		b.WriteString("import { requireUser, signInAgain, useSession } from '../session.ts'\n\n")
-		if len(relTargets) == 0 {
-			b.WriteString("// The table asks only once the visitor is known to be signed in.\nconst ready = ref(false)\nconst { session } = useSession()\nonMounted(async () => {\n  ready.value = (await requireUser()) !== null\n})\n\n")
-		} else {
-			b.WriteString("// The table asks only once the visitor is known to be signed in.\nconst ready = ref(false)\nconst { session } = useSession()\n")
-			for _, target := range relTargets {
-				fmt.Fprintf(&b, "const %sOptions = ref<{ label: string; value: number }[]>([])\n", camel(target))
-			}
-			b.WriteString("onMounted(async () => {\n  ready.value = (await requireUser()) !== null\n  if (ready.value) {\n")
-			for _, target := range relTargets {
-				tAPI := camel(target)
-				fmt.Fprintf(&b, "    %sOptions.value = (await api.%s.all()).map((r) => ({ label: r.name, value: r.id }))\n", tAPI, tAPI)
-			}
-			b.WriteString("  }\n})\n\n")
+	fmt.Fprintf(&b, "import { %s } from '../.weft-types/api.ts'\n\n", apiImports)
+	if r.Auth {
+		b.WriteString("// The session can end while the list is open (signed out in another tab):\n// the next page, sort or search is a 401, so the session is asked again\n// and the visitor sent to sign in and back.\nfunction listFailed(e: unknown) {\n  if (e instanceof ApiError && e.status === 401) void sessionEnded()\n}\n\n")
+	}
+	if len(relTargets) > 0 {
+		b.WriteString("// The choices of each relation, the records' names from /all.\n")
+		for _, target := range relTargets {
+			fmt.Fprintf(&b, "const %sOptions = ref<{ label: string; value: number }[]>([])\n", camel(target))
 		}
-		b.WriteString("// The session can end while the list is open (signed out in another tab):\n// the next page, sort or search is a 401, and the visitor signs in again.\nfunction listFailed(e: unknown) {\n  if (e instanceof ApiError && e.status === 401) signInAgain()\n}\n\n")
-	} else {
-		fmt.Fprintf(&b, "import { %s } from '../.weft-types/api.ts'\n\n", apiImports)
-		if len(relTargets) > 0 {
-			for _, target := range relTargets {
-				fmt.Fprintf(&b, "const %sOptions = ref<{ label: string; value: number }[]>([])\n", camel(target))
-			}
-			b.WriteString("onMounted(async () => {\n")
-			for _, target := range relTargets {
-				tAPI := camel(target)
-				fmt.Fprintf(&b, "  %sOptions.value = (await api.%s.all()).map((r) => ({ label: r.name, value: r.id }))\n", tAPI, tAPI)
-			}
-			b.WriteString("})\n\n")
+		b.WriteString("onMounted(async () => {\n")
+		if r.Auth {
+			fmt.Fprintf(&b, "  // Asked only once the visitor is known to read the %s.\n  if (!(await requireSession({ perm: '%s:read' }))) return\n", human(r.Plural), r.Plural)
 		}
+		for _, target := range relTargets {
+			tAPI := camel(target)
+			fmt.Fprintf(&b, "  %sOptions.value = (await api.%s.all()).map((r) => ({ label: r.name, value: r.id }))\n", tAPI, tAPI)
+		}
+		b.WriteString("})\n\n")
+	}
+	if times {
+		b.WriteString("// The dialog's date and time controls: a DatePicker, and an InputTime beside it.\nuseDateFields()\n\n")
+	}
+	if dialogDatetime {
+		b.WriteString("// A datetime in the dialog's datetime-local control: the instant in UTC on the\n// wire, the date and time of day where the browser is in the control.\nconst localText = (v: string | null | undefined) => {\n  const l = wireToLocal(v)\n  return l ? `${l.date}T${l.time}` : ''\n}\nconst fromLocalText = (v: unknown) =>\n  typeof v === 'string' && v.length >= 16 ? localToWire(v.slice(0, 10), v.slice(11)) || null : null\n\n")
 	}
 	if used["number"] {
 		b.WriteString("const number = (v: unknown) => (v == null ? '' : (v as number).toLocaleString())\n")
@@ -497,30 +528,33 @@ func (r *resource) tableVue() string {
 		}
 		fmt.Fprintf(&b, "    if (editingRecord && Object.keys(patch).length === 0) return editingRecord\n    return api.%s.update(id, patch)\n  },\n}\n", r.API)
 	}
-	b.WriteString("</script>\n\n<template>\n  <DataTable\n")
-	if r.Session {
-		b.WriteString("    v-if=\"ready\"\n")
-	}
+	b.WriteString("</script>\n\n<template>\n")
+	// The table, which a Guard holds when the routes have permissions.
+	var t strings.Builder
+	t.WriteString("  <DataTable\n")
 	resExpr := "api." + r.API
 	if hasM2M {
 		resExpr = "resource"
 	}
-	fmt.Fprintf(&b, "    :resource=%q\n    :schema=\"schema.%sInput\"\n    :columns=\"columns\"\n", resExpr, r.Type)
+	fmt.Fprintf(&t, "    :resource=%q\n    :schema=\"schema.%sInput\"\n    :columns=\"columns\"\n", resExpr, r.Type)
+	if r.Auth {
+		fmt.Fprintf(&t, "    perm=%q\n", r.Plural)
+	}
 	if len(filters) > 0 {
-		b.WriteString("    :filter-defs=\"filterDefs\"\n")
+		t.WriteString("    :filter-defs=\"filterDefs\"\n")
 	}
-	b.WriteString("    :fields=\"fields\"\n")
-	fmt.Fprintf(&b, "    name=%q\n", human(r.Name))
+	t.WriteString("    :fields=\"fields\"\n")
+	fmt.Fprintf(&t, "    name=%q\n", human(r.Name))
 	if label != "name" {
-		fmt.Fprintf(&b, "    label-key=%q\n", label)
+		fmt.Fprintf(&t, "    label-key=%q\n", label)
 	}
-	fmt.Fprintf(&b, "    caption=%q\n    empty-title=%q\n    empty-description=%q\n", capital(human(r.Plural)), "No "+human(r.Plural), "Make one with New "+human(r.Name)+", or change the search.")
-	if r.Session {
-		b.WriteString("    @error=\"listFailed\"\n")
+	fmt.Fprintf(&t, "    caption=%q\n    empty-title=%q\n    empty-description=%q\n", capital(human(r.Plural)), "No "+human(r.Plural), "Make one with New "+human(r.Name)+", or change the search.")
+	if r.Auth {
+		t.WriteString("    @error=\"listFailed\"\n")
 	}
-	b.WriteString("  >\n")
+	t.WriteString("  >\n")
 	if hasM2M {
-		b.WriteString("    <template #dialog=\"{ state, record }\">\n      <template v-if=\"bindRecord(record)\">\n")
+		t.WriteString("    <template #dialog=\"{ state, record }\">\n      <template v-if=\"bindRecord(record)\">\n")
 		for _, f := range r.Fields {
 			if f.Type == "has_many" {
 				continue
@@ -530,13 +564,13 @@ func (r *resource) tableVue() string {
 			switch f.Type {
 			case "many_to_many":
 				target := f.targetTable()
-				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=\"%sOptions\" multiple placeholder=%q />\n        </FormField>\n", jn, lbl, jn, camel(target), lbl)
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=\"%sOptions\" multiple placeholder=%q />\n        </FormField>\n", jn, lbl, jn, camel(target), lbl)
 			case "belongs_to":
 				target := f.targetTable()
 				if target == "users" {
-					fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" :step=\"1\" />\n        </FormField>\n", jn, lbl, jn)
+					fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" :step=\"1\" />\n        </FormField>\n", jn, lbl, jn)
 				} else {
-					fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=\"%sOptions\" placeholder=%q />\n        </FormField>\n", jn, lbl, jn, camel(target), lbl)
+					fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=\"%sOptions\" placeholder=%q />\n        </FormField>\n", jn, lbl, jn, camel(target), lbl)
 				}
 			case "enum":
 				var opts []string
@@ -545,40 +579,54 @@ func (r *resource) tableVue() string {
 				}
 				itemsLit := "[" + strings.Join(opts, ", ") + "]"
 				if len(f.Choices) <= 4 {
-					fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <RadioGroup v-model=\"state.%s\" :items=%q orientation=\"horizontal\" />\n        </FormField>\n", jn, lbl, jn, itemsLit)
+					fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <RadioGroup v-model=\"state.%s\" :items=%q orientation=\"horizontal\" />\n        </FormField>\n", jn, lbl, jn, itemsLit)
 				} else {
-					fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=%q placeholder=%q />\n        </FormField>\n", jn, lbl, jn, itemsLit, lbl)
+					fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Select v-model=\"state.%s\" :items=%q placeholder=%q />\n        </FormField>\n", jn, lbl, jn, itemsLit, lbl)
 				}
 			case "bool":
-				fmt.Fprintf(&b, "        <FormField name=%q>\n          <Checkbox v-model=\"state.%s\" label=%q />\n        </FormField>\n", jn, jn, lbl)
+				fmt.Fprintf(&t, "        <FormField name=%q>\n          <Checkbox v-model=\"state.%s\" label=%q />\n        </FormField>\n", jn, jn, lbl)
 			case "int":
-				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" :step=\"1\" />\n        </FormField>\n", jn, lbl, jn)
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" :step=\"1\" />\n        </FormField>\n", jn, lbl, jn)
 			case "float":
-				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <InputNumber v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
 			case "text":
-				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Textarea v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Textarea v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
 			case "email":
-				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" type=\"email\" />\n        </FormField>\n", jn, lbl, jn)
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" type=\"email\" />\n        </FormField>\n", jn, lbl, jn)
 			case "url":
-				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" type=\"url\" />\n        </FormField>\n", jn, lbl, jn)
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" type=\"url\" />\n        </FormField>\n", jn, lbl, jn)
+			case "date", "datetime":
+				// A required time is a string on the wire, empty until chosen.
+				orEmpty := ""
+				if !f.Null {
+					orEmpty = " ?? ''"
+				}
+				get, set := "wireToDate(state."+jn+") ?? ''", "dateToWire(typeof $event === 'string' && $event !== '' ? $event : null)"
+				kind := "date"
+				if f.Type == "datetime" {
+					get, set, kind = "localText(state."+jn+")", "fromLocalText($event)", "datetime-local"
+				}
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Input type=%q :model-value=%q @update:model-value=%q />\n        </FormField>\n", jn, lbl, kind, get, "state."+jn+" = "+set+orEmpty)
 			default:
-				fmt.Fprintf(&b, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
 			}
 		}
-		b.WriteString("      </template>\n    </template>\n")
+		t.WriteString("      </template>\n    </template>\n")
 	}
-	fmt.Fprintf(&b, "    <template #%s-cell=\"{ row }\">\n      <Link :to=\"`/%s/${row.id}`\">{{ row.%s }}</Link>\n    </template>\n", label, r.Plural, label)
+	fmt.Fprintf(&t, "    <template #%s-cell=\"{ row }\">\n      <Link :to=\"`/%s/${row.id}`\">{{ row.%s }}</Link>\n    </template>\n", label, r.Plural, label)
 	for _, f := range r.Fields {
 		switch f.Type {
 		case "enum":
-			fmt.Fprintf(&b, "    <template #%s-cell=\"{ row }\">\n      <Badge v-if=\"row.%s\" :label=\"row.%s\" variant=\"soft\" />\n    </template>\n", f.Name, f.Name, f.Name)
+			fmt.Fprintf(&t, "    <template #%s-cell=\"{ row }\">\n      <Badge v-if=\"row.%s\" :label=\"row.%s\" variant=\"soft\" />\n    </template>\n", f.Name, f.Name, f.Name)
 		case "bool":
-			fmt.Fprintf(&b, "    <template #%s-cell=\"{ row }\">\n      <Badge v-if=\"row.%s != null\" :label=\"row.%s ? 'Yes' : 'No'\" :tone=\"row.%s ? 'success' : 'neutral'\" variant=\"soft\" />\n    </template>\n", f.Name, f.Name, f.Name, f.Name)
+			fmt.Fprintf(&t, "    <template #%s-cell=\"{ row }\">\n      <Badge v-if=\"row.%s != null\" :label=\"row.%s ? 'Yes' : 'No'\" :tone=\"row.%s ? 'success' : 'neutral'\" variant=\"soft\" />\n    </template>\n", f.Name, f.Name, f.Name, f.Name)
 		}
 	}
-	b.WriteString("  </DataTable>\n")
-	if r.Session {
-		b.WriteString("  <Alert v-else-if=\"session.problem\" tone=\"danger\" :title=\"session.problem\" />\n  <Skeleton v-else height=\"12rem\" />\n")
+	t.WriteString("  </DataTable>\n")
+	if r.Auth {
+		fmt.Fprintf(&b, "  <Guard perm=\"%s:read\">\n%s    <template #loading><Skeleton height=\"12rem\" /></template>\n  </Guard>\n", r.Plural, indent(t.String()))
+	} else {
+		b.WriteString(t.String())
 	}
 	b.WriteString("</template>\n")
 	return b.String()
@@ -589,49 +637,65 @@ func (r *resource) viewVue() string {
 	var b strings.Builder
 	b.WriteString("<script setup vapor lang=\"ts\">\n")
 	b.WriteString(wrap("// ", fmt.Sprintf("An island on the run-time page /%s/[id]: reads the id from the address, asks api.%s.show, and shows the %s, or that there is none with that id. weft scaffold wrote it; it is yours to change.", r.Plural, r.API, human(r.Name))))
-	b.WriteString("import { onMounted, ref } from 'vue'\nimport { entityProblem, useParams } from '@weft/ui'\n")
-	fmt.Fprintf(&b, "import { api, ApiError, type %s } from '../.weft-types/api.ts'\n", r.Type)
-	if r.Session {
-		b.WriteString("import { requireUser, useSession } from '../session.ts'\n")
+	ui := "entityProblem, useParams"
+	if r.Auth {
+		ui = "entityProblem, requireSession, useParams"
 	}
+	for _, f := range r.Fields {
+		if f.isTime() {
+			ui += ", wireTimeText"
+			break
+		}
+	}
+	b.WriteString("import { onMounted, ref } from 'vue'\nimport { " + ui + " } from '@weft/ui'\n")
+	fmt.Fprintf(&b, "import { api, ApiError, type %s } from '../.weft-types/api.ts'\n", r.Type)
 	fmt.Fprintf(&b, "\nconst record = ref<%s | null>(null)\nconst missing = ref(false)\nconst problem = ref('')\nconst loading = ref(true)\n\n", r.Type)
 	b.WriteString("// Only an id as the server writes one: digits with no leading zero, so\n// /" + r.Plural + "/0x2a is not record 42.\nfunction idOf(raw: string | undefined): number | null {\n  if (!raw || !/^[1-9][0-9]*$/.test(raw)) return null\n  const id = Number(raw)\n  return Number.isSafeInteger(id) ? id : null\n}\n\n")
 	b.WriteString("onMounted(async () => {\n  try {\n")
-	if r.Session {
-		b.WriteString("    if (!(await requireUser())) {\n      problem.value = useSession().session.problem\n      return\n    }\n")
+	if r.Auth {
+		fmt.Fprintf(&b, "    if (!(await requireSession({ perm: '%s:read' }))) return\n", r.Plural)
 	}
 	fmt.Fprintf(&b, "    const id = idOf(useParams('/%s/:id').id)\n    if (id === null) missing.value = true\n    else record.value = await api.%s.show(id)\n", r.Plural, r.API)
 	b.WriteString("  } catch (e) {\n    if (e instanceof ApiError && e.status === 404) missing.value = true\n")
 	b.WriteString("    // Said as the components say it: no answer, a non-Warp answer, or a bug.\n    else problem.value = entityProblem(e, new Set()).message\n")
 	b.WriteString("  } finally {\n    loading.value = false\n  }\n})\n\n")
 	b.WriteString("const shown = (v: unknown) => (v == null ? '' : String(v))\nconst number = (v: number | null | undefined) => (v == null ? '' : v.toLocaleString())\nconst moment = (v: string | null | undefined) => (v == null ? '' : new Date(v).toLocaleString())\nconst yesNo = (v: boolean | null | undefined) => (v == null ? '' : v ? 'Yes' : 'No')\n")
-	b.WriteString("</script>\n\n<template>\n  <Stack :gap=\"4\">\n    <Skeleton v-if=\"loading\" height=\"8rem\" />\n")
-	fmt.Fprintf(&b, "    <EmptyState v-else-if=\"missing\" title=\"No %s has that id.\" />\n", human(r.Name))
-	b.WriteString("    <Alert v-else-if=\"problem\" tone=\"danger\" :title=\"problem\" />\n    <Card v-else-if=\"record\">\n")
+	b.WriteString("</script>\n\n<template>\n")
+	// The record, which a Guard holds when the routes have permissions.
+	var v strings.Builder
+	v.WriteString("  <Stack :gap=\"4\">\n    <Skeleton v-if=\"loading\" height=\"8rem\" />\n")
+	fmt.Fprintf(&v, "    <EmptyState v-else-if=\"missing\" title=\"No %s has that id.\" />\n", human(r.Name))
+	v.WriteString("    <Alert v-else-if=\"problem\" tone=\"danger\" :title=\"problem\" />\n    <Card v-else-if=\"record\">\n")
 	if label == "id" {
-		fmt.Fprintf(&b, "      <template #header>%s {{ record.id }}</template>\n", capital(human(r.Name)))
+		fmt.Fprintf(&v, "      <template #header>%s {{ record.id }}</template>\n", capital(human(r.Name)))
 	} else {
-		fmt.Fprintf(&b, "      <template #header>{{ record.%s }}</template>\n", label)
+		fmt.Fprintf(&v, "      <template #header>{{ record.%s }}</template>\n", label)
 	}
-	b.WriteString("      <Stack :gap=\"2\">\n")
+	v.WriteString("      <Stack :gap=\"2\">\n")
 	for _, f := range r.Fields {
-		lbl := capital(human(f.Name))
+		show := "shown(record." + f.jsonName() + ")"
 		switch f.Type {
 		case "belongs_to":
-			fmt.Fprintf(&b, "        <span>%s: {{ record.%s?.name ?? '' }}</span>\n", lbl, f.Name)
+			show = "record." + f.Name + "?.name ?? ''"
 		case "many_to_many":
-			plural := pluralOf(singularOf(f.Name))
-			fmt.Fprintf(&b, "        <span>%s: {{ record.%s.map((r) => r.name).join(', ') }}</span>\n", lbl, plural)
+			show = "record." + pluralOf(singularOf(f.Name)) + ".map((r) => r.name).join(', ')"
 		case "int", "float":
-			fmt.Fprintf(&b, "        <span>%s: {{ number(record.%s) }}</span>\n", lbl, f.jsonName())
+			show = "number(record." + f.jsonName() + ")"
 		case "bool":
-			fmt.Fprintf(&b, "        <span>%s: {{ yesNo(record.%s) }}</span>\n", lbl, f.jsonName())
-		default:
-			fmt.Fprintf(&b, "        <span>%s: {{ shown(record.%s) }}</span>\n", lbl, f.jsonName())
+			show = "yesNo(record." + f.jsonName() + ")"
+		case "date", "datetime":
+			show = "wireTimeText(record." + f.jsonName() + ", '" + f.Type + "')"
 		}
+		fmt.Fprintf(&v, "        <span>%s: {{ %s }}</span>\n", capital(human(f.Name)), show)
 	}
-	b.WriteString("        <span>Made {{ moment(record.created_at) }}, changed {{ moment(record.updated_at) }}</span>\n      </Stack>\n    </Card>\n")
-	fmt.Fprintf(&b, "    <Link to=\"/%s\">Back to the %s</Link>\n  </Stack>\n</template>\n", r.Plural, human(r.Plural))
+	v.WriteString("        <span>Made {{ moment(record.created_at) }}, changed {{ moment(record.updated_at) }}</span>\n      </Stack>\n    </Card>\n")
+	fmt.Fprintf(&v, "    <Link to=\"/%s\">Back to the %s</Link>\n  </Stack>\n", r.Plural, human(r.Plural))
+	if r.Auth {
+		fmt.Fprintf(&b, "  <Guard perm=\"%s:read\">\n%s    <template #loading><Skeleton height=\"8rem\" /></template>\n  </Guard>\n", r.Plural, indent(v.String()))
+	} else {
+		b.WriteString(v.String())
+	}
+	b.WriteString("</template>\n")
 	return b.String()
 }
 
@@ -678,4 +742,15 @@ useHead({ title: %[2]s, description: %[3]s })
 </template>
 `, r.View, ts(capital(human(r.Name))), ts("One "+human(r.Name)+" the app keeps."), strconv.Quote(capital(human(r.Name))),
 		wrap("// ", fmt.Sprintf("The %s are made after the build, so this page is built once, as a shell, and served for every /%s/<id>; its island reads the id.", human(r.Plural), r.Plural)))
+}
+
+// indent puts two more spaces before each line of text that is not empty.
+func indent(text string) string {
+	lines := strings.SplitAfter(text, "\n")
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			lines[i] = "  " + l
+		}
+	}
+	return strings.Join(lines, "")
 }

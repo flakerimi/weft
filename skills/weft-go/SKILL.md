@@ -1,6 +1,6 @@
 ---
 name: weft-go
-description: Use when writing or shipping the Go side of a Weft app - warp.App in main.go and its modules in app/modules.go, typed routes with warp.Get and warp.Post, tags and validation, the error shape, .env configuration, records with warp/data, login with warp/auth, the client weft gen writes, testing with warptest, serving the page build with warp.Serve and a folder with warp.WithFiles, and building the binary with weft build for another system or a scratch image.
+description: Use when writing or shipping the Go side of a Weft app - warp.App in main.go and its modules in app/modules.go, typed routes with warp.Get and warp.Post, tags and validation, the error shape, .env configuration, records with warp/data, login and mail with warp/auth and warp/mail, the client weft gen writes, testing with warptest, serving the page build with warp.Serve and a folder with warp.WithFiles, and building the binary with weft build for another system or a scratch image.
 ---
 
 # The Go side of a Weft app, and shipping it
@@ -46,9 +46,9 @@ func (module) Register(app *warp.App) error {
 - 200, `Post` 201, `warp.Status(200)` to change it; `warp.None` reads nothing, or answers 204.
 - Each exported input field takes one tag: `json` (body: POST, PUT, PATCH), `body:"json"` (whole body on one struct field), `query` (text, bool, numbers, pointer, `[]string`, `map[string]string` for `filter[k]`) or `path` (`{name}`).
 - Body is `application/json` (else 415), with no unknown field (400).
-- Rules: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b`, `unique` (`data` store checks it), `readonly` (never read). All rules but `required` pass an empty value. On `Patch` rules run only on sent fields (`warp.Sent`). Failure is 422. `Validate(ctx) error` checks across fields.
+- Rules: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b`, `unique` (`data` store checks it), `readonly` (never read). All rules but `required` pass an empty value; a non-nil pointer was sent. On `Patch` rules run only on sent fields (`warp.Sent`). Failure is 422. `Validate(ctx) error` checks across fields.
 - Give colliding routes (`GET /products` and `GET /products/{id}`) a `warp.Name`. Mistakes surface from `app.Err()`; `Serve` refuses to start.
-- `warp.Request(ctx)` is the request, `warp.ResponseHeader(ctx)` the answer headers. `app.Handle("GET /export.csv", h)` mounts a plain handler; `app.Wrap(mw)` wraps `/api`, `warp.With(mw)` one route.
+- `warp.Request(ctx)` is the request, `warp.ResponseHeader(ctx)` the answer headers. `app.Handle("GET /export.csv", h)` mounts a plain handler; `app.WrapAll(mw)` wraps every request, `app.Wrap(mw)` `/api`, `warp.With(mw)` one route.
 
 ## Errors and configuration
 
@@ -58,18 +58,18 @@ Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `wa
 
 ## Data, login and types
 
-- `weft create` lists `data.Module()`, `auth.Module()` and `hello.Module()`, with SQLite by default (`DB_DRIVER=sqlite|postgres|mysql`, `DB_URL` in `.env`; import the driver in `main.go`). A model embeds `data.Record` (or `data.SoftRecord` for soft delete); `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives `list`, `all`, `show`, `create`, `update`, `remove`. `data:"sort,filter,search"` opens `?sort=-price&q=lamp&filter[status]=live`; `belongs_to=<table>`, `many_to_many=<table>` and `has_many=<table>` wire relations. `db.Migrate(...)` runs explicit rename/drop steps, and `weft db` diffs the live database against the models.
-- `auth.Module()` after data: `AUTH_SECRET`, `AUTH_OWNER_EMAIL`; first start logs `<APP_URL>/setup#token=…`. `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
+- `weft create` lists `middleware`, `data`, `mail`, `auth` and `hello` modules, with SQLite by default (`DB_DRIVER=sqlite|postgres|mysql`, `DB_URL` in `.env`; import the driver in `main.go`). A model embeds `data.Record` (or `data.SoftRecord` for soft delete); `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives `list`, `all`, `show`, `create`, `update`, `remove`. `data:"sort,filter,search"` opens `?sort=-price&q=lamp&filter[status]=live`; `belongs_to=<table>`, `many_to_many=<table>` and `has_many=<table>` wire relations. `db.Migrate(...)` runs explicit rename/drop steps, and `weft db` diffs the live database against the models.
+- `auth.Module()` after data and mail: `AUTH_SECRET`, `AUTH_OWNER_EMAIL`; first start logs `<APP_URL>/setup#token=…`. Four roles; others join by an invitation `mail` prints to standard error until `MAIL=smtp`. `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
 - `weft scaffold item title done:bool` writes `app/items/`, its line in `app/modules.go` and the pages; `--api` for Go only. [Types](https://weft.base.al/docs/reference/scaffold).
 - `weft dev` and `weft build` run `weft gen`, writing `web/.weft-types/api.ts`: `api.<module>.<name>()`, `ApiError`, and `schema` for `Form`.
 
 ## Testing a module
 
-Test `app.Handler()` with `httptest` after checking `app.Err()`; `app.Start(ctx)` a module that migrates or starts. `warptest.New(t, vars, modules...)` starts the app with a client that keeps cookies; `authtest.Owner(t, c)` signs it in.
+Test `app.Handler()` with `httptest` after checking `app.Err()`; `app.Start(ctx)` a module that migrates or starts. `warptest.New(t, vars, modules...)` starts the app with a client that keeps cookies; `authtest.Owner(t, c)` signs it in, `authtest.As(t, c, role)` a fork.
 
 ## What Serve answers
 
-`/api` goes to the API. Any other path gets its page, else a listed file, else the app's `index.html` under `--app-prefix`, else a run-time page whose pattern matches, else `pages/404.vue` with 404. Serve sends the stored brotli or gzip and the build's `ETag`, caches hashed files for a year, sends `103 Early Hints` over HTTP/2 or a proxy, and answers `GET` and `HEAD` only. It panics at start if the build is incomplete.
+`/api` goes to the API. Any other path gets its page, else a listed file, else the app's `index.html` under `--app-prefix`, else a run-time page whose pattern matches, else `pages/404.vue` with 404. Serve sends the stored brotli or gzip and the build's `ETag`, caches hashed files for a year, and answers `GET` and `HEAD` only.
 
 ## Files from disk
 
@@ -115,4 +115,4 @@ Build for the image's system; `.dockerignore`: `*`, `!myapp`.
 
 ## Not yet
 
-Planned, not built (https://weft.base.al/docs/coming-next): roles, registration, reset and `mail`; date fields in scaffolded pages; `storage`, `events` and `live`; `jobs`, `i18n`, `middleware`, `docs`; `weft deploy`.
+Planned, not built (https://weft.base.al/docs/coming-next): `storage`, `events` and `live`; `jobs`, `i18n`, CORS, `docs`; `weft deploy`.

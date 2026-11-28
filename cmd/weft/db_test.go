@@ -94,7 +94,7 @@ func TestInitDeleteModeDB(t *testing.T) {
 	if code, out, errs := build(t); code != 0 {
 		t.Fatalf("weft build: exit %d: %s%s", code, out, errs)
 	}
-	_, _ = startApp(t, filepath.Join(app, "myapp"), app)
+	_, _, _ = startApp(t, filepath.Join(app, "myapp"), app)
 
 	code, out, errs = runCmd("db")
 	if code != 0 || out != "The database matches the app's records.\n" {

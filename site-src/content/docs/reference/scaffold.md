@@ -22,7 +22,7 @@ A field's type is written, never guessed from its name; with none it is `string`
 | `email`, `url` | `string` | `email`, `url` | `sort,search` |
 | `int`, `float` | `int64`, `float64` | | `sort` |
 | `bool` | `bool` | | `sort,filter` |
-| `date`, `datetime` | `time.Time`, RFC 3339 | | `sort`; with `--api` only, until 0.2.0 |
+| `date`, `datetime` | `time.Time`, RFC 3339 | `date` on a `date` | `sort` |
 | `enum=a,b` | `string` | `enum=a\|b` | `sort,filter` |
 | `belongs_to` | `<Name>ID int64` (or `*int64` with `:nullable`) and `<Name> *data.Ref` (`readonly`) | `required` unless `:nullable` | `sort,filter,belongs_to=<plural>` |
 | `many_to_many` | `<Singular>IDs []int64` and `<Plural> []data.Ref` (`readonly`) | | `many_to_many=<plural>` |
@@ -42,9 +42,9 @@ A relation targets the plural of the field's name (`category:belongs_to` → `ca
 | `app/<plural>/routes.go` | `data.Resource`, with `data.PerAction(auth.Per("<plural>"))` when `app/modules.go` lists `auth.Module()`, else open, which it says |
 | `app/<plural>/<plural>_test.go` | The story over HTTP on SQLite: make two, list sorted, searched and filtered, change, delete, and, with `auth`, 401 without a session |
 | `app/modules.go` | The import and `<plural>.Module()` last in the list; the rest, comments too, kept |
-| `web/components/<Plural>Table.vue`, `<Singular>View.vue` | Islands: a `DataTable` over `api.<plural>` and `schema.<Singular>Input`, and one record |
+| `web/components/<Plural>Table.vue`, `<Singular>View.vue` | Islands: a `DataTable` over `api.<plural>` and `schema.<Singular>Input`, and one record; with `auth`, each in a `Guard` for `<plural>:read`, the table with `perm="<plural>"` |
 | `web/pages/<plural>/index.vue`, `[id].vue` | The table's page and the record's run-time page |
 
-`--api` writes only the Go; it is needed for `date` and `datetime`, whose controls in the pages land in 0.2.0 ([Coming next](../coming-next.md#scaffolding-and-app-blocks)). It lists what it wrote under `Scaffolded <name> as <plural>:`.
+`--api` writes only the Go. A `date` or `datetime` not `required` is a pointer, so an emptied control clears it, and a table with one calls `useDateFields()`. It lists what it wrote under `Scaffolded <name> as <plural>:`.
 
-Nothing is written (one sentence, exit 1) when `app/<plural>` is there, or without `--api` the page folder, `web/pages/<plural>.vue` or an island, or a `date` or `datetime` field, or a relation whose target resource is not in `app/modules.go` yet, or when `app/modules.go` has no `func Modules() []warp.Module` returning a `[]warp.Module{...}` with `data.Module()`. `id`, `created_at` and `updated_at` (from `data.Record`), `actions` (`DataTable`'s), a field given twice, two fields that share a Go field or JSON key, a resource with no text field, an unknown type or modifier, or a modifier its type does not take exit 2. A later release's type exits 1 naming it, as `weft scaffold: field "photo" has type "image", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`: `image`, `file` (0.4.0), `json`, `translated` (0.6.0).
+Nothing is written (one sentence, exit 1) when `app/<plural>` is there, or without `--api` the page folder, `web/pages/<plural>.vue` or an island, or a relation whose target resource is not in `app/modules.go` yet, or when `app/modules.go` has no `func Modules() []warp.Module` returning a `[]warp.Module{...}` with `data.Module()`. `id`, `created_at` and `updated_at` (from `data.Record`), `actions` (`DataTable`'s), a field given twice, two fields that share a Go field or JSON key, a resource with no text field, an unknown type or modifier, or a modifier its type does not take exit 2. A later release's type exits 1 naming it, as `weft scaffold: field "photo" has type "image", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`: `image`, `file` (0.4.0), `json`, `translated` (0.6.0).
