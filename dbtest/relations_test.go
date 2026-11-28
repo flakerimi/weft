@@ -1601,6 +1601,13 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 				if cs != "latin1" || coll != "latin1_bin" || comm != "it's kept" {
 					t.Fatalf("MySQL MEDIUMTEXT after MODIFY: charset=%q collation=%q comment=%q", cs, coll, comm)
 				}
+
+				// R4-M3b: When a column comment contains a backslash, the printed MODIFY COLUMN omits COMMENT and tells the user to re-add it.
+				bsDDL := "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `note` VARCHAR(40) NOT NULL UNIQUE COMMENT 'path\\\\to\\\\code', UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+				errBS := recreateWithJoin(bsDDL)
+				if errBS == nil || strings.Contains(errBS.Error(), "COMMENT '") || !strings.Contains(errBS.Error(), "re-add its comment") {
+					t.Fatalf("MySQL backslash comment Start = %v, want no COMMENT clause and re-add guidance", errBS)
+				}
 			}
 		})
 

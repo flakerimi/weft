@@ -837,17 +837,21 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s; before starting.",
 					jt, name, dropSQL)
 			}
+			commentNote := ""
+			if isMy && strings.Contains(info.comment, `\`) {
+				commentNote = " (and re-add its comment)"
+			}
 			if info.unique {
 				nullSQL := "ALTER TABLE " + d.quote(jt) + " ALTER COLUMN " + d.quote(name) + " DROP NOT NULL"
 				if isMy {
 					nullSQL = "ALTER TABLE " + d.quote(jt) + " MODIFY COLUMN " + d.quote(name) + " " + mysqlColumnDef(decl, info, "NULL")
 				}
-				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s; before starting.",
-					jt, name, dropSQL, nullSQL)
+				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s%s; before starting.",
+					jt, name, dropSQL, nullSQL, commentNote)
 			}
 			if alterSQL, ok := joinExtraColumnDefaultSQL(d, jt, name, shown, decl, info, isMy); ok {
-				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s; before starting.",
-					jt, name, alterSQL, dropSQL)
+				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s%s, or %s; before starting.",
+					jt, name, alterSQL, commentNote, dropSQL)
 			}
 			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or give it a default of its type; before starting.",
 				jt, name, dropSQL)
@@ -907,7 +911,7 @@ func mysqlColumnDef(shown string, info columnInfo, tail string) string {
 	if tail != "" {
 		def += " " + tail
 	}
-	if info.comment != "" {
+	if info.comment != "" && !strings.Contains(info.comment, `\`) {
 		escaped := strings.ReplaceAll(info.comment, `'`, `''`)
 		def += " COMMENT '" + escaped + "'"
 	}

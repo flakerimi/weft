@@ -169,27 +169,45 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 		return nil, err
 	}
 	if len(migrations) > 0 || exists {
-		appliedSet := make(map[string]bool, len(applied))
-		for _, name := range applied {
-			appliedSet[name] = true
+		appliedByName := make(map[string]recordedMigration, len(applied))
+		for _, rec := range applied {
+			appliedByName[rec.name] = rec
 		}
 		regSet := make(map[string]bool, len(migrations))
 		for _, m := range migrations {
 			regSet[m.Name] = true
-			if !appliedSet[m.Name] {
+			rec, ok := appliedByName[m.Name]
+			if !ok {
 				diffs = append(diffs, Difference{
 					Table:    migrationsTable,
 					Item:     m.Name,
 					Database: "missing",
 					Model:    "migration",
 				})
+				continue
 			}
-		}
-		for _, name := range applied {
-			if !regSet[name] {
+			fullDigest := stepsDigest(m.Steps)
+			if !rec.baseline && rec.stepsDone < len(m.Steps) && rec.digest != fullDigest {
 				diffs = append(diffs, Difference{
 					Table:    migrationsTable,
-					Item:     name,
+					Item:     m.Name,
+					Database: fmt.Sprintf("step %d of %d", rec.stepsDone, len(m.Steps)),
+					Model:    "migration",
+				})
+			} else if rec.digest != "" && rec.digest != fullDigest {
+				diffs = append(diffs, Difference{
+					Table:    migrationsTable,
+					Item:     m.Name,
+					Database: "changed steps",
+					Model:    "migration",
+				})
+			}
+		}
+		for _, rec := range applied {
+			if !regSet[rec.name] {
+				diffs = append(diffs, Difference{
+					Table:    migrationsTable,
+					Item:     rec.name,
 					Database: "applied",
 					Model:    "not in db.Migrate",
 				})

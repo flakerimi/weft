@@ -37,7 +37,7 @@ type dataModule struct{ db *DB }
 func (m *dataModule) Name() string { return "data" }
 
 func (m *dataModule) Register(app *warp.App) error {
-	m.db = &DB{app: app, names: map[string]bool{}, indexes: map[string]*indexOwner{}, joins: map[string]*joinOwner{}, migNames: map[string]bool{}}
+	m.db = &DB{app: app, names: map[string]bool{}, indexes: map[string]*indexOwner{}, joins: map[string]*joinOwner{}, migNames: map[string]bool{}, migClashReported: map[string]bool{}}
 	warp.Provide(app, m.db)
 	return nil
 }
@@ -92,18 +92,19 @@ func For(app *warp.App) *DB { return warp.Need[*DB](app, "data") }
 type DB struct {
 	app *warp.App
 
-	mu         sync.Mutex
-	sql        *sql.DB
-	dialect    dialect
-	tables     []*table
-	names      map[string]bool        // the tables stores keep
-	indexes    map[string]*indexOwner // the unique indexes they need, by name
-	joins      map[string]*joinOwner  // the many_to_many join tables they need, by name
-	migrations []Migration            // explicit migrations registered via db.Migrate
-	migNames   map[string]bool        // names of registered migrations
-	started    bool                   // Migrate ran: no store may be made now
-	clock      func() time.Time
-	queryHook  func(string)
+	mu               sync.Mutex
+	sql              *sql.DB
+	dialect          dialect
+	tables           []*table
+	names            map[string]bool        // the tables stores keep
+	indexes          map[string]*indexOwner // the unique indexes they need, by name
+	joins            map[string]*joinOwner  // the many_to_many join tables they need, by name
+	migrations       []Migration            // explicit migrations registered via db.Migrate
+	migNames         map[string]bool        // names of registered migrations
+	migClashReported map[string]bool        // deduplicates migration/store clash mistakes
+	started          bool                   // Migrate ran: no store may be made now
+	clock            func() time.Time
+	queryHook        func(string)
 	// stopping is set once Stop begins: no Tx begins after it. txs counts
 	// the Tx calls running, running how many, for Stop to wait for.
 	stopping bool
@@ -247,6 +248,7 @@ func (db *DB) add(t *table) bool {
 	db.mu.Unlock()
 	if ok {
 		db.validateRelationTargets()
+		db.validateMigrationStoreClashes()
 	}
 	switch {
 	case started:
@@ -396,7 +398,7 @@ func (db *DB) open(ctx context.Context) error {
 		return err
 	}
 	now := db.now()
-	if err := runExplicitMigrations(ctx, conn, d, migrations, now, url); err != nil {
+	if err := runExplicitMigrations(ctx, conn, d, tables, migrations, now, url); err != nil {
 		conn.Close()
 		return err
 	}
