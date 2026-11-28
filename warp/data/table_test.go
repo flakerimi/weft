@@ -1062,3 +1062,31 @@ func TestDSN(t *testing.T) {
 		t.Errorf("notes %q, want %q", notes, want)
 	}
 }
+
+// On a soft table DeleteBy and DeleteBefore mark the rows not deleted yet.
+func TestSoftDeleteBySQL(t *testing.T) {
+	type Visit struct {
+		SoftRecord
+		UserID int64     `json:"user_id"`
+		At     time.Time `json:"at"`
+	}
+	tb, mistakes := tableOf(reflect.TypeFor[Visit](), "visits")
+	if len(mistakes) > 0 {
+		t.Fatal(mistakes)
+	}
+	for _, c := range []struct {
+		d          dialect
+		by, before string
+	}{
+		{sqlite{}, `UPDATE "visits" SET "deleted_at" = ? WHERE "user_id" = ? AND "deleted_at" IS NULL`, `UPDATE "visits" SET "deleted_at" = ? WHERE "at" < ? AND "deleted_at" IS NULL`},
+		{postgres{}, `UPDATE "visits" SET "deleted_at" = $1 WHERE "user_id" = $2 AND "deleted_at" IS NULL`, `UPDATE "visits" SET "deleted_at" = $1 WHERE "at" < $2 AND "deleted_at" IS NULL`},
+		{mysql{}, "UPDATE `visits` SET `deleted_at` = ? WHERE `user_id` = ? AND `deleted_at` IS NULL", "UPDATE `visits` SET `deleted_at` = ? WHERE `at` < ? AND `deleted_at` IS NULL"},
+	} {
+		if got := tb.deleteBySQL(c.d, tb.col("user_id")); got != c.by {
+			t.Errorf("deleteBySQL:\ngot  %s\nwant %s", got, c.by)
+		}
+		if got := tb.deleteBeforeSQL(c.d, tb.col("at")); got != c.before {
+			t.Errorf("deleteBeforeSQL:\ngot  %s\nwant %s", got, c.before)
+		}
+	}
+}

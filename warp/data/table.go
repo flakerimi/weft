@@ -426,15 +426,27 @@ func (t *table) deleteSQL(d dialect) string {
 	return "DELETE FROM " + d.quote(t.name) + " WHERE " + d.quote("id") + " = " + d.placeholder(1)
 }
 
-func (t *table) deleteBySQL(d dialect, c *column) string {
-	return "DELETE FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + " = " + d.placeholder(1)
+// deleteBySQL removes the rows whose column c equals the value; on a soft
+// table it marks those not deleted yet, the time being the first value.
+func (t *table) deleteBySQL(d dialect, c *column) string { return t.deleteWhereSQL(d, c, " = ") }
+
+// deleteBeforeSQL removes the rows whose time column c is before the value,
+// as deleteBySQL does. Each dialect writes a time so that it compares as
+// time does: SQLite's text has one width, in UTC.
+func (t *table) deleteBeforeSQL(d dialect, c *column) string { return t.deleteWhereSQL(d, c, " < ") }
+
+func (t *table) deleteWhereSQL(d dialect, c *column, op string) string {
+	if t.soft {
+		return "UPDATE " + d.quote(t.name) + " SET " + d.quote("deleted_at") + " = " + d.placeholder(1) +
+			" WHERE " + d.quote(c.name) + op + d.placeholder(2) + " AND " + d.quote("deleted_at") + " IS NULL"
+	}
+	return "DELETE FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + op + d.placeholder(1)
 }
 
-// deleteBeforeSQL removes the rows whose time column c is before the value.
-// The store's text for a time has a fixed width, in UTC, so text compares as
-// time does.
-func (t *table) deleteBeforeSQL(d dialect, c *column) string {
-	return "DELETE FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + " < " + d.placeholder(1)
+// idsWhereSQL selects the ids of the rows not deleted whose column c is op
+// the value, as deleteWhereSQL would delete them.
+func (t *table) idsWhereSQL(d dialect, c *column, op string) string {
+	return "SELECT " + d.quote("id") + " FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + op + d.placeholder(1) + t.activeClause(d)
 }
 
 // value is what column c of the model rv is written as.

@@ -397,9 +397,11 @@ func (s *Store[T]) Delete(ctx context.Context, id int64) error {
 
 // DeleteBy removes every record whose field, named as in JSON, equals value,
 // and returns how many it removed: none is 0, not an error. value is compared
-// as First compares it.
+// as First compares it. On a store of data.SoftRecord it deletes as Delete
+// does, marking the records deleted. Records of another store that belong to
+// one of them are a warp.Conflict, as for Delete, and nothing is removed.
 func (s *Store[T]) DeleteBy(ctx context.Context, field string, value any) (int, error) {
-	q, d, err := s.ready(ctx)
+	_, d, err := s.ready(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -411,14 +413,14 @@ func (s *Store[T]) DeleteBy(ctx context.Context, field string, value any) (int, 
 	if err != nil {
 		return 0, err
 	}
-	return s.deleted(ctx, d, q, s.t.deleteBySQL(d, c), arg)
+	return s.deleteWhere(ctx, c, " = ", arg)
 }
 
 // DeleteBefore removes every record whose time field, named as in JSON, is
-// before t (a record at t itself stays), and returns how many it removed. A
-// NULL time is before nothing.
+// before t (a record at t itself stays), and returns how many it removed, as
+// DeleteBy does. A NULL time is before nothing.
 func (s *Store[T]) DeleteBefore(ctx context.Context, field string, t time.Time) (int, error) {
-	q, d, err := s.ready(ctx)
+	_, d, err := s.ready(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -429,13 +431,46 @@ func (s *Store[T]) DeleteBefore(ctx context.Context, field string, t time.Time) 
 	case c.kind != kindTime:
 		return 0, fmt.Errorf("data: %s cannot delete by %q before a time, since it is not a time; name a time field.", s.name, field)
 	}
-	return s.deleted(ctx, d, q, s.t.deleteBeforeSQL(d, c), d.timeValue(t))
+	return s.deleteWhere(ctx, c, " < ", d.timeValue(t))
 }
 
-// deleted runs a DELETE and returns how many rows it removed.
-func (s *Store[T]) deleted(ctx context.Context, d dialect, q querier, query string, args ...any) (int, error) {
-	res, err := q.ExecContext(ctx, query, args...)
+// deleteWhere deletes the records whose column c is op arg, as Delete does
+// each: in a transaction, after checking that no record of another store
+// belongs to one, when some store may; and by marking them on a soft store.
+func (s *Store[T]) deleteWhere(ctx context.Context, c *column, op string, arg any) (int, error) {
+	if s.t.hasBelongsToChildren(s.db) && !s.db.inTx(ctx) {
+		var n int
+		err := s.db.Tx(ctx, func(txCtx context.Context) error {
+			var err error
+			n, err = s.deleteWhere(txCtx, c, op, arg)
+			return err
+		})
+		return n, err
+	}
+	q, d, err := s.ready(ctx)
 	if err != nil {
+		return 0, err
+	}
+	if s.t.hasBelongsToChildren(s.db) {
+		ids, err := s.idsWhere(ctx, q, d, c, op, arg)
+		if err != nil {
+			return 0, err
+		}
+		for _, id := range ids {
+			if err := s.t.checkBelongsToChildren(ctx, s.db, q, d, id, s.db.inTx(ctx)); err != nil {
+				return 0, err
+			}
+		}
+	}
+	args := []any{arg}
+	if s.t.soft {
+		args = []any{d.timeValue(s.db.now()), arg}
+	}
+	res, err := q.ExecContext(ctx, s.t.deleteWhereSQL(d, c, op), args...)
+	if err != nil {
+		if d.foreignKeyViolation(err) {
+			return 0, warp.Conflict(fmt.Sprintf("This %s is still referenced by another record; delete or move that record first.", strings.ReplaceAll(s.t.singular, "_", " ")))
+		}
 		return 0, unavailable(ctx, d, err)
 	}
 	n, err := res.RowsAffected()
@@ -443,4 +478,25 @@ func (s *Store[T]) deleted(ctx context.Context, d dialect, q querier, query stri
 		return 0, err
 	}
 	return int(n), nil
+}
+
+// idsWhere is the ids of the records not deleted whose column c is op arg.
+func (s *Store[T]) idsWhere(ctx context.Context, q querier, d dialect, c *column, op string, arg any) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, s.t.idsWhereSQL(d, c, op), arg)
+	if err != nil {
+		return nil, unavailable(ctx, d, err)
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, unavailable(ctx, d, err)
+	}
+	return ids, nil
 }

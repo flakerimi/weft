@@ -14,8 +14,8 @@ import (
 // with the lowest id when several do. ok is false when none does.
 //
 // value is compared as the store writes the field: a pointer is what it
-// points to, a named type is its kind, and a time is the store's text for it
-// (to the nanosecond, in UTC). Text is compared exactly, case included, and a
+// points to, a named type is its kind, and a time is what the store writes
+// for it (to the microsecond, in UTC). Text is compared exactly, case included, and a
 // number as a number, so 40 finds a price of 40.0. nil and a nil pointer,
 // which no value equals, and a value of a kind the column does not hold (a
 // struct, a list, text for a number) are a plain error naming the field.
