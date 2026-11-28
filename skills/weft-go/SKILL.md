@@ -33,7 +33,6 @@ func main() {
 type CreateIn struct {
 	Name  string  `json:"name" warp:"required,max=120"`
 	Price float64 `json:"price" warp:"min=0"`
-	Plan  string  `json:"plan" warp:"enum=basic|pro"`
 }
 
 func (module) Register(app *warp.App) error {
@@ -47,7 +46,7 @@ func (module) Register(app *warp.App) error {
 - Each exported input field takes one tag: `json` (body: POST, PUT, PATCH), `body:"json"` (whole body on one struct field), `query` (text, bool, numbers, pointer, `[]string`, `map[string]string` for `filter[k]`) or `path` (`{name}`).
 - Body is `application/json` (else 415), with no unknown field (400).
 - Rules: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b`, `unique` (`data` store checks it), `readonly` (never read). All rules but `required` pass an empty value; a non-nil pointer was sent. On `Patch` rules run only on sent fields (`warp.Sent`). Failure is 422. `Validate(ctx) error` checks across fields.
-- Give colliding routes (`GET /products` and `GET /products/{id}`) a `warp.Name`. Mistakes surface from `app.Err()`; `Serve` refuses to start.
+- Give colliding routes (`GET /products`, `GET /products/{id}`) a `warp.Name`. Mistakes are in `app.Err()`, and `Serve` refuses to start.
 - `warp.Request(ctx)` is the request, `warp.ResponseHeader(ctx)` the answer headers. `app.Handle("GET /export.csv", h)` mounts a plain handler; `app.WrapAll(mw)` wraps every request, `app.Wrap(mw)` `/api`, `warp.With(mw)` one route.
 
 ## Errors and configuration
@@ -58,7 +57,7 @@ Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `wa
 
 ## Data, login and types
 
-- `weft create` lists `middleware`, `data`, `mail`, `auth` and `hello` modules, with SQLite by default (`DB_DRIVER=sqlite|postgres|mysql`, `DB_URL` in `.env`; import the driver in `main.go`). A model embeds `data.Record` (or `data.SoftRecord` for soft delete); `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives `list`, `all`, `show`, `create`, `update`, `remove`. `data:"sort,filter,search"` opens `?sort=-price&q=lamp&filter[status]=live`; `belongs_to=<table>`, `many_to_many=<table>` and `has_many=<table>` wire relations. `db.Migrate(...)` runs explicit rename/drop steps, and `weft db` diffs the live database against the models.
+- `weft create` lists `middleware`, `data`, `mail`, `auth` and `hello` modules, with SQLite by default (`DB_DRIVER=sqlite|postgres|mysql`, `DB_URL` in `.env`; import the driver in `main.go`). A model embeds `data.Record` (or `data.SoftRecord` for soft delete); `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives `list`, `all`, `show`, `create`, `update`, `remove`. `data:"sort,filter,search"` opens `?sort=-price&q=lamp&filter[status]=live`; `belongs_to=<table>`, `many_to_many=<table>` and `has_many=<table>` wire relations. `db.Migrate(...)` runs explicit steps (rename, drop, `data.AddForeignKey`), and `weft db` diffs the database against the models.
 - `auth.Module()` after data and mail: `AUTH_SECRET`, `AUTH_OWNER_EMAIL`; first start logs `<APP_URL>/setup#token=…`. Four roles; others join by an invitation `mail` prints to standard error until `MAIL=smtp`. `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
 - `weft scaffold item title done:bool` writes `app/items/`, its line in `app/modules.go` and the pages; `--api` for Go only. [Types](https://weft.base.al/docs/reference/scaffold).
 - `weft dev` and `weft build` run `weft gen`, writing `web/.weft-types/api.ts`: `api.<module>.<name>()`, `ApiError`, and `schema` for `Form`.
@@ -69,23 +68,11 @@ Test `app.Handler()` with `httptest` after checking `app.Err()`; `app.Start(ctx)
 
 ## What Serve answers
 
-`/api` goes to the API. Any other path gets its page, else a listed file, else the app's `index.html` under `--app-prefix`, else a run-time page whose pattern matches, else `pages/404.vue` with 404. Serve sends the stored brotli or gzip and the build's `ETag`, caches hashed files for a year, and answers `GET` and `HEAD` only.
+`/api` goes to the API; any other path gets its page, a listed file, the app's `index.html` under `--app-prefix`, a run-time page whose pattern matches, or `pages/404.vue` with 404, in that order. It sends the stored brotli or gzip with the build's `ETag`, caches hashed files a year, and answers only `GET` and `HEAD`.
 
 ## Files from disk
 
-For downloads and media:
-
-```go
-files, err := os.OpenRoot("/data/files")
-if err != nil {
-	log.Fatal(err)
-}
-if err := server.Serve(dist, warp.WithFiles("/files/", files.FS())); err != nil {
-	log.Fatal(err)
-}
-```
-
-Each file is read once at start for its ETag: one changed since gets 500, a new one is not served, a symlink or dotfile panics. Not under `weft dev`.
+For downloads and media, `server.Serve(dist, warp.WithFiles("/files/", root.FS()))` with `root` from `os.OpenRoot("/data/files")`. Each file is read once at start for its ETag: one changed since gets 500, a new one is not served, a symlink or dotfile panics. Not under `weft dev`.
 
 ## One binary
 
@@ -94,21 +81,11 @@ weft build  # web/dist, then ./<name>
 GOOS=linux GOARCH=arm64 weft build -o myapp-linux-arm64
 ```
 
-Built with `-trimpath -ldflags "-s -w"` and `CGO_ENABLED=0` unless set. It needs nothing beside it and runs on `FROM scratch`:
-
-```dockerfile
-FROM scratch
-COPY myapp /myapp
-USER 65534:65534
-EXPOSE 8080
-ENTRYPOINT ["/myapp"]
-```
-
-Build for the image's system; `.dockerignore`: `*`, `!myapp`.
+Built with `-trimpath -ldflags "-s -w"` and `CGO_ENABLED=0` unless set. It needs nothing beside it: a `FROM scratch` image takes `COPY myapp /myapp`, `USER 65534:65534`, `EXPOSE 8080` and `ENTRYPOINT ["/myapp"]`. Build for the image's system; `.dockerignore`: `*`, `!myapp`.
 
 ## Do not
 
-- Add a Go dependency you do not need. Go: use the standard library and `github.com/flakerimi/weft/warp`; add a dependency only for what the standard library cannot do, such as a database driver.
+- Add a Go dependency beyond the standard library and Warp but one it cannot replace, such as a database driver.
 - Register a module from `init`, write `/api` in a route's path, or answer an error with JSON of your own.
 - Compress, render or hash anything per request, or embed large media.
 - Run `scripts/publish-site.sh`, `scripts/rollback-site.sh` or `lisa` for weft.base.al without `--dry-run`: that is the owner's step.
