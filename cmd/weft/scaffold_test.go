@@ -89,12 +89,12 @@ func TestScaffoldTypes(t *testing.T) {
 		"tags:many_to_many":           {"[]int64", `json:"tag_ids" data:"many_to_many=tags"`},
 		"products:has_many":           {"[]int64", `json:"product_ids" warp:"readonly" data:"has_many=products"`},
 	} {
-		s, err := parseScaffold([]string{"thing", arg, "--api"})
+		s, err := parseScaffold([]string{"thing", "name", arg, "--api"})
 		if err != nil {
 			t.Errorf("%s: %s", arg, err.msg)
 			continue
 		}
-		if f := s.Fields[0]; f.goType() != want.goType || f.tag() != want.tag {
+		if f := s.Fields[1]; f.goType() != want.goType || f.tag() != want.tag {
 			t.Errorf("%s: %s `%s`, want %s `%s`", arg, f.goType(), f.tag(), want.goType, want.tag)
 		}
 	}
@@ -105,7 +105,7 @@ func TestScaffoldTypes(t *testing.T) {
 func TestScaffoldRefuses(t *testing.T) {
 	t.Chdir(t.TempDir())
 	usage := "usage is weft scaffold <name> <field[:type[:modifier...]]>... [--plural <word>] [--api]."
-	types := "use string, text, email, url, int, float, bool, date, datetime or enum=a,b"
+	types := "use string, text, email, url, int, float, bool, date, datetime, enum=a,b, belongs_to, has_many or many_to_many"
 	for _, c := range []struct {
 		args []string
 		code int
@@ -179,6 +179,11 @@ func TestScaffoldRefuses(t *testing.T) {
 		{[]string{"product", "manual:file:nullable"}, 1, `weft scaffold: field "manual" has type "file", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`},
 		{[]string{"product", "extra:json"}, 1, `weft scaffold: field "extra" has type "json", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
 		{[]string{"product", "title:translated"}, 1, `weft scaffold: field "title" has type "translated", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
+		// Relation JSON-key collisions and resources with no text field: exit 2 before writing any file.
+		{[]string{"ticket", "title:string", "tag_ids:string", "tags:many_to_many", "--api"}, 2, `weft scaffold: fields "tag_ids" and "tags" would both use the JSON key "tag_ids"; rename one.`},
+		{[]string{"ticket", "title:string", "category_id:int", "category:belongs_to", "--api"}, 2, `weft scaffold: fields "category_id" and "category" would both use the JSON key "category_id"; rename one.`},
+		{[]string{"counter", "n:int", "--api"}, 2, `weft scaffold: resource "counter" has no text field to name its records in /all; add one, such as name:string.`},
+		{[]string{"team", "tickets:has_many", "--api"}, 2, `weft scaffold: resource "team" has no text field to name its records in /all; add one, such as name:string.`},
 	} {
 		code, out, errs := scaffold(t, c.args...)
 		if code != c.code || errs != c.want+"\n" || out != "" {
@@ -332,6 +337,9 @@ func TestScaffoldPreflight(t *testing.T) {
 		{"modules.go does not parse", "package app\n\nfunc Modules( {\n", "", nil, "weft scaffold: app/modules.go does not parse (app/modules.go:3:15: expected ')', found '{'); fix it, then run weft scaffold again."},
 		{"no data module", strings.Replace(templateModules, "\t\tdata.Module(),\n", "", 1), "", nil, "weft scaffold: app/modules.go does not list data.Module(), which keeps the records; add it first in Modules(), import a database driver in main.go as weft create's template does, then run weft scaffold again."},
 		{"a package of that name is imported", strings.Replace(templateModules, "\"myapp/app/hello\"", "\"myapp/app/hello\"\n\t\"example.com/products\"", 1), "", nil, "weft scaffold: app/modules.go imports a package named products already; choose another resource name, or give another with --plural."},
+		{"belongs_to target not scaffolded yet", templateModules, "", []string{"category:belongs_to"}, `weft scaffold: field "category" belongs_to categories, which app/modules.go does not list; run weft scaffold category name:string first.`},
+		{"many_to_many target not scaffolded yet", templateModules, "", []string{"tags:many_to_many"}, `weft scaffold: field "tags" is many_to_many with tags, which app/modules.go does not list; run weft scaffold tag name:string first.`},
+		{"has_many target not scaffolded yet", templateModules, "", []string{"items:has_many"}, "weft scaffold: field \"items\" is has_many with items, which app/modules.go does not list; scaffold product without items:has_many first, then run weft scaffold item name:string product:belongs_to, then add ItemIDs []int64 `json:\"item_ids\" warp:\"readonly\" data:\"has_many=items\"` to app/products/model.go."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			app := fakeApp(t, c.modules, true)
@@ -497,7 +505,10 @@ func TestScaffoldWritesGo(t *testing.T) {
 }
 
 func TestScaffoldWritesRelationFields(t *testing.T) {
-	files, _ := planned(t, templateModules, true, "product", "name:string:required:unique", "category:belongs_to", "brand:belongs_to:nullable", "tags:many_to_many", "--api")
+	relModules := strings.Replace(strings.Replace(templateModules,
+		"\t\"myapp/app/hello\"\n", "\t\"myapp/app/hello\"\n\t\"myapp/app/brands\"\n\t\"myapp/app/categories\"\n\t\"myapp/app/tags\"\n", 1),
+		"\t\thello.Module(), // the public route\n", "\t\thello.Module(), // the public route\n\t\tbrands.Module(),\n\t\tcategories.Module(),\n\t\ttags.Module(),\n", 1)
+	files, _ := planned(t, relModules, true, "product", "name:string:required:unique", "category:belongs_to", "brand:belongs_to:nullable", "tags:many_to_many", "--api")
 	model := files["app/products/model.go"]
 	for _, want := range []string{
 		"\tCategoryID int64      `json:\"category_id\" warp:\"required\" data:\"sort,filter,belongs_to=categories\"`\n",
@@ -512,7 +523,10 @@ func TestScaffoldWritesRelationFields(t *testing.T) {
 		}
 	}
 
-	catFiles, _ := planned(t, templateModules, true, "category", "name:string:required:unique", "products:has_many", "--api")
+	catModules := strings.Replace(strings.Replace(templateModules,
+		"\t\"myapp/app/hello\"\n", "\t\"myapp/app/hello\"\n\t\"myapp/app/products\"\n", 1),
+		"\t\thello.Module(), // the public route\n", "\t\thello.Module(), // the public route\n\t\tproducts.Module(),\n", 1)
+	catFiles, _ := planned(t, catModules, true, "category", "name:string:required:unique", "products:has_many", "--api")
 	catModel := catFiles["app/categories/model.go"]
 	wantHM := "\tProductIDs []int64 `json:\"product_ids\" warp:\"readonly\" data:\"has_many=products\"`\n"
 	if !strings.Contains(catModel, wantHM) {
@@ -654,9 +668,9 @@ func TestScaffoldWritesPages(t *testing.T) {
 	}
 }
 
-// A model with no string field links its rows from the id.
+// A model with no string field (only text) links its rows from the id.
 func TestScaffoldLinksFromTheID(t *testing.T) {
-	files, _ := planned(t, templateModules, true, "reading", "value:float:required")
+	files, _ := planned(t, templateModules, true, "reading", "notes:text", "value:float:required")
 	table := files["web/components/ReadingsTable.vue"]
 	if !strings.Contains(table, "{ key: 'id', label: 'Id', sortable: true, rowHeader: true },") || !strings.Contains(table, "<template #id-cell=\"{ row }\">") || !strings.Contains(table, "label-key=\"id\"") {
 		t.Errorf("ReadingsTable.vue:\n%s", table)
@@ -754,20 +768,64 @@ func TestScaffoldEveryTypeAPI(t *testing.T) {
 
 func TestScaffoldRelationsInACreatedApp(t *testing.T) {
 	app := scaffoldedApp(t)
-	if code, out, errs := scaffold(t, "category", "name:string:required:unique", "products:has_many", "--api"); code != 0 {
+
+	// 1. Both out-of-order attempts on a fresh app refuse before writing anything.
+	before := tree(t, filepath.Join(app, "app"))
+	if code, _, errs := scaffold(t, "category", "name:string:required:unique", "products:has_many"); code != 1 ||
+		!strings.Contains(errs, "weft scaffold: field \"products\" is has_many with products, which app/modules.go does not list; scaffold category without products:has_many first, then run weft scaffold product name:string category:belongs_to, then add ProductIDs []int64 `json:\"product_ids\" warp:\"readonly\" data:\"has_many=products\"` to app/categories/model.go.") {
+		t.Fatalf("out-of-order category has_many: exit %d, %q", code, errs)
+	}
+	if code, _, errs := scaffold(t, "product", "name:string:required:unique", "category:belongs_to"); code != 1 ||
+		!strings.Contains(errs, `weft scaffold: field "category" belongs_to categories, which app/modules.go does not list; run weft scaffold category name:string first.`) {
+		t.Fatalf("out-of-order product belongs_to: exit %d, %q", code, errs)
+	}
+	if after := tree(t, filepath.Join(app, "app")); !mapsEqual(before, after) {
+		t.Fatal("refused relation scaffolds changed app/")
+	}
+
+	// 2. Working order: parent first (without has_many), then tag and brand, then child (with belongs_to and many_to_many) — with pages (not --api)!
+	if code, out, errs := scaffold(t, "category", "name:string:required:unique"); code != 0 {
 		t.Fatalf("scaffold category: exit %d: %s%s", code, out, errs)
 	}
-	if code, out, errs := scaffold(t, "tag", "name:string:required:unique", "--api"); code != 0 {
+	if code, out, errs := scaffold(t, "tag", "name:string:required:unique"); code != 0 {
 		t.Fatalf("scaffold tag: exit %d: %s%s", code, out, errs)
 	}
-	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "category:belongs_to", "tags:many_to_many", "--api"); code != 0 {
+	if code, out, errs := scaffold(t, "brand", "name:string:required:unique"); code != 0 {
+		t.Fatalf("scaffold brand: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "category:belongs_to", "brand:belongs_to:nullable", "tags:many_to_many"); code != 0 {
 		t.Fatalf("scaffold product: exit %d: %s%s", code, out, errs)
 	}
+
+	// 3. Step 3 of the documented sequence: add the printed ProductIDs line to app/categories/model.go, and regenerate types.
+	catModelPath := filepath.Join(app, "app", "categories", "model.go")
+	catModelBytes, err := os.ReadFile(catModelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedCatModel := strings.Replace(string(catModelBytes),
+		"Name string `json:\"name\" warp:\"required,unique\" data:\"sort,search\"`\n}",
+		"Name       string  `json:\"name\" warp:\"required,unique\" data:\"sort,search\"`\n\tProductIDs []int64 `json:\"product_ids\" warp:\"readonly\" data:\"has_many=products\"`\n}",
+		1)
+	if err := os.WriteFile(catModelPath, []byte(updatedCatModel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var gout, gerr bytes.Buffer
+	if code := run([]string{"gen"}, &gout, &gerr); code != 0 {
+		t.Fatalf("weft gen after adding ProductIDs: exit %d: %s%s", code, &gout, &gerr)
+	}
+
+	// 4. Verify Go vet, all story tests (including real target seeding and relation assertions), and pnpm typecheck on the generated relation pages!
 	goIn(t, app, "vet", "-tags", "dev", "./...")
-	for _, pkg := range []string{"./app/categories", "./app/tags", "./app/products"} {
+	for _, pkg := range []string{"./app/categories", "./app/tags", "./app/brands", "./app/products"} {
 		if test := goIn(t, app, "test", "-count=1", "-tags", "dev", pkg); !strings.Contains(test, "ok  \t") {
 			t.Errorf("go test %s:\n%s", pkg, test)
 		}
+	}
+	cmd := exec.Command("pnpm", "typecheck")
+	cmd.Dir = app
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("pnpm typecheck on relation pages: %v\n%s", err, out)
 	}
 }
 

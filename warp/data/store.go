@@ -145,7 +145,7 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	if v == nil {
 		return fmt.Errorf("data: Create of %s was given a nil record", s.name)
 	}
-	if (len(s.t.belongsTo) > 0 || len(s.t.manyToMany) > 0) && !s.db.inTx(ctx) {
+	if (len(s.t.belongsTo) > 0 || len(s.t.manyToMany) > 0 || len(s.t.hasMany) > 0) && !s.db.inTx(ctx) {
 		return s.db.Tx(ctx, func(txCtx context.Context) error {
 			return s.Create(txCtx, v)
 		})
@@ -189,8 +189,13 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			return err
 		}
 	}
+	origRec := *rv.FieldByIndex(s.t.record).Addr().Interface().(*Record)
 	rec := rv.FieldByIndex(s.t.record).Addr().Interface().(*Record)
 	rec.ID, rec.CreatedAt, rec.UpdatedAt = id, now, now
+	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv}); err != nil {
+		*rec = origRec
+		return err
+	}
 	for _, c := range cols {
 		if !c.auto && c.kind == kindTime {
 			fv := rv.FieldByIndex(c.index)
@@ -209,7 +214,7 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			rv.FieldByIndex(c.index).SetZero()
 		}
 	}
-	return s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv})
+	return nil
 }
 
 // Update writes the fields of v that fields names, by their json names, and
@@ -260,7 +265,7 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 			break
 		}
 	}
-	if (hasBelongsTo || len(m2mRels) > 0) && !s.db.inTx(ctx) {
+	if (hasBelongsTo || len(m2mRels) > 0 || len(s.t.hasMany) > 0) && !s.db.inTx(ctx) {
 		var txOut T
 		err := s.db.Tx(ctx, func(txCtx context.Context) error {
 			var err error

@@ -66,6 +66,7 @@ type hasManyRel struct {
 	name   string // json name
 	field  string // Category.ProductIDs or Category.Products
 	index  []int
+	rawTag string // as written in data:"has_many=..."
 	target string // child table name (e.g. "products")
 	fkCol  string // foreign key column on child table (e.g. "category_id")
 	isRefs bool   // true for []Ref, false for []int64
@@ -823,8 +824,38 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 			if isSq {
 				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; %s", jt, name, rebuildTail)
 			}
-			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ..., or ALTER TABLE %s DROP COLUMN %s; before starting.",
-				jt, name, d.quote(jt), d.quote(name), d.quote(jt), d.quote(name))
+			shown := info.typ
+			if info.rawType != "" {
+				shown = info.rawType
+			}
+			up := strings.ToUpper(shown)
+			if isMy && (strings.Contains(up, "TEXT") || strings.Contains(up, "BLOB") || strings.Contains(up, "JSON")) {
+				exprDef := "('')"
+				if strings.Contains(up, "BLOB") {
+					exprDef = "(_binary'')"
+				} else if strings.Contains(up, "JSON") {
+					exprDef = "('{}')"
+				}
+				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT %s, or ALTER TABLE %s DROP COLUMN %s; before starting.",
+					jt, name, d.quote(jt), d.quote(name), shown, exprDef, d.quote(jt), d.quote(name))
+			}
+			dfltLit := "''"
+			switch {
+			case strings.Contains(up, "INT") || strings.Contains(up, "DOUBLE") || strings.Contains(up, "FLOAT") || strings.Contains(up, "REAL") || strings.Contains(up, "NUMERIC") || strings.Contains(up, "DECIMAL"):
+				dfltLit = "0"
+			case strings.Contains(up, "BOOL"):
+				dfltLit = "FALSE"
+			case strings.Contains(up, "BYTEA"):
+				dfltLit = `'\x'`
+			case strings.Contains(up, "TIME") || strings.Contains(up, "DATE"):
+				if isMy {
+					dfltLit = "'0001-01-01 00:00:00.000000'"
+				} else {
+					dfltLit = "'0001-01-01T00:00:00Z'"
+				}
+			}
+			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s, or ALTER TABLE %s DROP COLUMN %s; before starting.",
+				jt, name, d.quote(jt), d.quote(name), dfltLit, d.quote(jt), d.quote(name))
 		}
 	}
 	fks, err := d.foreignKeys(ctx, q, jt)
@@ -927,8 +958,12 @@ func (w *walker) relationField(f reflect.StructField, name, at string, index []i
 					w.fail("%s is tagged data:%q, and %q is not a column name; use lower-case letters, digits and _, such as %s.", at, tag, fkCol, suggestTable(fkCol))
 					return true
 				}
+				if !hasReadonlyTag(f.Tag.Get("warp")) {
+					w.fail("%s is tagged data:%q; tag it warp:\"readonly\" too, since has_many is read only.", at, tag)
+					return true
+				}
 				w.t.hasMany = append(w.t.hasMany, &hasManyRel{
-					name: name, field: at, index: index, target: target, fkCol: fkCol, isRefs: true,
+					name: name, field: at, index: index, rawTag: part, target: target, fkCol: fkCol, isRefs: true,
 				})
 				return true
 			}
@@ -971,8 +1006,12 @@ func (w *walker) relationField(f reflect.StructField, name, at string, index []i
 					w.fail("%s is tagged data:%q, and %q is not a column name; use lower-case letters, digits and _, such as %s.", at, tag, fkCol, suggestTable(fkCol))
 					return true
 				}
+				if !hasReadonlyTag(f.Tag.Get("warp")) {
+					w.fail("%s is tagged data:%q; tag it warp:\"readonly\" too, since has_many is read only.", at, tag)
+					return true
+				}
 				w.t.hasMany = append(w.t.hasMany, &hasManyRel{
-					name: name, field: at, index: index, target: target, fkCol: fkCol, isRefs: false,
+					name: name, field: at, index: index, rawTag: part, target: target, fkCol: fkCol, isRefs: false,
 				})
 				return true
 			}
@@ -980,6 +1019,53 @@ func (w *walker) relationField(f reflect.StructField, name, at string, index []i
 		return false
 	}
 	return false
+}
+
+func hasReadonlyTag(warpTag string) bool {
+	for part := range strings.SplitSeq(warpTag, ",") {
+		if strings.TrimSpace(part) == "readonly" {
+			return true
+		}
+	}
+	return false
+}
+
+func checkStartupRelations(tables []*table) error {
+	byName := make(map[string]*table, len(tables))
+	for _, t := range tables {
+		byName[t.name] = t
+	}
+	for _, t := range tables {
+		for _, rel := range t.belongsTo {
+			if byName[rel.target] == nil {
+				return fmt.Errorf("%s: %s is tagged data:\"belongs_to=%s\", and no store keeps table %s; register a store for %s.",
+					t.name, rel.col.field, rel.target, rel.target, rel.target)
+			}
+		}
+		for _, rel := range t.manyToMany {
+			if byName[rel.target] == nil {
+				return fmt.Errorf("%s: %s is tagged data:\"many_to_many=%s\", and no store keeps table %s; register a store for %s.",
+					t.name, rel.field, rel.target, rel.target, rel.target)
+			}
+		}
+		for _, rel := range t.hasMany {
+			child := byName[rel.target]
+			if child == nil {
+				return fmt.Errorf("%s: %s is tagged data:%q, and no store keeps table %s; register a store for %s.",
+					t.name, rel.field, rel.rawTag, rel.target, rel.target)
+			}
+			c := child.col(rel.fkCol)
+			if c == nil {
+				return fmt.Errorf("%s: %s is tagged data:%q, and %s (%s) has no column %s; tag it has_many=%s:<column>, or add the belongs_to field to %s.",
+					t.name, rel.field, rel.rawTag, child.name, child.model, rel.fkCol, child.name, child.model)
+			}
+			if c.kind != kindInteger {
+				return fmt.Errorf("%s: %s is tagged data:%q, and %s.%s is not an integer column; use an int64 or *int64 belongs_to field on %s.",
+					t.name, rel.field, rel.rawTag, child.name, rel.fkCol, child.model)
+			}
+		}
+	}
+	return nil
 }
 
 func parseHasManyTarget(spec, parentSingular string) (target, fkCol string) {

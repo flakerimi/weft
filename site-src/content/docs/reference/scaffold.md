@@ -11,7 +11,7 @@ weft scaffold <name> <field[:type[:modifier...]]>... [--plural <word>] [--api]
 weft scaffold product name:string:required:max=120:unique price:float:min=0 sale:float:nullable status:enum=draft,live:required
 ```
 
-`<name>` is singular snake_case (`line_item`). Its plural, made by a fixed rule (`person` → `people`, `category` → `categories`, `box` → `boxes`, else `s`) or given with `--plural`, names the package `app/<plural>`, the table, `/api/<plural>` and the permissions. Refused: `data`, `auth`, `warp`, `app`, `web`, `test`, `main`, Go's words and standard packages, names the story test uses, and names whose type Weft or the client has (`user`, `module`, `record`, `list`, `login`…).
+`<name>` is singular snake_case (`line_item`). Its plural, made by a fixed rule (`person` → `people`, `category` → `categories`, `box` → `boxes`, else `s`) or given with `--plural`, names the package `app/<plural>`, the table, `/api/<plural>` and the permissions. Refused: `data`, `auth`, `warp`, `app`, `web`, `test`, `main`, Go's words and standard packages, names the story test uses, and names whose type Weft or the client has (`user`, `module`, `record`, `list`, `login`…). Every resource needs at least one text field (`string`, `text`, `email`, `url` or `enum=a,b`) to name its records in `/all` and in relations.
 
 A field's type is written, never guessed from its name; with none it is `string`.
 
@@ -24,8 +24,17 @@ A field's type is written, never guessed from its name; with none it is `string`
 | `bool` | `bool` | | `sort,filter` |
 | `date`, `datetime` | `time.Time`, RFC 3339 | | `sort`; with `--api` only, until 0.2.0 |
 | `enum=a,b` | `string` | `enum=a\|b` | `sort,filter` |
+| `belongs_to` | `<Name>ID int64` (or `*int64` with `:nullable`) and `<Name> *data.Ref` (`readonly`) | `required` unless `:nullable` | `sort,filter,belongs_to=<plural>` |
+| `many_to_many` | `<Singular>IDs []int64` and `<Plural> []data.Ref` (`readonly`) | | `many_to_many=<plural>` |
+| `has_many` | `<Singular>IDs []int64` | `readonly` | `has_many=<plural>` |
 
-The modifiers, in any order after the type, are `nullable`, a pointer that may be `null` (`sale:float:nullable` is `*float64`); `required` (not on `bool` or with `nullable`); `unique` (not on `bool`, `text`, `date`, `datetime`); and `min=N` and `max=N`, in characters for text (not on `bool`, `date`, `datetime`, `enum`); a field has only the rules written. Enum choices are separated by commas: `|` or `(` is refused (`weft scaffold: write enum choices separated by commas after enum=, as in status:enum=draft,live.`), and `?` with `:nullable`.
+The modifiers, in any order after the type, are `nullable`, a pointer that may be `null` (`sale:float:nullable` is `*float64`, `brand:belongs_to:nullable` is `*int64`; not on `has_many` or `many_to_many`); `required` (default on `belongs_to`; not on `bool`, `has_many`, `many_to_many` or with `nullable`); `unique` (not on `bool`, `text`, `date`, `datetime` or relations); and `min=N` and `max=N`, in characters for text (not on `bool`, `date`, `datetime`, `enum` or relations); a field has only the rules written. Enum choices are separated by commas: `|` or `(` is refused (`weft scaffold: write enum choices separated by commas after enum=, as in status:enum=draft,live.`), and `?` with `:nullable`.
+
+A relation targets the plural of the field's name (`category:belongs_to` → `categories`, `tags:many_to_many` → `tags`, `products:has_many` → `products`), which must already be listed in `app/modules.go` (for custom target tables such as `users` or self-references, write the struct field by hand in `model.go`). To scaffold a parent and child that point to each other, scaffold the parent first, then the child, then add the `has_many` line to the parent's `model.go`:
+
+1. `weft scaffold category title:string`
+2. `weft scaffold product title:string category:belongs_to`
+3. Add `ProductIDs []int64 \`json:"product_ids" warp:"readonly" data:"has_many=products"\`` to `app/categories/model.go` and run `weft gen`.
 
 | It writes | What it is |
 | --- | --- |
@@ -38,4 +47,4 @@ The modifiers, in any order after the type, are `nullable`, a pointer that may b
 
 `--api` writes only the Go; it is needed for `date` and `datetime`, whose controls in the pages land in 0.2.0 ([Coming next](../coming-next.md#scaffolding-and-app-blocks)). It lists what it wrote under `Scaffolded <name> as <plural>:`.
 
-Nothing is written (one sentence, exit 1) when `app/<plural>` is there, or without `--api` the page folder, `web/pages/<plural>.vue` or an island, or a `date` or `datetime` field, or when `app/modules.go` has no `func Modules() []warp.Module` returning a `[]warp.Module{...}` with `data.Module()`. `id`, `created_at` and `updated_at` (from `data.Record`), `actions` (`DataTable`'s), a field given twice, an unknown type or modifier, or a modifier its type does not take exit 2. A later release's type exits 1 naming it, as `weft scaffold: field "maker" has type "belongs_to", and relations land in Weft 0.3.0 (W3); use a scalar type for now.`: `belongs_to`, `has_many`, `many_to_many` (0.3.0), `image`, `file` (0.4.0), `json`, `translated` (0.6.0).
+Nothing is written (one sentence, exit 1) when `app/<plural>` is there, or without `--api` the page folder, `web/pages/<plural>.vue` or an island, or a `date` or `datetime` field, or a relation whose target resource is not in `app/modules.go` yet, or when `app/modules.go` has no `func Modules() []warp.Module` returning a `[]warp.Module{...}` with `data.Module()`. `id`, `created_at` and `updated_at` (from `data.Record`), `actions` (`DataTable`'s), a field given twice, two fields that share a Go field or JSON key, a resource with no text field, an unknown type or modifier, or a modifier its type does not take exit 2. A later release's type exits 1 naming it, as `weft scaffold: field "photo" has type "image", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`: `image`, `file` (0.4.0), `json`, `translated` (0.6.0).

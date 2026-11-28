@@ -38,12 +38,14 @@ Types (written, never guessed; none is string):
   bool                       sorted and filtered
   enum=a,b                   one of the choices, comma-separated; sorted and filtered
   date, datetime             time.Time, RFC 3339 in JSON; with --api only until 0.2.0
-  belongs_to, has_many,      relations: <name>_id + *data.Ref, <singular>_ids ([]int64),
-  many_to_many               or <singular>_ids + []data.Ref
+  belongs_to                 <name>_id (int64, or *int64 with :nullable) + *data.Ref, targeting <plural>;
+                             sorted and filtered; required by default
+  many_to_many               <singular>_ids ([]int64) + <plural> ([]data.Ref), targeting <plural>
+  has_many                   <singular>_ids ([]int64, readonly), targeting <plural>
 Modifiers, after the type in any order:
-  nullable    a pointer, which may be null
-  required    not on bool or with nullable
-  unique      not on bool, text, date or datetime
+  nullable    a pointer, which may be null (not on has_many or many_to_many)
+  required    not on bool, has_many, many_to_many, or with nullable
+  unique      not on bool, text, date, datetime, or relations
   min=N max=N characters for text, the value for int and float
 Flags:
   --plural <word>  the plural, for the package app/<plural>, the table and /api/<plural>
@@ -333,7 +335,9 @@ func parseScaffold(args []string) (scaffoldSpec, *scaffoldError) {
 		return spec, refuse(2, "%q is a name the test weft scaffold writes uses for something else; give another with --plural.", spec.Plural)
 	}
 	goNames := map[string]string{"ID": "id", "CreatedAt": "created_at", "UpdatedAt": "updated_at", "Record": "data.Record"}
+	jsonNames := map[string]string{"id": "id", "created_at": "created_at", "updated_at": "updated_at"}
 	seen := map[string]bool{}
+	hasText := false
 	for _, arg := range words[1:] {
 		f, err := parseField(arg)
 		if err != nil {
@@ -343,13 +347,25 @@ func parseScaffold(args []string) (scaffoldSpec, *scaffoldError) {
 			return spec, refuse(2, "field %q is given twice; give each field once.", f.Name)
 		}
 		seen[f.Name] = true
+		for _, jn := range f.claimedJSONNames() {
+			if other, ok := jsonNames[jn]; ok {
+				return spec, refuse(2, "fields %q and %q would both use the JSON key %q; rename one.", other, f.Name, jn)
+			}
+			jsonNames[jn] = f.Name
+		}
 		for _, gn := range f.claimedGoNames() {
 			if other, ok := goNames[gn]; ok {
 				return spec, refuse(2, "fields %q and %q would both be the Go field %s; rename one.", other, f.Name, gn)
 			}
 			goNames[gn] = f.Name
 		}
+		if textTypes[f.Type] || f.Type == "enum" {
+			hasText = true
+		}
 		spec.Fields = append(spec.Fields, f)
+	}
+	if !hasText {
+		return spec, refuse(2, "resource %q has no text field to name its records in /all; add one, such as name:string.", spec.Name)
 	}
 	// The pages have no control for a time yet: Go only, with --api.
 	for _, f := range spec.Fields {
@@ -405,7 +421,7 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 		} else if why, ok := futureTypes[f.Type]; ok {
 			return f, refuse(1, "field %q has type %q, %s; use a scalar type for now.", f.Name, f.Type, why)
 		} else if f.Type == "enum" || (!slices.Contains(scalarTypes, f.Type) && !relationTypes[f.Type]) {
-			return f, refuse(2, "field %q has the type %q, which weft scaffold does not know; use string, text, email, url, int, float, bool, date, datetime or enum=a,b.", f.Name, f.Type)
+			return f, refuse(2, "field %q has the type %q, which weft scaffold does not know; use string, text, email, url, int, float, bool, date, datetime, enum=a,b, belongs_to, has_many or many_to_many.", f.Name, f.Type)
 		}
 	}
 	a := "a " + f.Type
@@ -550,6 +566,18 @@ func (f scaffoldField) claimedGoNames() []string {
 		return []string{pascal(singularOf(f.Name)) + "IDs"}
 	}
 	return []string{pascal(f.Name)}
+}
+
+func (f scaffoldField) claimedJSONNames() []string {
+	switch f.Type {
+	case "belongs_to":
+		return []string{f.Name + "_id", f.Name}
+	case "many_to_many":
+		return []string{singularOf(f.Name) + "_ids", pluralOf(singularOf(f.Name))}
+	case "has_many":
+		return []string{singularOf(f.Name) + "_ids"}
+	}
+	return []string{f.Name}
 }
 
 // rules is the field's warp tag: required, email or url, enum, min, max and
@@ -804,6 +832,9 @@ func planScaffold(appDir string, s scaffoldSpec) (*scaffoldPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkRelationTargets(appDir, src, s, r); err != nil {
+		return nil, err
+	}
 	p.auth, r.Auth = hasAuth, hasAuth
 	_, serr := os.Stat(filepath.Join(appDir, "web", "session.ts"))
 	// The islands wait on the session only when there is one to ask for.
@@ -1022,4 +1053,224 @@ func isModuleList(lit *ast.CompositeLit, warpName string) bool {
 	}
 	x, ok := sel.X.(*ast.Ident)
 	return ok && warpName != "" && x.Name == warpName && sel.Sel.Name == "Module"
+}
+
+type targetSampleField struct {
+	name string
+	lit  string
+}
+
+func checkRelationTargets(appDir string, modulesSrc []byte, s scaffoldSpec, r *resource) error {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "app/modules.go", modulesSrc, parser.SkipObjectResolution)
+	if err != nil {
+		return nil
+	}
+	local := map[string]string{}
+	for _, imp := range f.Imports {
+		p, _ := strconv.Unquote(imp.Path.Value)
+		n := path.Base(p)
+		if imp.Name != nil {
+			n = imp.Name.Name
+		}
+		local[n] = p
+	}
+	listed := map[string]bool{}
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "Modules" || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Module" {
+				return true
+			}
+			if x, ok := sel.X.(*ast.Ident); ok && local[x.Name] != "" {
+				listed[x.Name] = true
+			}
+			return true
+		})
+	}
+	r.TargetBodies = map[string]string{}
+	for _, fld := range s.Fields {
+		switch fld.Type {
+		case "belongs_to":
+			target := pluralOf(fld.Name)
+			if !listed[target] {
+				return fmt.Errorf("field %q belongs_to %s, which app/modules.go does not list; run weft scaffold %s name:string first.",
+					fld.Name, target, singularOf(target))
+			}
+			r.TargetBodies[target] = inspectTargetSampleBody(appDir, target)
+		case "many_to_many":
+			target := pluralOf(singularOf(fld.Name))
+			if !listed[target] {
+				return fmt.Errorf("field %q is many_to_many with %s, which app/modules.go does not list; run weft scaffold %s name:string first.",
+					fld.Name, target, singularOf(target))
+			}
+			r.TargetBodies[target] = inspectTargetSampleBody(appDir, target)
+		case "has_many":
+			target := pluralOf(singularOf(fld.Name))
+			line := fmt.Sprintf("%s %s `%s`", fld.goName(), fld.goType(), fld.tag())
+			if !listed[target] {
+				return fmt.Errorf("field %q is has_many with %s, which app/modules.go does not list; scaffold %s without %s:has_many first, then run weft scaffold %s name:string %s:belongs_to, then add %s to app/%s/model.go.",
+					fld.Name, target, s.Name, fld.Name, singularOf(target), s.Name, line, s.Plural)
+			}
+			fkCol := s.Name + "_id"
+			if !childModelHasFK(appDir, target, fkCol) {
+				return fmt.Errorf("field %q is has_many with %s, and app/%s/model.go has no %s field; add %s:belongs_to to %s, or add %s to app/%s/model.go after %s has %s.",
+					fld.Name, target, target, fkCol, s.Name, singularOf(target), line, s.Plural, target, fkCol)
+			}
+		}
+	}
+	return nil
+}
+
+func childModelHasFK(appDir, target, fkCol string) bool {
+	modelPath := filepath.Join(appDir, "app", target, "model.go")
+	src, err := os.ReadFile(modelPath)
+	if err != nil {
+		return true // custom module layout without app/<target>/model.go
+	}
+	return strings.Contains(string(src), `json:"`+fkCol+`"`)
+}
+
+func inspectTargetSampleBody(appDir, target string) string {
+	modelPath := filepath.Join(appDir, "app", target, "model.go")
+	src, err := os.ReadFile(modelPath)
+	if err != nil {
+		return `map[string]any{"name": "alpha"}`
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, modelPath, src, parser.SkipObjectResolution)
+	if err != nil {
+		return `map[string]any{"name": "alpha"}`
+	}
+	var parts []string
+	hasText := false
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.TYPE {
+			continue
+		}
+		for _, sp := range gd.Specs {
+			ts, ok := sp.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok || st.Fields == nil {
+				continue
+			}
+			for _, sf := range st.Fields.List {
+				if len(sf.Names) == 0 || sf.Tag == nil {
+					continue
+				}
+				rawTag, err := strconv.Unquote(sf.Tag.Value)
+				if err != nil {
+					continue
+				}
+				stTag := reflectStructTag(rawTag)
+				jsonTag := stTag.Get("json")
+				jsonName, _, _ := strings.Cut(jsonTag, ",")
+				if jsonName == "" || jsonName == "-" {
+					continue
+				}
+				warpTag := stTag.Get("warp")
+				if strings.Contains(","+warpTag+",", ",readonly,") {
+					continue
+				}
+				req := strings.Contains(","+warpTag+",", ",required,")
+				ident, _ := sf.Type.(*ast.Ident)
+				typeName := ""
+				if ident != nil {
+					typeName = ident.Name
+				}
+				if typeName == "string" && (!hasText || req) {
+					val := `"alpha"`
+					for part := range strings.SplitSeq(warpTag, ",") {
+						if rest, ok := strings.CutPrefix(part, "enum="); ok {
+							first, _, _ := strings.Cut(rest, "|")
+							if first != "" {
+								val = strconv.Quote(first)
+							}
+						}
+					}
+					if strings.Contains(","+warpTag+",", ",email,") {
+						val = `"alpha@example.com"`
+					} else if strings.Contains(","+warpTag+",", ",url,") {
+						val = `"https://example.com/alpha"`
+					}
+					parts = append(parts, fmt.Sprintf("%q: %s", jsonName, val))
+					hasText = true
+				} else if req {
+					switch typeName {
+					case "int64", "int":
+						parts = append(parts, fmt.Sprintf("%q: 1", jsonName))
+					case "float64":
+						parts = append(parts, fmt.Sprintf("%q: 1.5", jsonName))
+					case "bool":
+						parts = append(parts, fmt.Sprintf("%q: true", jsonName))
+					}
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return `map[string]any{"name": "alpha"}`
+	}
+	return "map[string]any{" + strings.Join(parts, ", ") + "}"
+}
+
+type reflectStructTag string
+
+func (tag reflectStructTag) Get(key string) string {
+	v, _ := tag.Lookup(key)
+	return v
+}
+
+func (tag reflectStructTag) Lookup(key string) (value string, ok bool) {
+	for tag != "" {
+		i := 0
+		for i < len(tag) && tag[i] == ' ' {
+			i++
+		}
+		tag = tag[i:]
+		if tag == "" {
+			break
+		}
+		i = 0
+		for i < len(tag) && tag[i] > ' ' && tag[i] != ':' && tag[i] != '"' && tag[i] != 0x7f {
+			i++
+		}
+		if i == 0 || i+1 >= len(tag) || tag[i] != ':' || tag[i+1] != '"' {
+			break
+		}
+		name := string(tag[:i])
+		tag = tag[i+1:]
+		i = 1
+		for i < len(tag) && tag[i] != '"' {
+			if tag[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i >= len(tag) {
+			break
+		}
+		qvalue := string(tag[:i+1])
+		tag = tag[i+1:]
+		if key == name {
+			value, err := strconv.Unquote(qvalue)
+			if err != nil {
+				break
+			}
+			return value, true
+		}
+	}
+	return "", false
 }

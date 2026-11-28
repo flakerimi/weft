@@ -1334,7 +1334,7 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 			}
 		})
 
-		// 4. Extra NOT NULL column with no default.
+		// 4. Extra NOT NULL column with no default (and running the printed SET DEFAULT / MODIFY COLUMN statement makes the next start pass).
 		t.Run("extra required column", func(t *testing.T) {
 			var ddl string
 			switch vars["DB_DRIVER"] {
@@ -1348,6 +1348,45 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 			err := recreateWithJoin(ddl)
 			if err == nil || !strings.Contains(err.Error(), "join table jarticles_jtags has column note, which is NOT NULL with no default") {
 				t.Fatalf("extra required column Start = %v", err)
+			}
+			if vars["DB_DRIVER"] != "sqlite" {
+				// Extract the first ALTER TABLE ... statement between "run " and ", or ALTER TABLE" and execute it literally!
+				_, afterRun, ok1 := strings.Cut(err.Error(), "run ")
+				stmt, _, ok2 := strings.Cut(afterRun, ", or ALTER TABLE")
+				if !ok1 || !ok2 {
+					t.Fatalf("expected runnable ALTER TABLE in error: %v", err)
+				}
+				execRaw(stmt)
+				appOk := warp.New(warp.ConfigFrom(vars))
+				appOk.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[JTag](db, "jtags")
+					data.NewStore[JArticle](db, "jarticles")
+				}})
+				if err := appOk.Start(ctx); err != nil {
+					t.Fatalf("Start after running printed ALTER (%s) failed: %v", stmt, err)
+				}
+				appOk.Stop(ctx)
+			}
+			if vars["DB_DRIVER"] == "mysql" {
+				// Also test MySQL TEXT NOT NULL extra column (which requires MODIFY COLUMN ... DEFAULT ('')).
+				errText := recreateWithJoin("CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `note` TEXT NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)")
+				if errText == nil || !strings.Contains(errText.Error(), "MODIFY COLUMN `note` TEXT NOT NULL DEFAULT ('')") {
+					t.Fatalf("MySQL TEXT extra required column Start = %v", errText)
+				}
+				_, afterRun, _ := strings.Cut(errText.Error(), "run ")
+				stmt, _, _ := strings.Cut(afterRun, ", or ALTER TABLE")
+				execRaw(stmt)
+				appOk := warp.New(warp.ConfigFrom(vars))
+				appOk.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[JTag](db, "jtags")
+					data.NewStore[JArticle](db, "jarticles")
+				}})
+				if err := appOk.Start(ctx); err != nil {
+					t.Fatalf("Start after running printed MySQL TEXT MODIFY COLUMN (%s) failed: %v", stmt, err)
+				}
+				appOk.Stop(ctx)
 			}
 		})
 
@@ -1555,59 +1594,195 @@ func TestHasManyAllEngines(t *testing.T) {
 }
 
 func TestHasManyListBatchesQueries(t *testing.T) {
-	var cats *data.Store[HMCategory]
-	var arts *data.Store[HMArticle]
-	app := warp.New(warp.ConfigFrom(map[string]string{
-		"DB_DRIVER": "sqlite",
-		"DB_URL":    "file:" + dbFile(t),
-	}))
-	app.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
-		db := data.For(app)
-		cats = data.NewStore[HMCategory](db, "categories")
-		arts = data.NewStore[HMArticle](db, "articles")
-	}})
-	if err := app.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	defer app.Stop(ctx)
-
-	for i := 1; i <= 5; i++ {
-		cat := HMCategory{Name: fmt.Sprintf("Cat %d", i)}
-		if err := cats.Create(ctx, &cat); err != nil {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var cats *data.Store[HMCategory]
+		var arts *data.Store[HMArticle]
+		app := warp.New(warp.ConfigFrom(vars))
+		app.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
+			db := data.For(app)
+			cats = data.NewStore[HMCategory](db, "categories")
+			arts = data.NewStore[HMArticle](db, "articles")
+		}})
+		if err := app.Start(ctx); err != nil {
 			t.Fatal(err)
 		}
-		for j := 1; j <= 4; j++ {
-			a := HMArticle{
-				Title:      fmt.Sprintf("Art %d-%d", i, j),
-				CategoryID: cat.ID,
+		defer app.Stop(ctx)
+
+		for i := 1; i <= 5; i++ {
+			cat := HMCategory{Name: fmt.Sprintf("Cat %d", i)}
+			if err := cats.Create(ctx, &cat); err != nil {
+				t.Fatal(err)
 			}
-			if err := arts.Create(ctx, &a); err != nil {
+			for j := 1; j <= 4; j++ {
+				a := HMArticle{
+					Title:      fmt.Sprintf("Art %d-%d", i, j),
+					CategoryID: cat.ID,
+				}
+				if err := arts.Create(ctx, &a); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		var queries []string
+		data.SetQueryHook(data.For(app), func(q string) {
+			queries = append(queries, q)
+		})
+		defer data.SetQueryHook(data.For(app), nil)
+
+		// List 5 categories (each has 2 has_many relations: ArticleIDs []int64 and Articles []data.Ref):
+		// 1 count + 1 rows + 1 has_many ArticleIDs batch + 1 has_many Articles batch = 4 queries!
+		catList, err := cats.List(ctx, data.Query{PerPage: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(catList.Items) != 5 {
+			t.Fatalf("len(catList.Items) = %d, want 5", len(catList.Items))
+		}
+		for _, cat := range catList.Items {
+			if len(cat.ArticleIDs) != 4 || len(cat.Articles) != 4 {
+				t.Fatalf("category missing has_many items: %+v", cat)
+			}
+		}
+		if len(queries) != 4 {
+			t.Fatalf("List of 5 categories with 2 has_many fields ran %d queries, want 4:\n%v", len(queries), queries)
+		}
+	})
+}
+
+func TestRelationTargetAndColumnStartupChecksAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type ChildNoFK struct {
+			data.Record
+			Name string `json:"name"`
+		}
+		type ChildTextFK struct {
+			data.Record
+			Name   string `json:"name"`
+			TeamID string `json:"team_id"`
+		}
+		type ParentMissingChild struct {
+			data.Record
+			Name     string  `json:"name"`
+			GhostIDs []int64 `json:"ghost_ids" warp:"readonly" data:"has_many=ghosts"`
+		}
+		type ParentMissingFKCol struct {
+			data.Record
+			Name       string  `json:"name"`
+			ProductIDs []int64 `json:"product_ids" warp:"readonly" data:"has_many=products:team_id"`
+		}
+		type ParentWrongFKType struct {
+			data.Record
+			Name       string  `json:"name"`
+			ProductIDs []int64 `json:"product_ids" warp:"readonly" data:"has_many=products:team_id"`
+		}
+		type ChildMissingBelongsTo struct {
+			data.Record
+			Name   string `json:"name"`
+			TeamID int64  `json:"team_id" data:"belongs_to=teams"`
+		}
+		type PostMissingManyToMany struct {
+			data.Record
+			Title  string  `json:"title"`
+			TagIDs []int64 `json:"tag_ids" data:"many_to_many=tags"`
+		}
+
+		for _, tc := range []struct {
+			name     string
+			register func(db *data.DB)
+			want     string
+		}{
+			{
+				name: "has_many missing child store",
+				register: func(db *data.DB) {
+					data.NewStore[ParentMissingChild](db, "categories")
+				},
+				want: `categories: ParentMissingChild.GhostIDs is tagged data:"has_many=ghosts", and no store keeps table ghosts; register a store for ghosts.`,
+			},
+			{
+				name: "has_many missing fk column on child store",
+				register: func(db *data.DB) {
+					data.NewStore[ChildNoFK](db, "products")
+					data.NewStore[ParentMissingFKCol](db, "categories")
+				},
+				want: `categories: ParentMissingFKCol.ProductIDs is tagged data:"has_many=products:team_id", and products (ChildNoFK) has no column team_id; tag it has_many=products:<column>, or add the belongs_to field to ChildNoFK.`,
+			},
+			{
+				name: "has_many non-integer fk column on child store",
+				register: func(db *data.DB) {
+					data.NewStore[ChildTextFK](db, "products")
+					data.NewStore[ParentWrongFKType](db, "categories")
+				},
+				want: `categories: ParentWrongFKType.ProductIDs is tagged data:"has_many=products:team_id", and products.team_id is not an integer column; use an int64 or *int64 belongs_to field on ChildTextFK.`,
+			},
+			{
+				name: "belongs_to missing parent store",
+				register: func(db *data.DB) {
+					data.NewStore[ChildMissingBelongsTo](db, "tickets")
+				},
+				want: `tickets: ChildMissingBelongsTo.TeamID is tagged data:"belongs_to=teams", and no store keeps table teams; register a store for teams.`,
+			},
+			{
+				name: "many_to_many missing target store",
+				register: func(db *data.DB) {
+					data.NewStore[PostMissingManyToMany](db, "posts")
+				},
+				want: `posts: PostMissingManyToMany.TagIDs is tagged data:"many_to_many=tags", and no store keeps table tags; register a store for tags.`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				app := warp.New(warp.ConfigFrom(vars))
+				app.Use(data.Module(), moduleFunc{"test", func(app *warp.App) {
+					tc.register(data.For(app))
+				}})
+				err := app.Start(ctx)
+				if err == nil {
+					app.Stop(ctx)
+					t.Fatalf("Start succeeded for %s, want error containing %q", tc.name, tc.want)
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("Start error = %q, want %q", err.Error(), tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestHasManyCreateRollsBackOnLoadFailureAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var cats *data.Store[HMCategory]
+		var arts *data.Store[HMArticle]
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+			db := data.For(app)
+			cats = data.NewStore[HMCategory](db, "categories")
+			arts = data.NewStore[HMArticle](db, "articles")
+		}})
+		_ = arts
+		db := data.For(c.App)
+
+		// Drop the child table after startup so loadHasMany fails during Create of a parent with only has_many relations.
+		switch vars["DB_DRIVER"] {
+		case "sqlite", "postgres":
+			if _, err := db.Exec(ctx, `DROP TABLE "articles"`); err != nil {
+				t.Fatal(err)
+			}
+		case "mysql":
+			if _, err := db.Exec(ctx, "DROP TABLE `articles`"); err != nil {
 				t.Fatal(err)
 			}
 		}
-	}
 
-	var queries []string
-	data.SetQueryHook(data.For(app), func(q string) {
-		queries = append(queries, q)
-	})
-	defer data.SetQueryHook(data.For(app), nil)
-
-	// List 5 categories (each has 2 has_many relations: ArticleIDs []int64 and Articles []data.Ref):
-	// 1 count + 1 rows + 1 has_many ArticleIDs batch + 1 has_many Articles batch = 4 queries!
-	catList, err := cats.List(ctx, data.Query{PerPage: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(catList.Items) != 5 {
-		t.Fatalf("len(catList.Items) = %d, want 5", len(catList.Items))
-	}
-	for _, cat := range catList.Items {
-		if len(cat.ArticleIDs) != 4 || len(cat.Articles) != 4 {
-			t.Fatalf("category missing has_many items: %+v", cat)
+		cat := HMCategory{Name: "Atomic Category"}
+		err := cats.Create(ctx, &cat)
+		if err == nil {
+			t.Fatal("Create succeeded when child table was dropped")
 		}
-	}
-	if len(queries) != 4 {
-		t.Fatalf("List of 5 categories with 2 has_many fields ran %d queries, want 4:\n%v", len(queries), queries)
-	}
+		if cat.ID != 0 {
+			t.Fatalf("cat.ID = %d after failed Create, want 0", cat.ID)
+		}
+		count, err := cats.Count(ctx)
+		if err != nil || count != 0 {
+			t.Fatalf("cats.Count after failed Create = %d, %v; want 0 (transaction rolled back)", count, err)
+		}
+	})
 }

@@ -801,6 +801,28 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 	if !reflect.DeepEqual(gotPairClash, wantPairClash) {
 		t.Fatalf("two pairs clash on join table name:\n%s\nwant\n%s", strings.Join(gotPairClash, "\n"), strings.Join(wantPairClash, "\n"))
 	}
+
+	// Task 4c & M1: has_many registration mistakes (bad table name, bad fk_col name, missing warp:"readonly").
+	type BadHasMany struct {
+		Record
+		Name      string  `json:"name"`
+		BadTable  []int64 `json:"bad_table" warp:"readonly" data:"has_many=BadTable"`
+		BadCol    []int64 `json:"bad_col" warp:"readonly" data:"has_many=products:BadCol"`
+		NoROSlice []int64 `json:"no_ro_ids" data:"has_many=products"`
+		NoRORefs  []Ref   `json:"no_ro_refs" data:"has_many=products:category_id"`
+	}
+	gotHM := stores(t, func(db *DB) {
+		NewStore[BadHasMany](db, "categories")
+	})
+	wantHM := []string{
+		`warp: categories: BadHasMany.BadTable is tagged data:"has_many=BadTable", and "BadTable" is not a table name; use lower-case letters, digits and _, such as badtable.`,
+		`warp: categories: BadHasMany.BadCol is tagged data:"has_many=products:BadCol", and "BadCol" is not a column name; use lower-case letters, digits and _, such as badcol.`,
+		`warp: categories: BadHasMany.NoROSlice is tagged data:"has_many=products"; tag it warp:"readonly" too, since has_many is read only.`,
+		`warp: categories: BadHasMany.NoRORefs is tagged data:"has_many=products:category_id"; tag it warp:"readonly" too, since has_many is read only.`,
+	}
+	if !reflect.DeepEqual(gotHM, wantHM) {
+		t.Fatalf("has_many registration mistakes:\n%s\nwant\n%s", strings.Join(gotHM, "\n"), strings.Join(wantHM, "\n"))
+	}
 }
 
 func TestTimeText(t *testing.T) {
