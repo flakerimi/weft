@@ -342,3 +342,5 @@ func (postgres) migrateLock(ctx context.Context, _ *sql.DB, tx *sql.Tx) (func(),
 func (d postgres) dropIndexSQL(_, name string) string { return "DROP INDEX " + d.quote(name) }
 
 func (postgres) forUpdate() string { return " FOR UPDATE" }
+
+func (postgres) forShare() string { return " FOR SHARE" }

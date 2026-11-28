@@ -287,8 +287,14 @@ func TestReapDeadRunContainers(t *testing.T) {
 		t.Fatalf("expected dummy container %s to be running before reap", deadName)
 	}
 	reapDeadRunContainers()
-	if containerRunning(deadName) {
-		t.Fatalf("expected dummy container %s with dead PID to be removed by reapDeadRunContainers", deadName)
+	if processDefinitelyDead(99999991) {
+		if containerRunning(deadName) {
+			t.Fatalf("expected dummy container %s with dead PID to be removed by reapDeadRunContainers", deadName)
+		}
+	} else {
+		if !containerRunning(deadName) {
+			t.Fatalf("expected dummy container %s to be preserved when process liveness is unknown", deadName)
+		}
 	}
 	// Ensure our own live containers (if started) were not touched.
 	pgMu.Lock()

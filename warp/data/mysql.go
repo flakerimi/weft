@@ -348,3 +348,5 @@ func (d mysql) dropIndexSQL(table, name string) string {
 }
 
 func (mysql) forUpdate() string { return " FOR UPDATE" }
+
+func (mysql) forShare() string { return " FOR SHARE" }

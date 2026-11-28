@@ -456,6 +456,8 @@ func TestMySQLDSNAndRedaction(t *testing.T) {
 		"host=127.0.0.1 user=weft password = s3cret dbname=weft":              "host=127.0.0.1 user=weft password = xxxxx dbname=weft",
 		"host=127.0.0.1 user=weft password='s3c ret' dbname=weft":             "host=127.0.0.1 user=weft password=xxxxx dbname=weft",
 		"host=127.0.0.1 user=weft password = 's3c ret' dbname=weft":           "host=127.0.0.1 user=weft password = xxxxx dbname=weft",
+		"host=127.0.0.1 user=weft sslpassword=s3cret dbname=weft":             "host=127.0.0.1 user=weft sslpassword=xxxxx dbname=weft",
+		"postgres://weft@127.0.0.1:5432/weft?sslpassword=s3cret":              "postgres://weft@127.0.0.1:5432/weft?sslpassword=xxxxx",
 		"file:data/app.db": "file:data/app.db",
 	} {
 		if got := redactURL(raw); got != want {

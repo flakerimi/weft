@@ -93,6 +93,9 @@ type dialect interface {
 	// forUpdate is the row-locking clause appended to a SELECT inside a
 	// transaction (e.g. " FOR UPDATE" on PostgreSQL and MySQL, "" on SQLite).
 	forUpdate() string
+	// forShare is the shared row-locking clause appended to a SELECT inside a
+	// transaction (e.g. " FOR SHARE" on PostgreSQL and MySQL, "" on SQLite).
+	forShare() string
 }
 
 // columnInfo is what the database says of one column.
@@ -737,3 +740,5 @@ func (sqlite) migrateLock(context.Context, *sql.DB, *sql.Tx) (func(), error) {
 func (d sqlite) dropIndexSQL(_, name string) string { return "DROP INDEX " + d.quote(name) }
 
 func (sqlite) forUpdate() string { return "" }
+
+func (sqlite) forShare() string { return "" }

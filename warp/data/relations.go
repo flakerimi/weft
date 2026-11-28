@@ -301,6 +301,13 @@ func (t *table) checkBelongsToChildren(ctx context.Context, db *DB, q querier, d
 			if child.soft {
 				sqlText += " AND " + d.quote("deleted_at") + " IS NULL"
 			}
+			if inTx && d.forShare() != "" {
+				inner := "SELECT 1 FROM " + d.quote(child.name) + " WHERE " + d.quote(rel.col.name) + " = " + d.placeholder(1)
+				if child.soft {
+					inner += " AND " + d.quote("deleted_at") + " IS NULL"
+				}
+				sqlText = "SELECT count(*) FROM (" + inner + d.forShare() + ") AS " + d.quote("locked_children")
+			}
 			var n int64
 			if err := q.QueryRowContext(ctx, sqlText, id).Scan(&n); err != nil {
 				return unavailable(ctx, d, err)

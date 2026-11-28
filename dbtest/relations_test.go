@@ -368,3 +368,68 @@ func TestBelongsToDeleteAndChildCreateDoNotRace(t *testing.T) {
 		}
 	})
 }
+
+func TestBelongsToDeleteInCallerTxSeesCommittedChild(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var cats *data.Store[RelCategory]
+		var prods *data.Store[RelProduct]
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			cats = data.NewStore[RelCategory](db, "categories")
+			prods = data.NewStore[RelProduct](db, "products")
+		}})
+		db := data.For(c.App)
+
+		for i, firstRead := range []struct {
+			name string
+			read func(txCtx context.Context, catID int64) error
+		}{
+			{"Get parent", func(txCtx context.Context, catID int64) error {
+				_, err := cats.Get(txCtx, catID)
+				return err
+			}},
+			{"List products", func(txCtx context.Context, _ int64) error {
+				_, err := prods.List(txCtx, data.Query{})
+				return err
+			}},
+			{"Count products", func(txCtx context.Context, _ int64) error {
+				_, err := prods.Count(txCtx)
+				return err
+			}},
+		} {
+			t.Run(firstRead.name, func(t *testing.T) {
+				cat := RelCategory{Code: fmt.Sprintf("SNAP%d", i), Label: fmt.Sprintf("Snapshot %d", i)}
+				if err := cats.Create(ctx, &cat); err != nil {
+					t.Fatal(err)
+				}
+				err := db.Tx(ctx, func(txCtx context.Context) error {
+					if err := firstRead.read(txCtx, cat.ID); err != nil {
+						return err
+					}
+					if vars["DB_DRIVER"] == "sqlite" {
+						// On SQLite, db.Tx holds BEGIN IMMEDIATE, so an outside Create
+						// waits out the busy timeout (503); create inside txCtx on SQLite
+						// and outside txCtx on PostgreSQL and MySQL (testing snapshot isolation).
+						p := RelProduct{Name: fmt.Sprintf("Child %d", i), CategoryID: cat.ID}
+						if err := prods.Create(txCtx, &p); err != nil {
+							return err
+						}
+					} else {
+						p := RelProduct{Name: fmt.Sprintf("Child %d", i), CategoryID: cat.ID}
+						if err := prods.Create(ctx, &p); err != nil {
+							return err
+						}
+					}
+					return cats.Delete(txCtx, cat.ID)
+				})
+				var we *warp.Error
+				if !errors.As(err, &we) || we.Status != http.StatusConflict || we.Message != "This category still has 1 product; delete or move it first." {
+					t.Fatalf("cats.Delete after committed child = %v, want 409 Conflict", err)
+				}
+				if _, err := cats.Get(ctx, cat.ID); err != nil {
+					t.Fatalf("parent category was deleted despite active child: %v", err)
+				}
+			})
+		}
+	})
+}

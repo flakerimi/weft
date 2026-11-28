@@ -398,7 +398,8 @@ func redactQueryPassword(raw string) string {
 	changed := false
 	for i, p := range parts {
 		k, _, hasEq := strings.Cut(p, "=")
-		if hasEq && strings.EqualFold(strings.TrimSpace(k), "password") {
+		key := strings.TrimSpace(k)
+		if hasEq && (strings.EqualFold(key, "password") || strings.EqualFold(key, "sslpassword")) {
 			parts[i] = k + "=xxxxx"
 			changed = true
 		}
@@ -410,22 +411,28 @@ func redactQueryPassword(raw string) string {
 }
 
 func redactKeywordPassword(raw string) string {
+	for _, kw := range []string{"sslpassword", "password"} {
+		raw = redactOneKeyword(raw, kw)
+	}
+	return raw
+}
+
+func redactOneKeyword(raw, kw string) string {
 	lower := strings.ToLower(raw)
-	const kw = "password"
 	idx := strings.Index(lower, kw)
 	if idx < 0 {
 		return raw
 	}
 	afterKw := idx + len(kw)
 	if idx > 0 && raw[idx-1] != ' ' && raw[idx-1] != '\t' {
-		return raw[:afterKw] + redactKeywordPassword(raw[afterKw:])
+		return raw[:afterKw] + redactOneKeyword(raw[afterKw:], kw)
 	}
 	eqIdx := afterKw
 	for eqIdx < len(raw) && (raw[eqIdx] == ' ' || raw[eqIdx] == '\t') {
 		eqIdx++
 	}
 	if eqIdx >= len(raw) || raw[eqIdx] != '=' {
-		return raw[:afterKw] + redactKeywordPassword(raw[afterKw:])
+		return raw[:afterKw] + redactOneKeyword(raw[afterKw:], kw)
 	}
 	valStart := eqIdx + 1
 	for valStart < len(raw) && (raw[valStart] == ' ' || raw[valStart] == '\t') {
@@ -447,13 +454,13 @@ func redactKeywordPassword(raw string) string {
 			}
 			end++
 		}
-		return raw[:valStart] + "xxxxx" + redactKeywordPassword(raw[end:])
+		return raw[:valStart] + "xxxxx" + redactOneKeyword(raw[end:], kw)
 	}
 	end := valStart
 	for end < len(raw) && raw[end] != ' ' && raw[end] != '\t' {
 		end++
 	}
-	return raw[:valStart] + "xxxxx" + redactKeywordPassword(raw[end:])
+	return raw[:valStart] + "xxxxx" + redactOneKeyword(raw[end:], kw)
 }
 
 func (db *DB) close() error {
