@@ -463,7 +463,65 @@ func (p postgres) addForeignKey(ctx context.Context, q querier, table, column, t
 	return err
 }
 
-func (postgres) rebuildsToAddForeignKey() bool { return false }
+func (postgres) altersConstraints() bool { return true }
+
+func (postgres) inlineReferences() bool { return true }
+
+func (postgres) softColumns() []namedColumn { return nil }
+
+func (p postgres) typeMatches(c *column, info columnInfo) bool {
+	return strings.EqualFold(info.typ, p.columnType(c))
+}
+
+func (p postgres) columnRefusal(t *table, c *column, info columnInfo) error {
+	if !p.typeMatches(c, info) {
+		return typeRefusal(t, c, info, p.columnType(c))
+	}
+	return nil
+}
+
+func (postgres) collationDiff(*column, columnInfo) (string, string, bool) { return "", "", false }
+
+func (p postgres) renameTableSQL(from, to string) string {
+	return "ALTER TABLE " + p.quote(from) + " RENAME TO " + p.quote(to)
+}
+
+func (postgres) ddlInTransaction() bool { return true }
+
+func (p postgres) dropForeignKeyClause(name string) string { return "DROP CONSTRAINT " + p.quote(name) }
+
+func (postgres) rowidColumn(columnInfo, int) bool { return false }
+
+func (p postgres) dropNotNullSQL(table, col, _ string, _ columnInfo) string {
+	return "ALTER TABLE " + p.quote(table) + " ALTER COLUMN " + p.quote(col) + " DROP NOT NULL"
+}
+
+func (postgres) columnNote(columnInfo) string { return "" }
+
+func (p postgres) setDefaultSQL(table, col, base, _ string, _ columnInfo) (string, bool) {
+	jt, c := p.quote(table), p.quote(col)
+	switch base {
+	case "TEXT", "VARCHAR", "CHARACTER VARYING", "CHAR", "CHARACTER", "BPCHAR":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ''", jt, c), true
+	case "SMALLINT", "INT2", "INTEGER", "INT", "INT4", "BIGINT", "INT8", "REAL", "FLOAT4", "DOUBLE PRECISION", "FLOAT8", "NUMERIC", "DECIMAL":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", jt, c), true
+	case "BOOLEAN", "BOOL":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT FALSE", jt, c), true
+	case "BYTEA":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '\\x'", jt, c), true
+	case "TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP", "TIMESTAMP WITHOUT TIME ZONE":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01T00:00:00Z'", jt, c), true
+	case "DATE":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01'", jt, c), true
+	}
+	return "", false
+}
+
+func (postgres) readOnlyTx() bool { return true }
+
+func (p postgres) joinTableSQL(jt, colA, tableA, colB, tableB string) string {
+	return referencingJoinTableSQL(p, jt, colA, tableA, colB, tableB)
+}
 
 func (postgres) setForeignKeys(context.Context, *sql.Conn, bool) error { return nil }
 

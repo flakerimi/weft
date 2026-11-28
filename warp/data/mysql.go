@@ -452,7 +452,139 @@ func (m mysql) addForeignKey(ctx context.Context, q querier, table, column, targ
 	return err
 }
 
-func (mysql) rebuildsToAddForeignKey() bool { return false }
+func (mysql) altersConstraints() bool { return true }
+
+// deletedFlagDef is the MySQL generated column definition for soft-delete
+// unique indexes: 0 while the record lives, NULL once deleted_at is set, so
+// (col, 0) is unique among live rows and (col, NULL) lets any number of
+// soft-deleted rows share a value.
+func (d mysql) deletedFlagDef() string {
+	return d.quote(deletedFlagColumn) + " TINYINT AS (CASE WHEN " + d.quote("deleted_at") + " IS NULL THEN 0 ELSE NULL END) VIRTUAL"
+}
+
+func (mysql) inlineReferences() bool { return false }
+
+func (m mysql) softColumns() []namedColumn {
+	return []namedColumn{{deletedFlagColumn, m.deletedFlagDef()}}
+}
+
+// typeMatches takes LONGTEXT for a text field, which a column of text over
+// 255 characters is, except for a unique one, which MySQL indexes only as
+// VARCHAR(255).
+func (m mysql) typeMatches(c *column, info columnInfo) bool {
+	if c.kind == kindText && c.unique && strings.EqualFold(info.rawType, "LONGTEXT") {
+		return false
+	}
+	return strings.EqualFold(info.typ, m.columnType(c)) || (c.kind == kindText && strings.EqualFold(info.typ, "LONGTEXT"))
+}
+
+func (m mysql) columnRefusal(t *table, c *column, info columnInfo) error {
+	if c.kind == kindText && c.unique && strings.EqualFold(info.rawType, "LONGTEXT") {
+		nullDef := " NOT NULL DEFAULT ''"
+		if c.null {
+			nullDef = ""
+		}
+		return fmt.Errorf("table %s has column %s as LONGTEXT, and %s is unique, which MySQL indexes on VARCHAR(255); shorten any value over 255 characters and run ALTER TABLE %s MODIFY %s VARCHAR(255) COLLATE utf8mb4_0900_bin%s; or remove unique.",
+			t.name, c.name, c.field, m.quote(t.name), m.quote(c.name), nullDef)
+	}
+	if !m.typeMatches(c, info) {
+		return typeRefusal(t, c, info, m.columnType(c))
+	}
+	if _, _, differs := m.collationDiff(c, info); differs {
+		return fmt.Errorf("table %s has column %s with collation %s, and Warp needs utf8mb4_0900_bin; run ALTER TABLE %s CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin; before starting.",
+			t.name, c.name, info.collation, m.quote(t.name))
+	}
+	return nil
+}
+
+func (mysql) collationDiff(c *column, info columnInfo) (string, string, bool) {
+	if c.kind == kindText && info.collation != "" && !strings.EqualFold(info.collation, "utf8mb4_0900_bin") {
+		return "COLLATE " + info.collation, "COLLATE utf8mb4_0900_bin", true
+	}
+	return "", "", false
+}
+
+func (m mysql) renameTableSQL(from, to string) string {
+	return "RENAME TABLE " + m.quote(from) + " TO " + m.quote(to)
+}
+
+func (mysql) ddlInTransaction() bool { return false }
+
+func (m mysql) dropForeignKeyClause(name string) string { return "DROP FOREIGN KEY " + m.quote(name) }
+
+func (mysql) rowidColumn(columnInfo, int) bool { return false }
+
+func (m mysql) dropNotNullSQL(table, col, decl string, info columnInfo) string {
+	return "ALTER TABLE " + m.quote(table) + " MODIFY COLUMN " + m.quote(col) + " " + mysqlColumnDef(decl, info, "NULL")
+}
+
+// columnNote: a comment with a backslash cannot be written back as it was.
+func (mysql) columnNote(info columnInfo) string {
+	if strings.Contains(info.comment, `\`) {
+		return " (and re-add its comment)"
+	}
+	return ""
+}
+
+func (m mysql) setDefaultSQL(table, col, base, decl string, info columnInfo) (string, bool) {
+	jt, c := m.quote(table), m.quote(col)
+	switch base {
+	case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
+		return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", jt, c, mysqlColumnDef(decl, info, "NOT NULL DEFAULT ('')")), true
+	case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB":
+		return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", jt, c, mysqlColumnDef(decl, info, "NOT NULL DEFAULT (_binary'')")), true
+	case "JSON":
+		return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", jt, c, mysqlColumnDef(decl, info, "NOT NULL DEFAULT ('{}')")), true
+	case "VARCHAR", "CHAR":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ''", jt, c), true
+	case "VARBINARY", "BINARY":
+		return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", jt, c, mysqlColumnDef(decl, info, "NOT NULL DEFAULT (_binary'')")), true
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "FLOAT", "DOUBLE", "DOUBLE PRECISION", "REAL", "DECIMAL", "DEC", "NUMERIC":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", jt, c), true
+	case "BOOL", "BOOLEAN":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", jt, c), true
+	case "DATETIME":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01 00:00:00.000000'", jt, c), true
+	case "DATE":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01'", jt, c), true
+	case "TIME":
+		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '00:00:00'", jt, c), true
+	}
+	return "", false
+}
+
+// mysqlColumnDef is a column's definition as MODIFY COLUMN writes it anew:
+// its declared type, character set and collation, tail, and its comment.
+func mysqlColumnDef(shown string, info columnInfo, tail string) string {
+	def := shown
+	if info.charset != "" {
+		def += " CHARACTER SET " + info.charset
+	}
+	if info.collation != "" {
+		def += " COLLATE " + info.collation
+	}
+	if tail != "" {
+		def += " " + tail
+	}
+	if info.comment != "" && !strings.Contains(info.comment, `\`) {
+		escaped := strings.ReplaceAll(info.comment, `'`, `''`)
+		def += " COMMENT '" + escaped + "'"
+	}
+	return def
+}
+
+func (mysql) readOnlyTx() bool { return true }
+
+func (m mysql) joinTableSQL(jt, colA, tableA, colB, tableB string) string {
+	typ := m.columnType(&column{kind: kindInteger})
+	return "CREATE TABLE IF NOT EXISTS " + m.quote(jt) + " (" +
+		m.quote(colA) + " " + typ + " NOT NULL, " +
+		m.quote(colB) + " " + typ + " NOT NULL, " +
+		"UNIQUE KEY " + m.quote(jt+"_unique") + " (" + m.quote(colA) + ", " + m.quote(colB) + "), " +
+		"FOREIGN KEY (" + m.quote(colA) + ") REFERENCES " + m.quote(tableA) + " (" + m.quote("id") + ") ON DELETE CASCADE, " +
+		"FOREIGN KEY (" + m.quote(colB) + ") REFERENCES " + m.quote(tableB) + " (" + m.quote("id") + ") ON DELETE CASCADE" +
+		")" + m.tableOptions()
+}
 
 func (mysql) setForeignKeys(context.Context, *sql.Conn, bool) error { return nil }
 

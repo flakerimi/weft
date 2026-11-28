@@ -295,10 +295,8 @@ func (t *table) definition(d dialect, c *column) string {
 	} else if !c.null {
 		def += " NOT NULL"
 	}
-	if c.belongsTo != "" {
-		if _, isMy := d.(mysql); !isMy {
-			def += " REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
-		}
+	if c.belongsTo != "" && d.inlineReferences() {
+		def += " REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
 	}
 	return def
 }
@@ -329,11 +327,11 @@ func (t *table) createSQL(d dialect) string {
 		defs = append(defs, t.definition(d, c))
 	}
 	if t.soft {
-		if my, ok := d.(mysql); ok {
-			defs = append(defs, my.deletedFlagDef())
+		for _, sc := range d.softColumns() {
+			defs = append(defs, sc.def)
 		}
 	}
-	if _, isMy := d.(mysql); isMy {
+	if !d.inlineReferences() {
 		for _, c := range t.cols {
 			if c.belongsTo != "" {
 				defs = append(defs, t.fkConstraintSQL(d, c))
@@ -345,7 +343,7 @@ func (t *table) createSQL(d dialect) string {
 
 func (t *table) addColumnSQL(d dialect, c *column) string {
 	sql := "ALTER TABLE " + d.quote(t.name) + " ADD COLUMN " + t.definition(d, c)
-	if _, isMy := d.(mysql); isMy && c.belongsTo != "" {
+	if !d.inlineReferences() && c.belongsTo != "" {
 		sql += ", ADD " + t.fkConstraintSQL(d, c)
 	}
 	return sql
@@ -676,29 +674,13 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 		}
 		for _, c := range t.cols {
 			info, ok := have[c.name]
-			_, isMy := d.(mysql)
 			switch {
 			case len(have) == 0:
 			case !ok:
 				added[c] = true
 				steps = append(steps, step{t, t.addColumnSQL(d, c), c})
-			case isMy && c.kind == kindText && c.unique && strings.EqualFold(info.rawType, "LONGTEXT"):
-				nullDef := " NOT NULL DEFAULT ''"
-				if c.null {
-					nullDef = ""
-				}
-				return nil, fmt.Errorf("table %s has column %s as LONGTEXT, and %s is unique, which MySQL indexes on VARCHAR(255); shorten any value over 255 characters and run ALTER TABLE %s MODIFY %s VARCHAR(255) COLLATE utf8mb4_0900_bin%s; or remove unique.",
-					t.name, c.name, c.field, d.quote(t.name), d.quote(c.name), nullDef)
-			case !strings.EqualFold(info.typ, d.columnType(c)) && !(isMy && c.kind == kindText && strings.EqualFold(info.typ, "LONGTEXT")):
-				shown := info.typ
-				if info.rawType != "" {
-					shown = info.rawType
-				}
-				return nil, fmt.Errorf("table %s has column %s as %s, and %s needs %s; change the field back, or alter the column yourself, since Warp never changes or drops a column.",
-					t.name, c.name, shown, c.field, d.columnType(c))
-			case isMy && c.kind == kindText && info.collation != "" && !strings.EqualFold(info.collation, "utf8mb4_0900_bin"):
-				return nil, fmt.Errorf("table %s has column %s with collation %s, and Warp needs utf8mb4_0900_bin; run ALTER TABLE %s CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin; before starting.",
-					t.name, c.name, info.collation, d.quote(t.name))
+			case d.columnRefusal(t, c, info) != nil:
+				return nil, d.columnRefusal(t, c, info)
 			case c.null && info.notNull:
 				return nil, fmt.Errorf("table %s has column %s as NOT NULL, and %s may be empty (it is a pointer); make the field a plain value, or alter the column yourself.",
 					t.name, c.name, c.field)
@@ -715,9 +697,9 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 			}
 		}
 		if t.soft && len(have) > 0 {
-			if my, isMy := d.(mysql); isMy {
-				if _, ok := have[deletedFlagColumn]; !ok {
-					steps = append(steps, step{t: t, sql: "ALTER TABLE " + d.quote(t.name) + " ADD COLUMN " + my.deletedFlagDef()})
+			for _, sc := range d.softColumns() {
+				if _, ok := have[sc.name]; !ok {
+					steps = append(steps, step{t: t, sql: "ALTER TABLE " + d.quote(t.name) + " ADD COLUMN " + sc.def})
 				}
 			}
 		}
@@ -813,14 +795,11 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				for _, fk := range colFKs {
 					if fk.target != c.belongsTo || fk.column != "id" || (fk.onDelete != "RESTRICT" && fk.onDelete != "NO ACTION") {
 						wantRef := "REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
-						if _, isSq := d.(sqlite); isSq {
+						if !d.altersConstraints() {
 							return nil, fmt.Errorf("table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and %s needs %s, which SQLite cannot change with ALTER TABLE; rebuild the table by hand (make it anew with that foreign key, copy the rows, drop the old table and rename the new one) before starting.",
 								t.name, c.name, fk.target, fk.column, fk.onDelete, c.field, wantRef)
 						}
-						dropClause := "DROP CONSTRAINT " + d.quote(fk.name)
-						if _, isMy := d.(mysql); isMy {
-							dropClause = "DROP FOREIGN KEY " + d.quote(fk.name)
-						}
+						dropClause := d.dropForeignKeyClause(fk.name)
 						newName := t.name + "_" + c.name + "_fkey"
 						alterSQL := "ALTER TABLE " + d.quote(t.name) + " " + dropClause + ", ADD CONSTRAINT " + d.quote(newName) + " " + t.fkConstraintSQL(d, c)
 						return nil, fmt.Errorf("table %s has foreign key %s on column %s as REFERENCES %s (%s) ON DELETE %s, and %s needs %s; run %s; before starting.",
@@ -828,7 +807,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 					}
 				}
 				if len(colFKs) == 0 {
-					if _, isSq := d.(sqlite); isSq {
+					if !d.altersConstraints() {
 						return nil, fmt.Errorf("table %s already has column %s without a foreign key to %s, which SQLite cannot add with ALTER TABLE; add the step %s to db.Migrate, as in %s, and start again.",
 							t.name, c.name, c.belongsTo, addForeignKeyCall(t.name, c.name), addForeignKeyMigration(t.name, c.name))
 					}

@@ -662,22 +662,7 @@ func joinTableCreateSQL(d dialect, tableA, tableB string) string {
 		tableA, tableB = tableB, tableA
 		colA, colB = colB, colA
 	}
-	intCol := &column{kind: kindInteger}
-	typ := d.columnType(intCol)
-	if _, isMy := d.(mysql); isMy {
-		return "CREATE TABLE IF NOT EXISTS " + d.quote(jt) + " (" +
-			d.quote(colA) + " " + typ + " NOT NULL, " +
-			d.quote(colB) + " " + typ + " NOT NULL, " +
-			"UNIQUE KEY " + d.quote(jt+"_unique") + " (" + d.quote(colA) + ", " + d.quote(colB) + "), " +
-			"FOREIGN KEY (" + d.quote(colA) + ") REFERENCES " + d.quote(tableA) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
-			"FOREIGN KEY (" + d.quote(colB) + ") REFERENCES " + d.quote(tableB) + " (" + d.quote("id") + ") ON DELETE CASCADE" +
-			")" + d.tableOptions()
-	}
-	return "CREATE TABLE IF NOT EXISTS " + d.quote(jt) + " (" +
-		d.quote(colA) + " " + typ + " NOT NULL REFERENCES " + d.quote(tableA) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
-		d.quote(colB) + " " + typ + " NOT NULL REFERENCES " + d.quote(tableB) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
-		"UNIQUE (" + d.quote(colA) + ", " + d.quote(colB) + ")" +
-		")"
+	return d.joinTableSQL(jt, colA, tableA, colB, tableB)
 }
 
 func (t *table) manyToManyRelByName(name string) *manyToManyRel {
@@ -806,8 +791,6 @@ func inspectJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB 
 	intCol := &column{kind: kindInteger}
 	wantType := d.columnType(intCol)
 	wantSpec := wantType + " NOT NULL"
-	_, isSq := d.(sqlite)
-	_, isMy := d.(mysql)
 	rebuildTail := "drop or rebuild the join table by hand."
 	for _, reqCol := range []string{colA, colB} {
 		info, ok := have[reqCol]
@@ -863,8 +846,7 @@ func inspectJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB 
 		// info.dflt = true. On SQLite, a lone INTEGER PRIMARY KEY column is a rowid
 		// alias filled automatically by SQLite even when declared NOT NULL without a
 		// default; any other primary key (such as VARCHAR PRIMARY KEY) is not.
-		sqliteRowidPK := isSq && info.pk && pkCount == 1 && strings.EqualFold(info.typ, "INTEGER")
-		if info.notNull && !info.dflt && !sqliteRowidPK {
+		if info.notNull && !info.dflt && !d.rowidColumn(info, pkCount) {
 			shown := info.typ
 			if info.rawType != "" {
 				shown = info.rawType
@@ -875,7 +857,7 @@ func inspectJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB 
 				Database: formatColSpec(shown, info.notNull),
 				Model:    "not in model",
 			})
-			if isSq {
+			if !d.altersConstraints() {
 				setFirstErr(fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; %s", jt, name, rebuildTail))
 				continue
 			}
@@ -889,20 +871,14 @@ func inspectJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB 
 					jt, name, dropSQL))
 				continue
 			}
-			commentNote := ""
-			if isMy && strings.Contains(info.comment, `\`) {
-				commentNote = " (and re-add its comment)"
-			}
+			commentNote := d.columnNote(info)
 			if info.unique {
-				nullSQL := "ALTER TABLE " + d.quote(jt) + " ALTER COLUMN " + d.quote(name) + " DROP NOT NULL"
-				if isMy {
-					nullSQL = "ALTER TABLE " + d.quote(jt) + " MODIFY COLUMN " + d.quote(name) + " " + mysqlColumnDef(decl, info, "NULL")
-				}
+				nullSQL := d.dropNotNullSQL(jt, name, decl, info)
 				setFirstErr(fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s%s; before starting.",
 					jt, name, dropSQL, nullSQL, commentNote))
 				continue
 			}
-			if alterSQL, ok := joinExtraColumnDefaultSQL(d, jt, name, shown, decl, info, isMy); ok {
+			if alterSQL, ok := joinExtraColumnDefaultSQL(d, jt, name, shown, decl, info); ok {
 				setFirstErr(fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s%s, or %s; before starting.",
 					jt, name, alterSQL, commentNote, dropSQL))
 				continue
@@ -928,7 +904,7 @@ func inspectJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB 
 				Database: "no foreign key",
 				Model:    wantRefDiff,
 			})
-			if isSq {
+			if !d.altersConstraints() {
 				setFirstErr(fmt.Errorf("join table %s has no foreign key on column %s to %s; %s", jt, pair.col, pair.target, rebuildTail))
 			} else {
 				setFirstErr(fmt.Errorf("join table %s has no foreign key on column %s to %s; run ALTER TABLE %s %s; before starting.",
@@ -945,14 +921,11 @@ func inspectJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB 
 					Database: gotRefDiff,
 					Model:    wantRefDiff,
 				})
-				if isSq {
+				if !d.altersConstraints() {
 					setFirstErr(fmt.Errorf("join table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; %s",
 						jt, pair.col, fk.target, fk.column, fk.onDelete, wantRef, rebuildTail))
 				} else {
-					dropClause := "DROP CONSTRAINT " + d.quote(fk.name)
-					if isMy {
-						dropClause = "DROP FOREIGN KEY " + d.quote(fk.name)
-					}
+					dropClause := d.dropForeignKeyClause(fk.name)
 					alterSQL := "ALTER TABLE " + d.quote(jt) + " " + dropClause + ", " + addFKClause
 					setFirstErr(fmt.Errorf("join table %s has foreign key %s on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; run %s; before starting.",
 						jt, fk.name, pair.col, fk.target, fk.column, fk.onDelete, wantRef, alterSQL))
@@ -977,25 +950,10 @@ func inspectJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB 
 	return diffs, firstErr, nil
 }
 
-func mysqlColumnDef(shown string, info columnInfo, tail string) string {
-	def := shown
-	if info.charset != "" {
-		def += " CHARACTER SET " + info.charset
-	}
-	if info.collation != "" {
-		def += " COLLATE " + info.collation
-	}
-	if tail != "" {
-		def += " " + tail
-	}
-	if info.comment != "" && !strings.Contains(info.comment, `\`) {
-		escaped := strings.ReplaceAll(info.comment, `'`, `''`)
-		def += " COMMENT '" + escaped + "'"
-	}
-	return def
-}
-
-func joinExtraColumnDefaultSQL(d dialect, jt, col, shown, decl string, info columnInfo, isMy bool) (string, bool) {
+// joinExtraColumnDefaultSQL gives an extra column of the join table jt,
+// shown as its type, the zero of that type as its default, as the dialect
+// writes it; ok is false for an array, or a type with no zero to give.
+func joinExtraColumnDefaultSQL(d dialect, jt, col, shown, decl string, info columnInfo) (string, bool) {
 	up := strings.ToUpper(strings.TrimSpace(shown))
 	if strings.HasSuffix(up, "[]") || strings.Contains(up, "ARRAY") {
 		return "", false
@@ -1005,47 +963,7 @@ func joinExtraColumnDefaultSQL(d dialect, jt, col, shown, decl string, info colu
 	for _, suf := range []string{" UNSIGNED", " ZEROFILL"} {
 		base = strings.TrimSuffix(base, suf)
 	}
-	base = strings.TrimSpace(base)
-	if isMy {
-		switch base {
-		case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
-			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", d.quote(jt), d.quote(col), mysqlColumnDef(decl, info, "NOT NULL DEFAULT ('')")), true
-		case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB":
-			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", d.quote(jt), d.quote(col), mysqlColumnDef(decl, info, "NOT NULL DEFAULT (_binary'')")), true
-		case "JSON":
-			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", d.quote(jt), d.quote(col), mysqlColumnDef(decl, info, "NOT NULL DEFAULT ('{}')")), true
-		case "VARCHAR", "CHAR":
-			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ''", d.quote(jt), d.quote(col)), true
-		case "VARBINARY", "BINARY":
-			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", d.quote(jt), d.quote(col), mysqlColumnDef(decl, info, "NOT NULL DEFAULT (_binary'')")), true
-		case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "FLOAT", "DOUBLE", "DOUBLE PRECISION", "REAL", "DECIMAL", "DEC", "NUMERIC":
-			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", d.quote(jt), d.quote(col)), true
-		case "BOOL", "BOOLEAN":
-			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", d.quote(jt), d.quote(col)), true
-		case "DATETIME":
-			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01 00:00:00.000000'", d.quote(jt), d.quote(col)), true
-		case "DATE":
-			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01'", d.quote(jt), d.quote(col)), true
-		case "TIME":
-			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '00:00:00'", d.quote(jt), d.quote(col)), true
-		}
-		return "", false
-	}
-	switch base {
-	case "TEXT", "VARCHAR", "CHARACTER VARYING", "CHAR", "CHARACTER", "BPCHAR":
-		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ''", d.quote(jt), d.quote(col)), true
-	case "SMALLINT", "INT2", "INTEGER", "INT", "INT4", "BIGINT", "INT8", "REAL", "FLOAT4", "DOUBLE PRECISION", "FLOAT8", "NUMERIC", "DECIMAL":
-		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", d.quote(jt), d.quote(col)), true
-	case "BOOLEAN", "BOOL":
-		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT FALSE", d.quote(jt), d.quote(col)), true
-	case "BYTEA":
-		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '\\x'", d.quote(jt), d.quote(col)), true
-	case "TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE", "TIMESTAMP", "TIMESTAMP WITHOUT TIME ZONE":
-		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01T00:00:00Z'", d.quote(jt), d.quote(col)), true
-	case "DATE":
-		return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT '0001-01-01'", d.quote(jt), d.quote(col)), true
-	}
-	return "", false
+	return d.setDefaultSQL(jt, col, strings.TrimSpace(base), decl, info)
 }
 
 // orderTablesForMigration returns tables ordered so that any parent table in a

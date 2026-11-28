@@ -20,14 +20,6 @@ var softRecordType = reflect.TypeFor[SoftRecord]()
 
 const deletedFlagColumn = "deleted_flag"
 
-// deletedFlagSQL is the MySQL generated column definition for soft-delete
-// unique indexes: 0 while the record lives, NULL once deleted_at is set, so
-// (col, 0) is unique among live rows and (col, NULL) lets any number of
-// soft-deleted rows share a value.
-func (d mysql) deletedFlagDef() string {
-	return d.quote(deletedFlagColumn) + " TINYINT AS (CASE WHEN " + d.quote("deleted_at") + " IS NULL THEN 0 ELSE NULL END) VIRTUAL"
-}
-
 // isOwnUniqueIndex reports whether info is the unique index Warp makes for col
 // on table t under dialect d.
 func (t *table) isOwnUniqueIndex(d dialect, info indexInfo, col string) bool {

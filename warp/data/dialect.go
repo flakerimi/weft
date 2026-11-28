@@ -106,11 +106,13 @@ type dialect interface {
 	forShare() string
 	// addForeignKey makes column of table reference target (id) ON DELETE
 	// RESTRICT, in the transaction q, keeping the table's rows, indexes and
-	// other constraints.
+	// other constraints; where ALTER TABLE cannot (altersConstraints), it
+	// rebuilds the table, which needs a connection whose foreign keys are off.
 	addForeignKey(ctx context.Context, q querier, table, column, target string) error
-	// rebuildsToAddForeignKey reports whether addForeignKey rebuilds the
-	// table, which needs a connection whose foreign keys are off.
-	rebuildsToAddForeignKey() bool
+	// altersConstraints reports whether ALTER TABLE can add or change a
+	// column's foreign key or NOT NULL; false on SQLite, whose table must be
+	// rebuilt for that.
+	altersConstraints() bool
 	// setForeignKeys turns the checking of foreign keys on conn on or off,
 	// outside any transaction; nothing where no rebuild needs it.
 	setForeignKeys(ctx context.Context, conn *sql.Conn, on bool) error
@@ -119,6 +121,74 @@ type dialect interface {
 	// to categories points at no record"), or is "" when there is none; it
 	// is asked after a migration that ran with the foreign keys off.
 	brokenForeignKey(ctx context.Context, q querier) (string, error)
+	// inlineReferences reports whether a column's definition carries its
+	// REFERENCES clause; false where the table needs a FOREIGN KEY of its own
+	// (MySQL ignores one in a column).
+	inlineReferences() bool
+	// softColumns are the columns a SoftRecord's table has besides its
+	// fields (MySQL's deleted_flag, which its unique indexes cover).
+	softColumns() []namedColumn
+	// typeMatches reports whether the column the database has, info, holds
+	// what c needs.
+	typeMatches(c *column, info columnInfo) bool
+	// columnRefusal is why the store cannot keep c in the column info of t,
+	// or nil: another type, or what else the engine needs of the column.
+	columnRefusal(t *table, c *column, info columnInfo) error
+	// collationDiff says what the database has and what c needs when the
+	// column info compares text otherwise than the store does.
+	collationDiff(c *column, info columnInfo) (database, model string, differs bool)
+	// renameTableSQL renames the table from to.
+	renameTableSQL(from, to string) string
+	// ddlInTransaction reports whether a transaction holds DDL; false where
+	// each statement commits (MySQL), so a migration records every step.
+	ddlInTransaction() bool
+	// dropForeignKeyClause is the ALTER TABLE clause dropping the foreign
+	// key named name.
+	dropForeignKeyClause(name string) string
+	// rowidColumn reports whether the column info, one of pkCount primary
+	// key columns, is filled by the engine with no default (SQLite's lone
+	// INTEGER PRIMARY KEY).
+	rowidColumn(info columnInfo, pkCount int) bool
+	// dropNotNullSQL lets the column col of table, declared decl, be NULL.
+	dropNotNullSQL(table, col, decl string, info columnInfo) string
+	// columnNote is what advice that defines the column info anew must add,
+	// or "".
+	columnNote(info columnInfo) string
+	// setDefaultSQL gives the column col of table, whose type is base (upper
+	// case, no size), the zero of its type as its default; ok is false for a
+	// type with none.
+	setDefaultSQL(table, col, base, decl string, info columnInfo) (sql string, ok bool)
+	// readOnlyTx reports whether Diff reads in a read-only transaction; false
+	// on SQLite, whose read-only connection needs none.
+	readOnlyTx() bool
+	// joinTableSQL makes the many_to_many join table jt of colA, pointing at
+	// tableA, and colB, at tableB.
+	joinTableSQL(jt, colA, tableA, colB, tableB string) string
+}
+
+// namedColumn is a column's name and its definition.
+type namedColumn struct{ name, def string }
+
+// typeRefusal is the refusal of a column the database has as another type
+// than the one c needs, want.
+func typeRefusal(t *table, c *column, info columnInfo, want string) error {
+	shown := info.typ
+	if info.rawType != "" {
+		shown = info.rawType
+	}
+	return fmt.Errorf("table %s has column %s as %s, and %s needs %s; change the field back, or alter the column yourself, since Warp never changes or drops a column.",
+		t.name, c.name, shown, c.field, want)
+}
+
+// referencingJoinTableSQL is a join table whose columns carry their
+// REFERENCES, as SQLite and PostgreSQL write it.
+func referencingJoinTableSQL(d dialect, jt, colA, tableA, colB, tableB string) string {
+	typ := d.columnType(&column{kind: kindInteger})
+	return "CREATE TABLE IF NOT EXISTS " + d.quote(jt) + " (" +
+		d.quote(colA) + " " + typ + " NOT NULL REFERENCES " + d.quote(tableA) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
+		d.quote(colB) + " " + typ + " NOT NULL REFERENCES " + d.quote(tableB) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
+		"UNIQUE (" + d.quote(colA) + ", " + d.quote(colB) + ")" +
+		")"
 }
 
 // columnInfo is what the database says of one column.
@@ -1015,7 +1085,51 @@ func (s sqlite) addForeignKey(ctx context.Context, q querier, table, column, tar
 	return rows.Err()
 }
 
-func (sqlite) rebuildsToAddForeignKey() bool { return true }
+func (sqlite) altersConstraints() bool { return false }
+
+func (sqlite) inlineReferences() bool { return true }
+
+func (sqlite) softColumns() []namedColumn { return nil }
+
+func (s sqlite) typeMatches(c *column, info columnInfo) bool {
+	return strings.EqualFold(info.typ, s.columnType(c))
+}
+
+func (s sqlite) columnRefusal(t *table, c *column, info columnInfo) error {
+	if !s.typeMatches(c, info) {
+		return typeRefusal(t, c, info, s.columnType(c))
+	}
+	return nil
+}
+
+func (sqlite) collationDiff(*column, columnInfo) (string, string, bool) { return "", "", false }
+
+func (s sqlite) renameTableSQL(from, to string) string {
+	return "ALTER TABLE " + s.quote(from) + " RENAME TO " + s.quote(to)
+}
+
+func (sqlite) ddlInTransaction() bool { return true }
+
+func (s sqlite) dropForeignKeyClause(name string) string { return "DROP CONSTRAINT " + s.quote(name) }
+
+func (sqlite) rowidColumn(info columnInfo, pkCount int) bool {
+	return info.pk && pkCount == 1 && strings.EqualFold(info.typ, "INTEGER")
+}
+
+func (s sqlite) dropNotNullSQL(table, col, _ string, _ columnInfo) string {
+	return "ALTER TABLE " + s.quote(table) + " ALTER COLUMN " + s.quote(col) + " DROP NOT NULL"
+}
+
+func (sqlite) columnNote(columnInfo) string { return "" }
+
+// setDefaultSQL is never asked of SQLite, whose advice is to rebuild.
+func (sqlite) setDefaultSQL(_, _, _, _ string, _ columnInfo) (string, bool) { return "", false }
+
+func (sqlite) readOnlyTx() bool { return false }
+
+func (s sqlite) joinTableSQL(jt, colA, tableA, colB, tableB string) string {
+	return referencingJoinTableSQL(s, jt, colA, tableA, colB, tableB)
+}
 
 func (sqlite) setForeignKeys(ctx context.Context, conn *sql.Conn, on bool) error {
 	want := 0

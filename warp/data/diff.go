@@ -54,7 +54,7 @@ func (db *DB) Diff(ctx context.Context) ([]Difference, error) {
 
 	// If the database is already open (e.g. Diff called in a test after Start), use its pool directly.
 	if openConn != nil && openDialect != nil {
-		if _, isSq := openDialect.(sqlite); !isSq {
+		if openDialect.readOnlyTx() {
 			tx, err := openConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 			if err != nil {
 				return nil, err
@@ -204,7 +204,6 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 		return nil, err
 	}
 	var diffs []Difference
-	_, isMy := d.(mysql)
 
 	// 1. Compare explicit migrations in _warp_migrations.
 	applied, exists, err := readAppliedMigrations(ctx, q, d)
@@ -330,10 +329,7 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 			if info.rawType != "" {
 				dbType = info.rawType
 			}
-			typeMismatch := !strings.EqualFold(info.typ, wantType) && !(isMy && c.kind == kindText && strings.EqualFold(info.typ, "LONGTEXT"))
-			if isMy && c.kind == kindText && c.unique && strings.EqualFold(info.rawType, "LONGTEXT") {
-				typeMismatch = true
-			}
+			typeMismatch := !d.typeMatches(c, info)
 			nullMismatch := c.name != "id" && !info.pk && (c.null == info.notNull)
 			if typeMismatch {
 				if !nullMismatch && info.notNull == wantNotNull {
@@ -359,17 +355,17 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 					Model:    wantSpec,
 				})
 			}
-			if isMy && c.kind == kindText && info.collation != "" && !strings.EqualFold(info.collation, "utf8mb4_0900_bin") {
+			if database, model, differs := d.collationDiff(c, info); differs {
 				diffs = append(diffs, Difference{
 					Table:    t.name,
 					Item:     c.name,
-					Database: "COLLATE " + info.collation,
-					Model:    "COLLATE utf8mb4_0900_bin",
+					Database: database,
+					Model:    model,
 				})
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(have)) {
-			if t.soft && isMy && name == deletedFlagColumn {
+			if t.soft && slices.ContainsFunc(d.softColumns(), func(sc namedColumn) bool { return sc.name == name }) {
 				continue
 			}
 			if t.col(name) == nil {
@@ -386,14 +382,16 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 				})
 			}
 		}
-		if my, ok := d.(mysql); ok && t.soft {
-			if _, ok := have[deletedFlagColumn]; !ok {
-				diffs = append(diffs, Difference{
-					Table:    t.name,
-					Item:     deletedFlagColumn,
-					Database: "missing",
-					Model:    strings.TrimPrefix(my.deletedFlagDef(), my.quote(deletedFlagColumn)+" "),
-				})
+		if t.soft {
+			for _, sc := range d.softColumns() {
+				if _, ok := have[sc.name]; !ok {
+					diffs = append(diffs, Difference{
+						Table:    t.name,
+						Item:     sc.name,
+						Database: "missing",
+						Model:    strings.TrimPrefix(sc.def, d.quote(sc.name)+" "),
+					})
+				}
 			}
 		}
 		for _, c := range t.cols {

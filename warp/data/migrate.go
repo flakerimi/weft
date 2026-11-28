@@ -390,13 +390,9 @@ func checkPendingMigrationStoreClashes(tables []*table, pending []Migration, fir
 }
 
 func (st Step) sql(d dialect) string {
-	_, isMy := d.(mysql)
 	switch st.kind {
 	case stepRenameTable:
-		if isMy {
-			return "RENAME TABLE " + d.quote(st.from) + " TO " + d.quote(st.to)
-		}
-		return "ALTER TABLE " + d.quote(st.from) + " RENAME TO " + d.quote(st.to)
+		return d.renameTableSQL(st.from, st.to)
 	case stepDropTable:
 		return "DROP TABLE " + d.quote(st.table)
 	case stepRenameColumn:
@@ -1020,8 +1016,7 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 		return fmt.Errorf("the database at %s could not be brought up to date (%v); look at the error in brackets and start again.", safeURL, err)
 	}
 
-	_, isMy := d.(mysql)
-	if isMy {
+	if !d.ddlInTransaction() {
 		unlock, err := d.migrateLock(ctx, pool, nil)
 		if err != nil {
 			return raw(err)
@@ -1166,7 +1161,7 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 	// one is pending is read first, unlocked, and read again inside the
 	// locked transaction: when the two disagree, it starts again the other way.
 	keysOff := false
-	if d.rebuildsToAddForeignKey() && slices.ContainsFunc(migrations, func(m Migration) bool {
+	if !d.altersConstraints() && slices.ContainsFunc(migrations, func(m Migration) bool {
 		return slices.ContainsFunc(m.Steps, func(st Step) bool { return st.kind == stepAddForeignKey })
 	}) {
 		recorded, _, err := readAppliedMigrations(ctx, pool, d)
@@ -1256,7 +1251,7 @@ func runMigrationsInTx(ctx context.Context, pool *sql.DB, d dialect, tables []*t
 	if startIdx == len(migrations) {
 		return false, nil
 	}
-	if d.rebuildsToAddForeignKey() && pendingAddForeignKey(recorded, migrations) != keysOff {
+	if !d.altersConstraints() && pendingAddForeignKey(recorded, migrations) != keysOff {
 		return true, nil
 	}
 	if err := checkPendingMigrationStoreClashes(tables, migrations[startIdx:], resumeStepsDone); err != nil {
