@@ -148,14 +148,14 @@ A store's methods are called with the handler's context:
 | `List(ctx, q)` | A page, clamping `page` to >= 1 and `per_page` to <= 100 |
 | `All(ctx, q)` | Up to 500 `data.Ref` items ordered by title |
 | `Get(ctx, id)` | The record, or `warp.NotFound` |
-| `GetForUpdate(ctx, id)` | As `Get`, and inside `Tx` holds the record until the transaction ends: PostgreSQL and MySQL lock the row, and SQLite's transaction holds the database already |
+| `GetForUpdate(ctx, id)` | `Get`, holding the record until `Tx` ends |
 | `First(ctx, field, value)` | Lowest-id record where `field` equals `value`, and `ok` |
 | `Count(ctx)` | Total active records |
 | `Create(ctx, &v)` | Inserts `v` and sets its id and times |
 | `Update(ctx, id, &v, fields)` | Updates the named fields and `updated_at`, returning the record |
 | `Delete(ctx, id)` | Deletes (or soft-deletes) it, or `warp.NotFound` |
-| `DeleteBy(ctx, field, value)` | Deletes (or soft-deletes) every record whose field equals `value`, returning how many; 409 when another store's records belong to one, and then none |
-| `DeleteBefore(ctx, field, t)` | The same for every record whose time field is before `t` |
+| `DeleteBy(ctx, field, value)` | `Delete` for each record whose field equals `value`, or 409 for all |
+| `DeleteBefore(ctx, field, t)` | The same, for a time field before `t` |
 
 `db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. A request cancelled while waiting for the write lock stops waiting and returns the context error; once begun, cancellation interrupts the active statement and rolls back when `fn` returns. When a transaction meets a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`), which the caller may retry. While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. For a model `Good` whose `Validate` method compares `Price` and `Sale`, a custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
 
@@ -188,7 +188,7 @@ func (m *goods) price(ctx context.Context, in PriceIn) (Good, error) {
 }
 ```
 
-Custom SQL goes through `db.Exec`, `db.Query` and `db.QueryRow`, which join any transaction on `ctx`. `db.SQL()` returns the underlying `*sql.DB` pool. `db.Now()` is the time the stores write, in UTC to the microsecond, by the clock `db.SetClock` sets. `data.Busy(err)` reports the 503 a busy database answers, for work no request waits on, which may run again.
+Custom SQL goes through `db.Exec`, `db.Query` and `db.QueryRow`, which join any transaction on `ctx`. `db.SQL()` returns the underlying `*sql.DB` pool. `db.Now()` is the stores' time (UTC, microseconds); `data.Busy(err)` spots a busy database's 503.
 
 ## SQLite's settings
 
