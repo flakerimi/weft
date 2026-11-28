@@ -38,6 +38,8 @@ Types (written, never guessed; none is string):
   bool                       sorted and filtered
   enum=a,b                   one of the choices, comma-separated; sorted and filtered
   date, datetime             time.Time, RFC 3339 in JSON; with --api only until 0.2.0
+  belongs_to, has_many,      relations: <name>_id + *data.Ref, <singular>_ids ([]int64),
+  many_to_many               or <singular>_ids + []data.Ref
 Modifiers, after the type in any order:
   nullable    a pointer, which may be null
   required    not on bool or with nullable
@@ -82,10 +84,11 @@ func refuse(code int, format string, args ...any) *scaffoldError {
 }
 
 var (
-	snakeName   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
-	choiceRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-	textTypes   = map[string]bool{"string": true, "text": true, "email": true, "url": true}
-	scalarTypes = []string{"string", "text", "email", "url", "int", "float", "bool", "date", "datetime"}
+	snakeName     = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	choiceRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	textTypes     = map[string]bool{"string": true, "text": true, "email": true, "url": true}
+	scalarTypes   = []string{"string", "text", "email", "url", "int", "float", "bool", "date", "datetime"}
+	relationTypes = map[string]bool{"belongs_to": true, "has_many": true, "many_to_many": true}
 	// scaffoldReserved are the names of Weft's own packages and folders in an
 	// app, which a resource's package or folder would collide with.
 	scaffoldReserved = []string{"data", "auth", "warp", "app", "web", "test", "main"}
@@ -109,15 +112,52 @@ var (
 		"http": true, "httptest": true, "filepath": true, "slices": true, "testing": true,
 	}
 	futureTypes = map[string]string{
-		"belongs_to":   "and relations land in Weft 0.3.0 (W3)",
-		"has_many":     "and relations land in Weft 0.3.0 (W3)",
-		"many_to_many": "and relations land in Weft 0.3.0 (W3)",
-		"image":        "and file attachments land in Weft 0.4.0 (W6)",
-		"file":         "and file attachments land in Weft 0.4.0 (W6)",
-		"json":         "which lands in Weft 0.6.0 (W7)",
-		"translated":   "which lands in Weft 0.6.0 (W7)",
+		"image":      "and file attachments land in Weft 0.4.0 (W6)",
+		"file":       "and file attachments land in Weft 0.4.0 (W6)",
+		"json":       "which lands in Weft 0.6.0 (W7)",
+		"translated": "which lands in Weft 0.6.0 (W7)",
 	}
 )
+
+var irregularSingulars = map[string]string{
+	"people":      "person",
+	"children":    "child",
+	"men":         "man",
+	"women":       "woman",
+	"quizzes":     "quiz",
+	"leaves":      "leaf",
+	"knives":      "knife",
+	"lives":       "life",
+	"wives":       "wife",
+	"wolves":      "wolf",
+	"series":      "series",
+	"news":        "news",
+	"equipment":   "equipment",
+	"species":     "species",
+	"information": "information",
+	"staff":       "staff",
+}
+
+func singularOf(name string) string {
+	head, word := "", name
+	if i := strings.LastIndexByte(name, '_'); i >= 0 {
+		head, word = name[:i+1], name[i+1:]
+	}
+	if s, ok := irregularSingulars[word]; ok {
+		return head + s
+	}
+	switch {
+	case len(word) > 3 && strings.HasSuffix(word, "ies"):
+		return head + word[:len(word)-3] + "y"
+	case len(word) > 3 && (strings.HasSuffix(word, "ches") || strings.HasSuffix(word, "shes")):
+		return head + word[:len(word)-2]
+	case len(word) > 2 && (strings.HasSuffix(word, "ses") || strings.HasSuffix(word, "xes") || strings.HasSuffix(word, "zes")):
+		return head + word[:len(word)-2]
+	case len(word) > 1 && strings.HasSuffix(word, "s"):
+		return head + word[:len(word)-1]
+	}
+	return name
+}
 
 // irregular are the plurals the four rules do not make.
 var irregular = map[string]string{
@@ -303,10 +343,12 @@ func parseScaffold(args []string) (scaffoldSpec, *scaffoldError) {
 			return spec, refuse(2, "field %q is given twice; give each field once.", f.Name)
 		}
 		seen[f.Name] = true
-		if other, ok := goNames[pascal(f.Name)]; ok {
-			return spec, refuse(2, "fields %q and %q would both be the Go field %s; rename one.", other, f.Name, pascal(f.Name))
+		for _, gn := range f.claimedGoNames() {
+			if other, ok := goNames[gn]; ok {
+				return spec, refuse(2, "fields %q and %q would both be the Go field %s; rename one.", other, f.Name, gn)
+			}
+			goNames[gn] = f.Name
 		}
-		goNames[pascal(f.Name)] = f.Name
 		spec.Fields = append(spec.Fields, f)
 	}
 	// The pages have no control for a time yet: Go only, with --api.
@@ -362,7 +404,7 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 			}
 		} else if why, ok := futureTypes[f.Type]; ok {
 			return f, refuse(1, "field %q has type %q, %s; use a scalar type for now.", f.Name, f.Type, why)
-		} else if f.Type == "enum" || !slices.Contains(scalarTypes, f.Type) {
+		} else if f.Type == "enum" || (!slices.Contains(scalarTypes, f.Type) && !relationTypes[f.Type]) {
 			return f, refuse(2, "field %q has the type %q, which weft scaffold does not know; use string, text, email, url, int, float, bool, date, datetime or enum=a,b.", f.Name, f.Type)
 		}
 	}
@@ -382,16 +424,22 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 			if f.Type == "bool" {
 				return f, refuse(2, "field %q is a bool, which is always true or false, so it cannot be required; remove :required.", f.Name)
 			}
+			if f.Type == "has_many" || f.Type == "many_to_many" {
+				return f, refuse(2, "field %q is %s, and required is not for %s; remove :required.", f.Name, a, f.Type)
+			}
 			f.Required = true
 		case m == "nullable":
+			if f.Type == "has_many" || f.Type == "many_to_many" {
+				return f, refuse(2, "field %q is %s, which is a list and never null; remove :nullable.", f.Name, a)
+			}
 			f.Null = true
 		case m == "unique":
-			if f.Type == "bool" || f.Type == "text" || f.Type == "date" || f.Type == "datetime" {
+			if f.Type == "bool" || f.Type == "text" || f.Type == "date" || f.Type == "datetime" || relationTypes[f.Type] {
 				return f, refuse(2, "field %q is %s, and unique is for string, email, url, enum, int and float; remove :unique.", f.Name, a)
 			}
 			f.Unique = true
 		case (name == "min" || name == "max") && hasValue:
-			if f.Type == "bool" || f.Type == "date" || f.Type == "datetime" || f.Type == "enum" {
+			if f.Type == "bool" || f.Type == "date" || f.Type == "datetime" || f.Type == "enum" || relationTypes[f.Type] {
 				return f, refuse(2, "field %q is %s, and %s= is for string, text, email, url, int and float; remove :%s.", f.Name, a, name, m)
 			}
 			switch {
@@ -422,6 +470,9 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 	if f.Required && f.Null {
 		return f, refuse(2, "field %q is nullable, which may be empty, so it cannot be required; remove :nullable or :required.", f.Name)
 	}
+	if f.Type == "belongs_to" && !f.Null {
+		f.Required = true
+	}
 	if f.Type == "enum" && f.Unique && len(f.Choices) < 2 {
 		return f, refuse(2, "field %q is a unique enum with one choice, so only one record could have it; give two choices or more, or remove :unique.", f.Name)
 	}
@@ -450,6 +501,15 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 
 // goType is the field's Go type.
 func (f scaffoldField) goType() string {
+	switch f.Type {
+	case "belongs_to":
+		if f.Null {
+			return "*int64"
+		}
+		return "int64"
+	case "many_to_many", "has_many":
+		return "[]int64"
+	}
 	t := map[string]string{"int": "int64", "float": "float64", "bool": "bool", "date": "time.Time", "datetime": "time.Time"}[f.Type]
 	if t == "" {
 		t = "string"
@@ -460,9 +520,44 @@ func (f scaffoldField) goType() string {
 	return t
 }
 
+func (f scaffoldField) jsonName() string {
+	switch f.Type {
+	case "belongs_to":
+		return f.Name + "_id"
+	case "many_to_many", "has_many":
+		return singularOf(f.Name) + "_ids"
+	}
+	return f.Name
+}
+
+func (f scaffoldField) goName() string {
+	switch f.Type {
+	case "belongs_to":
+		return pascal(f.Name) + "ID"
+	case "many_to_many", "has_many":
+		return pascal(singularOf(f.Name)) + "IDs"
+	}
+	return pascal(f.Name)
+}
+
+func (f scaffoldField) claimedGoNames() []string {
+	switch f.Type {
+	case "belongs_to":
+		return []string{pascal(f.Name) + "ID", pascal(f.Name)}
+	case "many_to_many":
+		return []string{pascal(singularOf(f.Name)) + "IDs", pascal(pluralOf(singularOf(f.Name)))}
+	case "has_many":
+		return []string{pascal(singularOf(f.Name)) + "IDs"}
+	}
+	return []string{pascal(f.Name)}
+}
+
 // rules is the field's warp tag: required, email or url, enum, min, max and
-// unique, in that order.
+// unique, in that order (or readonly for has_many).
 func (f scaffoldField) rules() []string {
+	if f.Type == "has_many" {
+		return []string{"readonly"}
+	}
 	var r []string
 	if f.Required {
 		r = append(r, "required")
@@ -489,6 +584,12 @@ func (f scaffoldField) rules() []string {
 // text is sorted on, text is searched, enum and bool are filtered on.
 func (f scaffoldField) listTags() string {
 	switch f.Type {
+	case "belongs_to":
+		return "sort,filter,belongs_to=" + pluralOf(f.Name)
+	case "many_to_many":
+		return "many_to_many=" + pluralOf(singularOf(f.Name))
+	case "has_many":
+		return "has_many=" + pluralOf(singularOf(f.Name))
 	case "string", "email", "url":
 		return "sort,search"
 	case "text":
@@ -501,7 +602,7 @@ func (f scaffoldField) listTags() string {
 
 // tag is the field's struct tag.
 func (f scaffoldField) tag() string {
-	tag := fmt.Sprintf("json:%q", f.Name)
+	tag := fmt.Sprintf("json:%q", f.jsonName())
 	if r := f.rules(); len(r) > 0 {
 		tag += fmt.Sprintf(" warp:%q", strings.Join(r, ","))
 	}
@@ -565,6 +666,14 @@ func (f scaffoldField) samples() ([3]sample, bool) {
 			text := fmt.Sprintf("2026-01-%02dT%02d:%02d:%02dZ", 2+i, h, m, s)
 			goTime := fmt.Sprintf("time.Date(2026, 1, %d, %d, %d, %d, 0, time.UTC)", 2+i, h, m, s)
 			out[i] = sample{lit: strconv.Quote(text), query: text, differs: func(expr string) string { return isNil(expr) + "!" + expr + ".Equal(" + goTime + ")" }}
+		}
+	case f.Type == "belongs_to":
+		for i := range out {
+			out[i] = sample{lit: "1", query: "1", differs: func(expr string) string { return isNil(expr) + deref(expr) + " != 1" }}
+		}
+	case f.Type == "many_to_many" || f.Type == "has_many":
+		for i := range out {
+			out[i] = sample{lit: "[]int64{}", query: "", differs: func(expr string) string { return "len(" + expr + ") != 0" }}
 		}
 	default:
 		nums := f.numbers()

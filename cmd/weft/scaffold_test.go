@@ -84,6 +84,10 @@ func TestScaffoldTypes(t *testing.T) {
 		"kind:enum=a,b:nullable":      {"*string", `json:"kind" warp:"enum=a|b" data:"sort,filter"`},
 		"code:string:unique":          {"string", `json:"code" warp:"unique" data:"sort,search"`},
 		"n:int:unique:min=1":          {"int64", `json:"n" warp:"min=1,unique" data:"sort"`},
+		"category:belongs_to":         {"int64", `json:"category_id" warp:"required" data:"sort,filter,belongs_to=categories"`},
+		"brand:belongs_to:nullable":   {"*int64", `json:"brand_id" data:"sort,filter,belongs_to=brands"`},
+		"tags:many_to_many":           {"[]int64", `json:"tag_ids" data:"many_to_many=tags"`},
+		"products:has_many":           {"[]int64", `json:"product_ids" warp:"readonly" data:"has_many=products"`},
 	} {
 		s, err := parseScaffold([]string{"thing", arg, "--api"})
 		if err != nil {
@@ -171,9 +175,6 @@ func TestScaffoldRefuses(t *testing.T) {
 		{[]string{"product", "name", "--nope"}, 2, "weft scaffold: flag provided but not defined: -nope; " + usage},
 		{[]string{"product", "name", "--plural"}, 2, "weft scaffold: flag needs an argument: -plural; " + usage},
 		// Types of later milestones: exit 1, and the milestone named.
-		{[]string{"product", "maker:belongs_to"}, 1, `weft scaffold: field "maker" has type "belongs_to", and relations land in Weft 0.3.0 (W3); use a scalar type for now.`},
-		{[]string{"product", "parts:has_many"}, 1, `weft scaffold: field "parts" has type "has_many", and relations land in Weft 0.3.0 (W3); use a scalar type for now.`},
-		{[]string{"product", "tags:many_to_many"}, 1, `weft scaffold: field "tags" has type "many_to_many", and relations land in Weft 0.3.0 (W3); use a scalar type for now.`},
 		{[]string{"product", "photo:image"}, 1, `weft scaffold: field "photo" has type "image", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`},
 		{[]string{"product", "manual:file:nullable"}, 1, `weft scaffold: field "manual" has type "file", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`},
 		{[]string{"product", "extra:json"}, 1, `weft scaffold: field "extra" has type "json", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
@@ -495,6 +496,30 @@ func TestScaffoldWritesGo(t *testing.T) {
 	}
 }
 
+func TestScaffoldWritesRelationFields(t *testing.T) {
+	files, _ := planned(t, templateModules, true, "product", "name:string:required:unique", "category:belongs_to", "brand:belongs_to:nullable", "tags:many_to_many", "--api")
+	model := files["app/products/model.go"]
+	for _, want := range []string{
+		"\tCategoryID int64      `json:\"category_id\" warp:\"required\" data:\"sort,filter,belongs_to=categories\"`\n",
+		"\tCategory   *data.Ref  `json:\"category,omitempty\" warp:\"readonly\"`\n",
+		"\tBrandID    *int64     `json:\"brand_id\" data:\"sort,filter,belongs_to=brands\"`\n",
+		"\tBrand      *data.Ref  `json:\"brand,omitempty\" warp:\"readonly\"`\n",
+		"\tTagIDs     []int64    `json:\"tag_ids\" data:\"many_to_many=tags\"`\n",
+		"\tTags       []data.Ref `json:\"tags\" warp:\"readonly\"`\n",
+	} {
+		if !strings.Contains(model, want) {
+			t.Errorf("product model.go lacks %q:\n%s", want, model)
+		}
+	}
+
+	catFiles, _ := planned(t, templateModules, true, "category", "name:string:required:unique", "products:has_many", "--api")
+	catModel := catFiles["app/categories/model.go"]
+	wantHM := "\tProductIDs []int64 `json:\"product_ids\" warp:\"readonly\" data:\"has_many=products\"`\n"
+	if !strings.Contains(catModel, wantHM) {
+		t.Errorf("category model.go lacks %q:\n%s", wantHM, catModel)
+	}
+}
+
 // With no auth in app/modules.go the routes are open, and the plan says so.
 func TestScaffoldWithoutAuth(t *testing.T) {
 	modules := strings.Replace(strings.Replace(templateModules, "\t\"github.com/flakerimi/weft/warp/auth\"\n", "", 1), "\t\tauth.Module(),\n", "", 1)
@@ -724,6 +749,25 @@ func TestScaffoldEveryTypeAPI(t *testing.T) {
 	goIn(t, app, "vet", "-tags", "dev", "./...")
 	if test := goIn(t, app, "test", "-count=1", "-tags", "dev", "./app/journal"); !strings.Contains(test, "ok  \tmyapp/app/journal") {
 		t.Errorf("go test:\n%s", test)
+	}
+}
+
+func TestScaffoldRelationsInACreatedApp(t *testing.T) {
+	app := scaffoldedApp(t)
+	if code, out, errs := scaffold(t, "category", "name:string:required:unique", "products:has_many", "--api"); code != 0 {
+		t.Fatalf("scaffold category: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "tag", "name:string:required:unique", "--api"); code != 0 {
+		t.Fatalf("scaffold tag: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "category:belongs_to", "tags:many_to_many", "--api"); code != 0 {
+		t.Fatalf("scaffold product: exit %d: %s%s", code, out, errs)
+	}
+	goIn(t, app, "vet", "-tags", "dev", "./...")
+	for _, pkg := range []string{"./app/categories", "./app/tags", "./app/products"} {
+		if test := goIn(t, app, "test", "-count=1", "-tags", "dev", pkg); !strings.Contains(test, "ok  \t") {
+			t.Errorf("go test %s:\n%s", pkg, test)
+		}
 	}
 }
 

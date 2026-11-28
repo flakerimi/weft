@@ -55,7 +55,14 @@ func (r *resource) model() ([]byte, error) {
 	b.WriteString(wrap("// ", fmt.Sprintf("%s is one %s. Its id and two times come from data.Record and are set by the store.", r.Type, human(r.Name))))
 	fmt.Fprintf(&b, "type %s struct {\n\tdata.Record\n", r.Type)
 	for _, f := range r.Fields {
-		fmt.Fprintf(&b, "\t%s %s `%s`\n", pascal(f.Name), f.goType(), f.tag())
+		fmt.Fprintf(&b, "\t%s %s `%s`\n", f.goName(), f.goType(), f.tag())
+		switch f.Type {
+		case "belongs_to":
+			fmt.Fprintf(&b, "\t%s *data.Ref `json:%q warp:\"readonly\"`\n", pascal(f.Name), f.Name+",omitempty")
+		case "many_to_many":
+			plural := pluralOf(singularOf(f.Name))
+			fmt.Fprintf(&b, "\t%s []data.Ref `json:%q warp:\"readonly\"`\n", pascal(plural), plural)
+		}
 	}
 	b.WriteString("}\n")
 	return format.Source([]byte(b.String()))
@@ -88,7 +95,10 @@ func (r *resource) routes() ([]byte, error) {
 func (r *resource) body(all [][3]sample, i int) string {
 	var parts []string
 	for k, f := range r.Fields {
-		parts = append(parts, fmt.Sprintf("%q: %s", f.Name, all[k][i].lit))
+		if f.Type == "has_many" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%q: %s", f.jsonName(), all[k][i].lit))
 	}
 	return "map[string]any{" + strings.Join(parts, ", ") + "}"
 }
@@ -104,20 +114,46 @@ func (r *resource) story() ([]byte, error) {
 	}
 	// The field the PATCH changes: the first whose third value differs from
 	// the first record's and, when unique, from the second's.
-	patch := 0
+	patch := -1
 	for k, f := range r.Fields {
+		if relationTypes[f.Type] {
+			continue
+		}
 		s := all[k]
 		if s[2].lit != s[0].lit && (!f.Unique || s[2].lit != s[1].lit) {
 			patch = k
 			break
 		}
 	}
+	if patch < 0 {
+		for k, f := range r.Fields {
+			if !relationTypes[f.Type] {
+				patch = k
+				break
+			}
+		}
+	}
+	if patch < 0 {
+		patch = 0
+	}
 	pf := r.Fields[patch]
 	usesTime := pf.Type == "date" || pf.Type == "datetime"
 	pkg, typ, api := r.Plural, r.Plural+"."+r.Type, "/api/"+r.Plural
 
+	hasBelongsTo := false
+	for _, f := range r.Fields {
+		if f.Type == "belongs_to" {
+			hasBelongsTo = true
+			break
+		}
+	}
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "package %s_test\n\nimport (\n\t\"net/http\"\n\t\"path/filepath\"\n\t\"slices\"\n\t\"strconv\"\n\t\"testing\"\n", pkg)
+	fmt.Fprintf(&b, "package %s_test\n\nimport (\n", pkg)
+	if hasBelongsTo {
+		b.WriteString("\t\"context\"\n")
+	}
+	b.WriteString("\t\"net/http\"\n\t\"path/filepath\"\n\t\"slices\"\n\t\"strconv\"\n\t\"testing\"\n")
 	if usesTime {
 		b.WriteString("\t\"time\"\n")
 	}
@@ -143,6 +179,22 @@ func (r *resource) story() ([]byte, error) {
 	b.WriteString("func TestStory(t *testing.T) {\n\tc := start(t)\n")
 	if r.Auth {
 		b.WriteString("\tauthtest.Owner(t, c)\n")
+	}
+	if hasBelongsTo {
+		b.WriteString("\tdb := data.For(c.App)\n")
+		seenTargets := map[string]bool{}
+		for _, f := range r.Fields {
+			if f.Type != "belongs_to" {
+				continue
+			}
+			target := pluralOf(f.Name)
+			if seenTargets[target] {
+				continue
+			}
+			seenTargets[target] = true
+			fmt.Fprintf(&b, "\t_, _ = db.Exec(context.Background(), %q)\n", fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "%s" ("id" INTEGER PRIMARY KEY AUTOINCREMENT)`, target))
+			fmt.Fprintf(&b, "\t_, _ = db.Exec(context.Background(), %q)\n", fmt.Sprintf(`INSERT INTO "%s" DEFAULT VALUES`, target))
+		}
 	}
 	fmt.Fprintf(&b, "\n\tvar first, second %s\n", typ)
 	fmt.Fprintf(&b, "\tc.Post(%q, %s).Want(http.StatusCreated).JSON(&first)\n", api, r.body(all, 0))
@@ -192,12 +244,12 @@ func (r *resource) story() ([]byte, error) {
 	fmt.Fprintf(&b, "\t} {\n\t\tvar l data.List[%s]\n\t\tc.Get(%q + tc.query).Want(http.StatusOK).JSON(&l)\n", typ, api)
 	fmt.Fprintf(&b, "\t\tif got := idsOf(l); !slices.Equal(got, tc.want) || l.Total != len(tc.want) {\n\t\t\tt.Errorf(\"GET %s%%s = %%v of %%d, want %%v\", tc.query, got, l.Total, tc.want)\n\t\t}\n\t}\n\n", api)
 
-	field := "changed." + pascal(pf.Name)
-	fmt.Fprintf(&b, "\t// Only %s changes.\n\tvar changed %s\n", pf.Name, typ)
-	fmt.Fprintf(&b, "\tc.Patch(%q+idOf(first), map[string]any{%q: %s}).Want(http.StatusOK).JSON(&changed)\n", api+"/", pf.Name, all[patch][2].lit)
-	fmt.Fprintf(&b, "\tif %s || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {\n\t\tt.Errorf(\"PATCH %s answered %%+v\", changed)\n\t}\n", all[patch][2].differs(field), pf.Name)
+	field := "changed." + pf.goName()
+	fmt.Fprintf(&b, "\t// Only %s changes.\n\tvar changed %s\n", pf.jsonName(), typ)
+	fmt.Fprintf(&b, "\tc.Patch(%q+idOf(first), map[string]any{%q: %s}).Want(http.StatusOK).JSON(&changed)\n", api+"/", pf.jsonName(), all[patch][2].lit)
+	fmt.Fprintf(&b, "\tif %s || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {\n\t\tt.Errorf(\"PATCH %s answered %%+v\", changed)\n\t}\n", all[patch][2].differs(field), pf.jsonName())
 	fmt.Fprintf(&b, "\tvar shown %s\n\tc.Get(%q + idOf(first)).Want(http.StatusOK).JSON(&shown)\n", typ, api+"/")
-	fmt.Fprintf(&b, "\tif %s {\n\t\tt.Errorf(\"GET after the PATCH = %%+v\", shown)\n\t}\n\n", all[patch][2].differs("shown."+pascal(pf.Name)))
+	fmt.Fprintf(&b, "\tif %s {\n\t\tt.Errorf(\"GET after the PATCH = %%+v\", shown)\n\t}\n\n", all[patch][2].differs("shown."+pf.goName()))
 
 	fmt.Fprintf(&b, "\tc.Delete(%q + idOf(second)).Want(http.StatusNoContent)\n", api+"/")
 	fmt.Fprintf(&b, "\tc.Get(%q + idOf(second)).Want(http.StatusNotFound)\n", api+"/")
@@ -209,7 +261,7 @@ func (r *resource) story() ([]byte, error) {
 		fmt.Fprintf(&b, "\t\t\"list\": anon.Get(%q),\n", api)
 		fmt.Fprintf(&b, "\t\t\"show\": anon.Get(%q + idOf(first)),\n", api+"/")
 		fmt.Fprintf(&b, "\t\t\"create\": anon.Post(%q, %s),\n", api, r.body(all, 1))
-		fmt.Fprintf(&b, "\t\t\"update\": anon.Patch(%q+idOf(first), map[string]any{%q: %s}),\n", api+"/", pf.Name, all[patch][0].lit)
+		fmt.Fprintf(&b, "\t\t\"update\": anon.Patch(%q+idOf(first), map[string]any{%q: %s}),\n", api+"/", pf.jsonName(), all[patch][0].lit)
 		fmt.Fprintf(&b, "\t\t\"remove\": anon.Delete(%q + idOf(first)),\n", api+"/")
 		b.WriteString("\t} {\n\t\tif e := r.Want(http.StatusUnauthorized).Error(); e.Code != \"unauthorized\" {\n\t\t\tt.Errorf(\"%s without a session: %+v\", name, e)\n\t\t}\n\t}\n")
 	}
@@ -249,13 +301,16 @@ func (r *resource) tableVue() string {
 		columns = append(columns, "{ key: 'id', label: 'Id', sortable: true, rowHeader: true },")
 	}
 	for _, f := range r.Fields {
-		name := ts(f.Name)
+		if f.Type == "has_many" || f.Type == "many_to_many" {
+			continue
+		}
+		name := ts(f.jsonName())
 		lbl := ts(capital(human(f.Name)))
 		cfg := "{ name: " + name + ", label: " + lbl
 		switch f.Type {
 		case "text":
 			cfg += ", control: 'textarea'"
-		case "int":
+		case "int", "belongs_to":
 			cfg += ", step: 1"
 		}
 		fields = append(fields, cfg+" },")
@@ -264,7 +319,7 @@ func (r *resource) tableVue() string {
 		}
 		col := "{ key: " + name + ", label: " + lbl + ", sortable: true"
 		switch f.Type {
-		case "int", "float":
+		case "int", "float", "belongs_to":
 			col += ", align: 'end', format: number"
 			used["number"] = true
 		}
@@ -395,12 +450,12 @@ func (r *resource) viewVue() string {
 	for _, f := range r.Fields {
 		show := "shown"
 		switch f.Type {
-		case "int", "float":
+		case "int", "float", "belongs_to":
 			show = "number"
 		case "bool":
 			show = "yesNo"
 		}
-		fmt.Fprintf(&b, "        <span>%s: {{ %s(record.%s) }}</span>\n", capital(human(f.Name)), show, f.Name)
+		fmt.Fprintf(&b, "        <span>%s: {{ %s(record.%s) }}</span>\n", capital(human(f.Name)), show, f.jsonName())
 	}
 	b.WriteString("        <span>Made {{ moment(record.created_at) }}, changed {{ moment(record.updated_at) }}</span>\n      </Stack>\n    </Card>\n")
 	fmt.Fprintf(&b, "    <Link to=\"/%s\">Back to the %s</Link>\n  </Stack>\n</template>\n", r.Plural, human(r.Plural))

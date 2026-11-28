@@ -524,6 +524,115 @@ func (t *table) loadManyToMany(ctx context.Context, db *DB, q querier, d dialect
 }
 
 func (t *table) loadHasMany(ctx context.Context, db *DB, q querier, d dialect, items []reflect.Value) error {
+	if len(t.hasMany) == 0 || len(items) == 0 {
+		return nil
+	}
+	parentIDs := make([]int64, 0, len(items))
+	seenParents := make(map[int64]bool, len(items))
+	for _, rv := range items {
+		rec := rv.FieldByIndex(t.record).Addr().Interface().(*Record)
+		for _, rel := range t.hasMany {
+			if rel.isRefs {
+				rv.FieldByIndex(rel.index).Set(reflect.ValueOf([]Ref{}))
+			} else {
+				rv.FieldByIndex(rel.index).Set(reflect.ValueOf([]int64{}))
+			}
+		}
+		if rec.ID > 0 && !seenParents[rec.ID] {
+			seenParents[rec.ID] = true
+			parentIDs = append(parentIDs, rec.ID)
+		}
+	}
+	if len(parentIDs) == 0 {
+		return nil
+	}
+	marks := make([]string, len(parentIDs))
+	args := make([]any, len(parentIDs))
+	for i, id := range parentIDs {
+		marks[i] = d.placeholder(i + 1)
+		args[i] = id
+	}
+	inClause := strings.Join(marks, ", ")
+
+	for _, rel := range t.hasMany {
+		target := db.keeper(rel.target)
+		var titleColName string
+		soft := false
+		if target != nil {
+			if tc := target.titleColumn(); tc != nil {
+				titleColName = tc.name
+			}
+			soft = target.soft
+		}
+		where := " WHERE " + d.quote(rel.fkCol) + " IN (" + inClause + ")"
+		if soft {
+			where += " AND " + d.quote("deleted_at") + " IS NULL"
+		}
+		order := " ORDER BY " + d.quote("id") + " ASC"
+		if rel.isRefs {
+			titleExpr := "''"
+			if titleColName != "" {
+				titleExpr = "COALESCE(" + d.quote(titleColName) + ", '')"
+			}
+			sqlText := "SELECT " + d.quote(rel.fkCol) + ", " + d.quote("id") + ", " + titleExpr +
+				" FROM " + d.quote(rel.target) + where + order
+			rows, err := q.QueryContext(ctx, sqlText, args...)
+			if err != nil {
+				return unavailable(ctx, d, err)
+			}
+			refsByParent := make(map[int64][]Ref, len(parentIDs))
+			for rows.Next() {
+				var pid, cid int64
+				var cname string
+				if err := rows.Scan(&pid, &cid, &cname); err != nil {
+					rows.Close()
+					return unavailable(ctx, d, err)
+				}
+				if titleColName == "" {
+					cname = strconv.FormatInt(cid, 10)
+				}
+				refsByParent[pid] = append(refsByParent[pid], Ref{ID: cid, Name: cname})
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return unavailable(ctx, d, err)
+			}
+			rows.Close()
+			for _, rv := range items {
+				rec := rv.FieldByIndex(t.record).Addr().Interface().(*Record)
+				if refs := refsByParent[rec.ID]; len(refs) > 0 {
+					rv.FieldByIndex(rel.index).Set(reflect.ValueOf(refs))
+				}
+			}
+		} else {
+			sqlText := "SELECT " + d.quote(rel.fkCol) + ", " + d.quote("id") +
+				" FROM " + d.quote(rel.target) + where + order
+			rows, err := q.QueryContext(ctx, sqlText, args...)
+			if err != nil {
+				return unavailable(ctx, d, err)
+			}
+			idsByParent := make(map[int64][]int64, len(parentIDs))
+			for rows.Next() {
+				var pid, cid int64
+				if err := rows.Scan(&pid, &cid); err != nil {
+					rows.Close()
+					return unavailable(ctx, d, err)
+				}
+				idsByParent[pid] = append(idsByParent[pid], cid)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return unavailable(ctx, d, err)
+			}
+			rows.Close()
+			for _, rv := range items {
+				rec := rv.FieldByIndex(t.record).Addr().Interface().(*Record)
+				if ids := idsByParent[rec.ID]; len(ids) > 0 {
+					rv.FieldByIndex(rel.index).Set(reflect.ValueOf(ids))
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -714,8 +823,8 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 			if isSq {
 				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; %s", jt, name, rebuildTail)
 			}
-			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run ALTER TABLE %s DROP COLUMN %s; before starting.",
-				jt, name, d.quote(jt), d.quote(name))
+			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ..., or ALTER TABLE %s DROP COLUMN %s; before starting.",
+				jt, name, d.quote(jt), d.quote(name), d.quote(jt), d.quote(name))
 		}
 	}
 	fks, err := d.foreignKeys(ctx, q, jt)
@@ -810,6 +919,14 @@ func (w *walker) relationField(f reflect.StructField, name, at string, index []i
 			part = strings.TrimSpace(part)
 			if hm, ok := strings.CutPrefix(part, "has_many="); ok {
 				target, fkCol := parseHasManyTarget(hm, w.t.singular)
+				if !tableName.MatchString(target) {
+					w.fail("%s is tagged data:%q, and %q is not a table name; use lower-case letters, digits and _, such as %s.", at, tag, target, suggestTable(target))
+					return true
+				}
+				if !tableName.MatchString(fkCol) {
+					w.fail("%s is tagged data:%q, and %q is not a column name; use lower-case letters, digits and _, such as %s.", at, tag, fkCol, suggestTable(fkCol))
+					return true
+				}
 				w.t.hasMany = append(w.t.hasMany, &hasManyRel{
 					name: name, field: at, index: index, target: target, fkCol: fkCol, isRefs: true,
 				})
@@ -848,6 +965,10 @@ func (w *walker) relationField(f reflect.StructField, name, at string, index []i
 				target, fkCol := parseHasManyTarget(hm, w.t.singular)
 				if !tableName.MatchString(target) {
 					w.fail("%s is tagged data:%q, and %q is not a table name; use lower-case letters, digits and _, such as %s.", at, tag, target, suggestTable(target))
+					return true
+				}
+				if !tableName.MatchString(fkCol) {
+					w.fail("%s is tagged data:%q, and %q is not a column name; use lower-case letters, digits and _, such as %s.", at, tag, fkCol, suggestTable(fkCol))
 					return true
 				}
 				w.t.hasMany = append(w.t.hasMany, &hasManyRel{

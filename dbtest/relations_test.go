@@ -1476,3 +1476,138 @@ func TestManyToManyOppositeOrderPatchesDoNotDeadlock(t *testing.T) {
 		}
 	})
 }
+
+type HMCategory struct {
+	data.SoftRecord
+	Name       string     `json:"name" warp:"required,unique" data:"sort,search"`
+	ArticleIDs []int64    `json:"article_ids" warp:"readonly" data:"has_many=articles"`
+	Articles   []data.Ref `json:"articles" warp:"readonly" data:"has_many=articles:category_id"`
+}
+
+type HMArticle struct {
+	data.SoftRecord
+	Title      string    `json:"title" warp:"required,unique" data:"sort,search"`
+	CategoryID int64     `json:"category_id" warp:"required" data:"sort,filter,belongs_to=categories"`
+	Category   *data.Ref `json:"category,omitempty" warp:"readonly"`
+}
+
+// Task 4c: has_many (ArticleIDs []int64 + Articles []data.Ref, populated on
+// Create, Get, First, List, and Update, ordered by child id ASC, excluding
+// soft-deleted children, never nil).
+func TestHasManyAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var cats *data.Store[HMCategory]
+		var arts *data.Store[HMArticle]
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+			db := data.For(app)
+			cats = data.NewStore[HMCategory](db, "categories")
+			arts = data.NewStore[HMArticle](db, "articles")
+			data.Resource(app, "/categories", cats)
+			data.Resource(app, "/articles", arts)
+		}})
+
+		var guides, news HMCategory
+		c.Post("/api/categories", map[string]any{"name": "Guides"}).Want(201).JSON(&guides)
+		c.Post("/api/categories", map[string]any{"name": "News"}).Want(201).JSON(&news)
+		// Empty has_many slices are []int64{} and []data.Ref{}, never nil.
+		if guides.ArticleIDs == nil || len(guides.ArticleIDs) != 0 || guides.Articles == nil || len(guides.Articles) != 0 {
+			t.Fatalf("Create empty category has_many = %v, %v", guides.ArticleIDs, guides.Articles)
+		}
+
+		var a1, a2 HMArticle
+		c.Post("/api/articles", map[string]any{"title": "Vapor Guide", "category_id": guides.ID}).Want(201).JSON(&a1)
+		c.Post("/api/articles", map[string]any{"title": "Plain Note", "category_id": guides.ID}).Want(201).JSON(&a2)
+
+		wantIDs := []int64{a1.ID, a2.ID}
+		wantRefs := []data.Ref{
+			{ID: a1.ID, Name: "Vapor Guide"},
+			{ID: a2.ID, Name: "Plain Note"},
+		}
+
+		// Get, First, List, and Update on parent populate ArticleIDs and Articles in id ASC order.
+		got, err := cats.Get(ctx, guides.ID)
+		if err != nil || !reflect.DeepEqual(got.ArticleIDs, wantIDs) || !reflect.DeepEqual(got.Articles, wantRefs) {
+			t.Fatalf("Get category has_many = %+v, %v; want %v %+v", got, err, wantIDs, wantRefs)
+		}
+		first, ok, err := cats.First(ctx, "name", "Guides")
+		if err != nil || !ok || !reflect.DeepEqual(first.ArticleIDs, wantIDs) || !reflect.DeepEqual(first.Articles, wantRefs) {
+			t.Fatalf("First category has_many = %+v, %v, %v", first, ok, err)
+		}
+		var patched HMCategory
+		c.Patch(fmt.Sprintf("/api/categories/%d", guides.ID), map[string]any{"name": "All Guides"}).Want(200).JSON(&patched)
+		if !reflect.DeepEqual(patched.ArticleIDs, wantIDs) || !reflect.DeepEqual(patched.Articles, wantRefs) {
+			t.Fatalf("PATCH category has_many = %+v", patched)
+		}
+		var list data.List[HMCategory]
+		c.Get("/api/categories?sort=id").Want(200).JSON(&list)
+		if len(list.Items) != 2 || !reflect.DeepEqual(list.Items[0].ArticleIDs, wantIDs) || !reflect.DeepEqual(list.Items[0].Articles, wantRefs) ||
+			list.Items[1].ArticleIDs == nil || len(list.Items[1].ArticleIDs) != 0 || list.Items[1].Articles == nil || len(list.Items[1].Articles) != 0 {
+			t.Fatalf("List categories has_many = %+v", list.Items)
+		}
+
+		// Soft-deleting a child article removes it from the parent's has_many lists.
+		c.Delete(fmt.Sprintf("/api/articles/%d", a1.ID)).Want(204)
+		gotAfter, err := cats.Get(ctx, guides.ID)
+		if err != nil || !reflect.DeepEqual(gotAfter.ArticleIDs, []int64{a2.ID}) || !reflect.DeepEqual(gotAfter.Articles, []data.Ref{{ID: a2.ID, Name: "Plain Note"}}) {
+			t.Fatalf("Get category after soft-deleting child a1 = %+v, %v", gotAfter, err)
+		}
+	})
+}
+
+func TestHasManyListBatchesQueries(t *testing.T) {
+	var cats *data.Store[HMCategory]
+	var arts *data.Store[HMArticle]
+	app := warp.New(warp.ConfigFrom(map[string]string{
+		"DB_DRIVER": "sqlite",
+		"DB_URL":    "file:" + dbFile(t),
+	}))
+	app.Use(data.Module(), moduleFunc{"blog", func(app *warp.App) {
+		db := data.For(app)
+		cats = data.NewStore[HMCategory](db, "categories")
+		arts = data.NewStore[HMArticle](db, "articles")
+	}})
+	if err := app.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Stop(ctx)
+
+	for i := 1; i <= 5; i++ {
+		cat := HMCategory{Name: fmt.Sprintf("Cat %d", i)}
+		if err := cats.Create(ctx, &cat); err != nil {
+			t.Fatal(err)
+		}
+		for j := 1; j <= 4; j++ {
+			a := HMArticle{
+				Title:      fmt.Sprintf("Art %d-%d", i, j),
+				CategoryID: cat.ID,
+			}
+			if err := arts.Create(ctx, &a); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	var queries []string
+	data.SetQueryHook(data.For(app), func(q string) {
+		queries = append(queries, q)
+	})
+	defer data.SetQueryHook(data.For(app), nil)
+
+	// List 5 categories (each has 2 has_many relations: ArticleIDs []int64 and Articles []data.Ref):
+	// 1 count + 1 rows + 1 has_many ArticleIDs batch + 1 has_many Articles batch = 4 queries!
+	catList, err := cats.List(ctx, data.Query{PerPage: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catList.Items) != 5 {
+		t.Fatalf("len(catList.Items) = %d, want 5", len(catList.Items))
+	}
+	for _, cat := range catList.Items {
+		if len(cat.ArticleIDs) != 4 || len(cat.Articles) != 4 {
+			t.Fatalf("category missing has_many items: %+v", cat)
+		}
+	}
+	if len(queries) != 4 {
+		t.Fatalf("List of 5 categories with 2 has_many fields ran %d queries, want 4:\n%v", len(queries), queries)
+	}
+}
