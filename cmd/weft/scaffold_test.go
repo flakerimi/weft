@@ -799,6 +799,19 @@ func TestScaffoldRelationsInACreatedApp(t *testing.T) {
 	if code, out, errs := scaffold(t, "brand", "name:string:required:unique", "--plural", "makers"); code != 0 {
 		t.Fatalf("scaffold brand --plural makers: exit %d: %s%s", code, out, errs)
 	}
+	// R4-M4: Put a helper struct ABOVE Brand in app/makers/model.go and verify inspectModelSingular still resolves brand:belongs_to to makers.
+	makerModelPath := filepath.Join(app, "app", "makers", "model.go")
+	makerModelBytes, err := os.ReadFile(makerModelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makerWithHelper := strings.Replace(string(makerModelBytes),
+		"type Brand struct {\n",
+		"type MakerMeta struct {\n\tNote string `json:\"note\"`\n}\n\ntype Brand struct {\n",
+		1)
+	if err := os.WriteFile(makerModelPath, []byte(makerWithHelper), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "category:belongs_to", "brand:belongs_to:nullable", "user:belongs_to:nullable", "tags:many_to_many"); code != 0 {
 		t.Fatalf("scaffold product: exit %d: %s%s", code, out, errs)
 	}

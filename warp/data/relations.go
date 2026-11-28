@@ -828,6 +828,10 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 			if info.rawType != "" {
 				shown = info.rawType
 			}
+			decl := shown
+			if info.declared != "" {
+				decl = info.declared
+			}
 			dropSQL := "ALTER TABLE " + d.quote(jt) + " DROP COLUMN " + d.quote(name)
 			if info.pk {
 				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s; before starting.",
@@ -836,12 +840,12 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 			if info.unique {
 				nullSQL := "ALTER TABLE " + d.quote(jt) + " ALTER COLUMN " + d.quote(name) + " DROP NOT NULL"
 				if isMy {
-					nullSQL = "ALTER TABLE " + d.quote(jt) + " MODIFY COLUMN " + d.quote(name) + " " + mysqlColumnDef(shown, info, "NULL")
+					nullSQL = "ALTER TABLE " + d.quote(jt) + " MODIFY COLUMN " + d.quote(name) + " " + mysqlColumnDef(decl, info, "NULL")
 				}
 				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s; before starting.",
 					jt, name, dropSQL, nullSQL)
 			}
-			if alterSQL, ok := joinExtraColumnDefaultSQL(d, jt, name, shown, isMy); ok {
+			if alterSQL, ok := joinExtraColumnDefaultSQL(d, jt, name, shown, decl, info, isMy); ok {
 				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s; before starting.",
 					jt, name, alterSQL, dropSQL)
 			}
@@ -904,13 +908,13 @@ func mysqlColumnDef(shown string, info columnInfo, tail string) string {
 		def += " " + tail
 	}
 	if info.comment != "" {
-		escaped := strings.ReplaceAll(strings.ReplaceAll(info.comment, `\`, `\\`), `'`, `\'`)
+		escaped := strings.ReplaceAll(info.comment, `'`, `''`)
 		def += " COMMENT '" + escaped + "'"
 	}
 	return def
 }
 
-func joinExtraColumnDefaultSQL(d dialect, jt, col, shown string, isMy bool) (string, bool) {
+func joinExtraColumnDefaultSQL(d dialect, jt, col, shown, decl string, info columnInfo, isMy bool) (string, bool) {
 	up := strings.ToUpper(strings.TrimSpace(shown))
 	if strings.HasSuffix(up, "[]") || strings.Contains(up, "ARRAY") {
 		return "", false
@@ -924,15 +928,15 @@ func joinExtraColumnDefaultSQL(d dialect, jt, col, shown string, isMy bool) (str
 	if isMy {
 		switch base {
 		case "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
-			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT ('')", d.quote(jt), d.quote(col), shown), true
+			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", d.quote(jt), d.quote(col), mysqlColumnDef(decl, info, "NOT NULL DEFAULT ('')")), true
 		case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB":
-			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT (_binary'')", d.quote(jt), d.quote(col), shown), true
+			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", d.quote(jt), d.quote(col), mysqlColumnDef(decl, info, "NOT NULL DEFAULT (_binary'')")), true
 		case "JSON":
-			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT ('{}')", d.quote(jt), d.quote(col), shown), true
+			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", d.quote(jt), d.quote(col), mysqlColumnDef(decl, info, "NOT NULL DEFAULT ('{}')")), true
 		case "VARCHAR", "CHAR":
 			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT ''", d.quote(jt), d.quote(col)), true
 		case "VARBINARY", "BINARY":
-			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s NOT NULL DEFAULT (_binary'')", d.quote(jt), d.quote(col), shown), true
+			return fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN %s %s", d.quote(jt), d.quote(col), mysqlColumnDef(decl, info, "NOT NULL DEFAULT (_binary'')")), true
 		case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "FLOAT", "DOUBLE", "DOUBLE PRECISION", "REAL", "DECIMAL", "DEC", "NUMERIC":
 			return fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT 0", d.quote(jt), d.quote(col)), true
 		case "BOOL", "BOOLEAN":

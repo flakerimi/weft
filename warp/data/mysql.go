@@ -136,6 +136,7 @@ SELECT c.COLUMN_NAME,
 		if err := rows.Scan(&name, &dataType, &colType, &info.charset, &info.collation, &info.comment, &info.notNull, &info.dflt, &info.pk, &info.unique); err != nil {
 			return nil, err
 		}
+		info.declared = colType
 		info.typ, info.rawType = normalizeMySQLType(dataType, colType)
 		cols[name] = info
 	}

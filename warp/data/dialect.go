@@ -110,6 +110,7 @@ type dialect interface {
 type columnInfo struct {
 	typ       string // the declared type
 	rawType   string // the engine's specific type (e.g. VARCHAR(255) vs LONGTEXT on MySQL)
+	declared  string // the verbatim COLUMN_TYPE as information_schema gives it on MySQL
 	charset   string // the column's character set on MySQL
 	collation string // the column's collation on engines that track it per column
 	comment   string // the column's comment on MySQL

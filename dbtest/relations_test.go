@@ -1371,7 +1371,7 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 			if vars["DB_DRIVER"] == "mysql" {
 				// Also test MySQL TEXT NOT NULL extra column (which requires MODIFY COLUMN ... DEFAULT ('')).
 				errText := recreateWithJoin("CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `note` TEXT NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)")
-				if errText == nil || !strings.Contains(errText.Error(), "MODIFY COLUMN `note` TEXT NOT NULL DEFAULT ('')") {
+				if errText == nil || !strings.Contains(errText.Error(), "MODIFY COLUMN `note` text") || !strings.Contains(errText.Error(), "NOT NULL DEFAULT ('')") {
 					t.Fatalf("MySQL TEXT extra required column Start = %v", errText)
 				}
 				_, afterRun, _ := strings.Cut(errText.Error(), "run ")
@@ -1524,12 +1524,82 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 			}
 			appSpec.Stop(ctx)
 
-			// R3-M3: MySQL TIMESTAMP without default offers only DROP COLUMN (never DATETIME's 0001-01-01 default, which MySQL rejects with 1067).
+			// R3-M3, R4-M1, R4-M2, R4-M3: MySQL TIMESTAMP drop-only, verbatim COLUMN_TYPE (BIGINT UNSIGNED, ENUM('a','b'), DATETIME(0)) against a stored row,
+			// MEDIUMTEXT CHARACTER SET latin1 with comment keeping charset/comment on default MODIFY, and single-quote comment escaping under NO_BACKSLASH_ESCAPES.
 			if vars["DB_DRIVER"] == "mysql" {
 				tsDDL := "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `stamped_at` TIMESTAMP NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
 				errTS := recreateWithJoin(tsDDL)
 				if errTS == nil || strings.Contains(errTS.Error(), "SET DEFAULT") || !strings.Contains(errTS.Error(), "or give it a default of its type") {
 					t.Fatalf("MySQL TIMESTAMP Start = %v, want drop-only guidance without SET DEFAULT", errTS)
+				}
+
+				for _, tc := range []struct {
+					name    string
+					colDef  string
+					seedVal string
+					wantSub string
+				}{
+					{"bigint_unsigned", "`note` BIGINT UNSIGNED NOT NULL UNIQUE", "18446744073709551615", "bigint unsigned"},
+					{"enum_lower", "`note` ENUM('a','b') CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL UNIQUE", "'a'", "enum('a','b')"},
+					{"datetime_0", "`note` DATETIME(0) NOT NULL UNIQUE", "'2026-01-02 03:04:05'", "datetime"},
+				} {
+					ddl := "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, " + tc.colDef + ", UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+					errCase := recreateWithJoin(ddl)
+					if errCase == nil {
+						t.Fatalf("MySQL %s expected startup refusal", tc.name)
+					}
+					_, afterOr, ok1 := strings.Cut(errCase.Error(), ", or ")
+					modStmt, _, ok2 := strings.Cut(afterOr, "; before starting")
+					if !ok1 || !ok2 || !strings.Contains(modStmt, tc.wantSub) {
+						t.Fatalf("MySQL %s printed statement = %q (from %v), want %q", tc.name, modStmt, errCase, tc.wantSub)
+					}
+					// Seed a row with the extreme/case-sensitive value, then run the printed MODIFY statement!
+					execRaw("INSERT IGNORE INTO `jarticles` (`id`, `created_at`, `updated_at`, `title`) VALUES (100, '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'A')")
+					execRaw("INSERT IGNORE INTO `jtags` (`id`, `created_at`, `updated_at`, `name`) VALUES (200, '2026-01-01 00:00:00', '2026-01-01 00:00:00', 'T')")
+					execRaw("INSERT INTO `jarticles_jtags` (`jarticle_id`, `jtag_id`, `note`) VALUES (100, 200, " + tc.seedVal + ")")
+					execRaw(modStmt)
+				}
+
+				// R4-M2 & R4-M3: MEDIUMTEXT CHARACTER SET latin1 with single-quote comment, executed under NO_BACKSLASH_ESCAPES.
+				mtDDL := "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `note` MEDIUMTEXT CHARACTER SET latin1 COLLATE latin1_bin NOT NULL COMMENT 'it''s kept', UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+				errMT := recreateWithJoin(mtDDL)
+				if errMT == nil {
+					t.Fatal("MySQL MEDIUMTEXT expected startup refusal")
+				}
+				_, afterRun, ok1 := strings.Cut(errMT.Error(), "run ")
+				mtStmt, _, ok2 := strings.Cut(afterRun, ", or ALTER TABLE")
+				if !ok1 || !ok2 || !strings.Contains(mtStmt, "CHARACTER SET latin1") || !strings.Contains(mtStmt, "COMMENT 'it''s kept'") {
+					t.Fatalf("MySQL MEDIUMTEXT printed statement = %q (from %v)", mtStmt, errMT)
+				}
+				sqlDB, err := sql.Open("mysql", strings.TrimPrefix(vars["DB_URL"], "mysql://"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				conn, err := sqlDB.Conn(ctx)
+				if err != nil {
+					sqlDB.Close()
+					t.Fatal(err)
+				}
+				if _, err := conn.ExecContext(ctx, "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')"); err != nil {
+					conn.Close()
+					sqlDB.Close()
+					t.Fatal(err)
+				}
+				if _, err := conn.ExecContext(ctx, mtStmt); err != nil {
+					conn.Close()
+					sqlDB.Close()
+					t.Fatalf("executing MEDIUMTEXT MODIFY under NO_BACKSLASH_ESCAPES (%s): %v", mtStmt, err)
+				}
+				var cs, coll, comm string
+				if err := conn.QueryRowContext(ctx, "SELECT COALESCE(CHARACTER_SET_NAME, ''), COALESCE(COLLATION_NAME, ''), COALESCE(COLUMN_COMMENT, '') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jarticles_jtags' AND COLUMN_NAME = 'note'").Scan(&cs, &coll, &comm); err != nil {
+					conn.Close()
+					sqlDB.Close()
+					t.Fatal(err)
+				}
+				conn.Close()
+				sqlDB.Close()
+				if cs != "latin1" || coll != "latin1_bin" || comm != "it's kept" {
+					t.Fatalf("MySQL MEDIUMTEXT after MODIFY: charset=%q collation=%q comment=%q", cs, coll, comm)
 				}
 			}
 		})
