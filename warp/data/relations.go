@@ -679,7 +679,9 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 	}
 	intCol := &column{kind: kindInteger}
 	wantType := d.columnType(intCol)
-	rebuildTail := "drop or rebuild the join table in db.Migrate."
+	_, isSq := d.(sqlite)
+	_, isMy := d.(mysql)
+	rebuildTail := "drop or rebuild the join table by hand."
 	for _, reqCol := range []string{colA, colB} {
 		info, ok := have[reqCol]
 		if !ok {
@@ -692,12 +694,28 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 			return fmt.Errorf("join table %s has column %s without NOT NULL; %s", jt, reqCol, rebuildTail)
 		}
 	}
+	pkCount := 0
+	for _, info := range have {
+		if info.pk {
+			pkCount++
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(have)) {
 		if name == colA || name == colB {
 			continue
 		}
-		if info := have[name]; info.notNull && !info.dflt && !info.pk {
-			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; %s", jt, name, rebuildTail)
+		info := have[name]
+		// On PostgreSQL and MySQL, identity and AUTO_INCREMENT columns already set
+		// info.dflt = true. On SQLite, a lone INTEGER PRIMARY KEY column is a rowid
+		// alias filled automatically by SQLite even when declared NOT NULL without a
+		// default; any other primary key (such as VARCHAR PRIMARY KEY) is not.
+		sqliteRowidPK := isSq && info.pk && pkCount == 1 && strings.EqualFold(info.typ, "INTEGER")
+		if info.notNull && !info.dflt && !sqliteRowidPK {
+			if isSq {
+				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; %s", jt, name, rebuildTail)
+			}
+			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run ALTER TABLE %s DROP COLUMN %s; before starting.",
+				jt, name, d.quote(jt), d.quote(name))
 		}
 	}
 	fks, err := d.foreignKeys(ctx, q, jt)
@@ -706,14 +724,29 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 	}
 	for _, pair := range []struct{ col, target string }{{colA, tableA}, {colB, tableB}} {
 		colFKs := fks[pair.col]
+		wantRef := "REFERENCES " + d.quote(pair.target) + " (" + d.quote("id") + ") ON DELETE CASCADE"
+		newName := jt + "_" + pair.col + "_fkey"
+		addFKClause := "ADD CONSTRAINT " + d.quote(newName) + " FOREIGN KEY (" + d.quote(pair.col) + ") " + wantRef
 		if len(colFKs) == 0 {
-			return fmt.Errorf("join table %s has no foreign key on column %s to %s; %s", jt, pair.col, pair.target, rebuildTail)
+			if isSq {
+				return fmt.Errorf("join table %s has no foreign key on column %s to %s; %s", jt, pair.col, pair.target, rebuildTail)
+			}
+			return fmt.Errorf("join table %s has no foreign key on column %s to %s; run ALTER TABLE %s %s; before starting.",
+				jt, pair.col, pair.target, d.quote(jt), addFKClause)
 		}
 		for _, fk := range colFKs {
 			if fk.target != pair.target || fk.column != "id" || fk.onDelete != "CASCADE" {
-				wantRef := "REFERENCES " + d.quote(pair.target) + " (" + d.quote("id") + ") ON DELETE CASCADE"
-				return fmt.Errorf("join table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; %s",
-					jt, pair.col, fk.target, fk.column, fk.onDelete, wantRef, rebuildTail)
+				if isSq {
+					return fmt.Errorf("join table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; %s",
+						jt, pair.col, fk.target, fk.column, fk.onDelete, wantRef, rebuildTail)
+				}
+				dropClause := "DROP CONSTRAINT " + d.quote(fk.name)
+				if isMy {
+					dropClause = "DROP FOREIGN KEY " + d.quote(fk.name)
+				}
+				alterSQL := "ALTER TABLE " + d.quote(jt) + " " + dropClause + ", " + addFKClause
+				return fmt.Errorf("join table %s has foreign key %s on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; run %s; before starting.",
+					jt, fk.name, pair.col, fk.target, fk.column, fk.onDelete, wantRef, alterSQL)
 			}
 		}
 	}
@@ -722,7 +755,8 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 		return err
 	}
 	if !hasUniq {
-		return fmt.Errorf("join table %s has no unique constraint on (%s, %s); %s", jt, colA, colB, rebuildTail)
+		uniqSQL := "CREATE UNIQUE INDEX " + d.quote(jt+"_unique") + " ON " + d.quote(jt) + " (" + d.quote(colA) + ", " + d.quote(colB) + ")"
+		return fmt.Errorf("join table %s has no unique constraint on (%s, %s); run %s; before starting.", jt, colA, colB, uniqSQL)
 	}
 	return nil
 }

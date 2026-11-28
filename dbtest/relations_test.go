@@ -1351,6 +1351,64 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 			}
 		})
 
+		// 5. S3R1-I1: Extra VARCHAR(80) NOT NULL PRIMARY KEY with no default is refused on all three engines!
+		t.Run("extra text primary key without default refused", func(t *testing.T) {
+			var ddl string
+			switch vars["DB_DRIVER"] {
+			case "sqlite":
+				ddl = `CREATE TABLE "jarticles_jtags" ("external_key" VARCHAR(80) NOT NULL PRIMARY KEY, "jarticle_id" INTEGER NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" INTEGER NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "postgres":
+				ddl = `CREATE TABLE "jarticles_jtags" ("external_key" VARCHAR(80) NOT NULL PRIMARY KEY, "jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "mysql":
+				ddl = "CREATE TABLE `jarticles_jtags` (`external_key` VARCHAR(80) NOT NULL PRIMARY KEY, `jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+			}
+			err := recreateWithJoin(ddl)
+			if err == nil || !strings.Contains(err.Error(), "join table jarticles_jtags has column external_key, which is NOT NULL with no default") {
+				t.Fatalf("extra text PK without default Start = %v", err)
+			}
+		})
+
+		// 6. S3R1-I1: Extra database-filled primary key (SQLite INTEGER PRIMARY KEY NOT NULL,
+		// PostgreSQL GENERATED ALWAYS AS IDENTITY PRIMARY KEY, MySQL BIGINT AUTO_INCREMENT PRIMARY KEY)
+		// is accepted on all three engines, and creating a record with tag_ids succeeds!
+		t.Run("extra database-filled primary key accepted", func(t *testing.T) {
+			var ddl string
+			switch vars["DB_DRIVER"] {
+			case "sqlite":
+				ddl = `CREATE TABLE "jarticles_jtags" ("id" INTEGER NOT NULL PRIMARY KEY, "jarticle_id" INTEGER NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" INTEGER NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "postgres":
+				ddl = `CREATE TABLE "jarticles_jtags" ("id" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, UNIQUE ("jarticle_id", "jtag_id"))`
+			case "mysql":
+				ddl = "CREATE TABLE `jarticles_jtags` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+			}
+			switch vars["DB_DRIVER"] {
+			case "sqlite", "postgres":
+				execRaw(`DROP TABLE IF EXISTS "jarticles_jtags"`)
+			case "mysql":
+				execRaw("DROP TABLE IF EXISTS `jarticles_jtags`")
+			}
+			execRaw(ddl)
+			var tags *data.Store[JTag]
+			var arts *data.Store[JArticle]
+			cOk := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
+				db := data.For(app)
+				tags = data.NewStore[JTag](db, "jtags")
+				arts = data.NewStore[JArticle](db, "jarticles")
+			}})
+			tg := JTag{Name: "Go"}
+			if err := tags.Create(ctx, &tg); err != nil {
+				t.Fatal(err)
+			}
+			art := JArticle{Title: "Hello", TagIDs: []int64{tg.ID}}
+			if err := arts.Create(ctx, &art); err != nil {
+				t.Fatalf("Create with database-filled PK on join table = %v", err)
+			}
+			if !reflect.DeepEqual(art.TagIDs, []int64{tg.ID}) {
+				t.Fatalf("art.TagIDs = %v, want [%d]", art.TagIDs, tg.ID)
+			}
+			cOk.App.Stop(ctx)
+		})
+
 		c0.App.Stop(ctx)
 	})
 }
