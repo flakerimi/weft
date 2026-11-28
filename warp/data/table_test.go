@@ -823,6 +823,54 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 	if !reflect.DeepEqual(gotHM, wantHM) {
 		t.Fatalf("has_many registration mistakes:\n%s\nwant\n%s", strings.Join(gotHM, "\n"), strings.Join(wantHM, "\n"))
 	}
+
+	// Task 5a: db.Migrate registration mistakes.
+	gotMig := stores(t, func(db *DB) {
+		db.Migrate(
+			Migration{Name: "", Steps: []Step{DropTable("old_items")}},
+			Migration{Name: "2026_01_nosteps"},
+			Migration{Name: "2026_01_valid", Steps: []Step{DropTable("old_items")}},
+			Migration{Name: "2026_01_valid", Steps: []Step{DropTable("other_items")}},
+			Migration{Name: "2026_02_badsteps", Steps: []Step{
+				{},
+				RenameTable("BadFrom", "good_to"),
+				RenameTable("good_from", "BadTo"),
+				RenameTable("same_name", "same_name"),
+				DropTable("BadDrop"),
+				DropTable("_warp_migrations"),
+				RenameColumn("BadTable", "old_col", "new_col"),
+				RenameColumn("products", "BadOld", "new_col"),
+				RenameColumn("products", "old_col", "BadNew"),
+				RenameColumn("products", "same_col", "same_col"),
+				RenameColumn("products", "id", "new_id"),
+				DropColumn("BadTable", "old_col"),
+				DropColumn("products", "BadCol"),
+				DropColumn("products", "created_at"),
+			}},
+		)
+	})
+	wantMig := []string{
+		`warp: data.Migrate: migration #1 has no name; give each Migration a unique name, such as "2026_01_rename_sku".`,
+		`warp: data.Migrate: migration "2026_01_nosteps" has no steps; add at least one Step, such as data.RenameColumn or data.DropColumn.`,
+		`warp: data.Migrate: migration "2026_01_valid" is listed twice; give each Migration a unique name.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" step #1 is an empty data.Step; build each step with data.RenameTable, data.DropTable, data.RenameColumn or data.DropColumn.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" RenameTable from "BadFrom" is not a table name; use lower-case letters, digits and _, such as badfrom.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" RenameTable to "BadTo" is not a table name; use lower-case letters, digits and _, such as badto.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" RenameTable("same_name", "same_name") names the same table twice; give two different table names.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" DropTable "BadDrop" is not a table name; use lower-case letters, digits and _, such as baddrop.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" targets "_warp_migrations", which warp/data keeps its migration history in; target an app table instead.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" RenameColumn table "BadTable" is not a table name; use lower-case letters, digits and _, such as badtable.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" RenameColumn from "BadOld" is not a column name; use lower-case letters, digits and _, such as badold.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" RenameColumn to "BadNew" is not a column name; use lower-case letters, digits and _, such as badnew.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" RenameColumn("products", "same_col", "same_col") names the same column twice; give two different column names.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" RenameColumn targets "id" on products, which data.Record keeps; target one of the model's own columns.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" DropColumn table "BadTable" is not a table name; use lower-case letters, digits and _, such as badtable.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" DropColumn column "BadCol" is not a column name; use lower-case letters, digits and _, such as badcol.`,
+		`warp: data.Migrate: migration "2026_02_badsteps" DropColumn targets "created_at" on products, which data.Record keeps; target one of the model's own columns.`,
+	}
+	if !reflect.DeepEqual(gotMig, wantMig) {
+		t.Fatalf("db.Migrate registration mistakes:\n%s\nwant\n%s", strings.Join(gotMig, "\n"), strings.Join(wantMig, "\n"))
+	}
 }
 
 func TestTimeText(t *testing.T) {

@@ -36,7 +36,7 @@ type dataModule struct{ db *DB }
 func (m *dataModule) Name() string { return "data" }
 
 func (m *dataModule) Register(app *warp.App) error {
-	m.db = &DB{app: app, names: map[string]bool{}, indexes: map[string]*indexOwner{}, joins: map[string]*joinOwner{}}
+	m.db = &DB{app: app, names: map[string]bool{}, indexes: map[string]*indexOwner{}, joins: map[string]*joinOwner{}, migNames: map[string]bool{}}
 	warp.Provide(app, m.db)
 	return nil
 }
@@ -80,16 +80,18 @@ func For(app *warp.App) *DB { return warp.Need[*DB](app, "data") }
 type DB struct {
 	app *warp.App
 
-	mu        sync.Mutex
-	sql       *sql.DB
-	dialect   dialect
-	tables    []*table
-	names     map[string]bool        // the tables stores keep
-	indexes   map[string]*indexOwner // the unique indexes they need, by name
-	joins     map[string]*joinOwner  // the many_to_many join tables they need, by name
-	started   bool                   // Migrate ran: no store may be made now
-	clock     func() time.Time
-	queryHook func(string)
+	mu         sync.Mutex
+	sql        *sql.DB
+	dialect    dialect
+	tables     []*table
+	names      map[string]bool        // the tables stores keep
+	indexes    map[string]*indexOwner // the unique indexes they need, by name
+	joins      map[string]*joinOwner  // the many_to_many join tables they need, by name
+	migrations []Migration            // explicit migrations registered via db.Migrate
+	migNames   map[string]bool        // names of registered migrations
+	started    bool                   // Migrate ran: no store may be made now
+	clock      func() time.Time
+	queryHook  func(string)
 	// stopping is set once Stop begins: no Tx begins after it. txs counts
 	// the Tx calls running, running how many, for Stop to wait for.
 	stopping bool
@@ -290,6 +292,7 @@ func (db *DB) open(ctx context.Context) error {
 	db.mu.Lock()
 	db.started = true
 	tables := slices.Clone(db.tables)
+	migrations := slices.Clone(db.migrations)
 	db.mu.Unlock()
 
 	if err := checkStartupRelations(tables); err != nil {
@@ -377,6 +380,11 @@ func (db *DB) open(ctx context.Context) error {
 		return cannot(err)
 	}
 	if err := d.settingsProblem(ctx, conn, url, memory); err != nil {
+		conn.Close()
+		return err
+	}
+	now := db.now()
+	if err := runExplicitMigrations(ctx, conn, d, migrations, now, url); err != nil {
 		conn.Close()
 		return err
 	}
