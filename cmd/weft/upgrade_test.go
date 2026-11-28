@@ -164,7 +164,7 @@ func TestUpgradeFrom0024(t *testing.T) {
 	for _, f := range accountFilesWant {
 		want.WriteString("Added " + f + "\n")
 	}
-	want.WriteString("Moved myapp from Weft 0.0.24 to 0.2.0\n")
+	want.WriteString("Moved myapp from Weft 0.0.24 to 0.2.0\n" + agentsKept("0.2.0"))
 	want.WriteString("Next: list middleware.Module() in app/modules.go, first, so the lines the other modules log are in its format, with the import \"github.com/flakerimi/weft/warp/middleware\"; it adds security headers, a request log and a rate limit on /api.\n")
 	want.WriteString("web/session.ts is kept: pages may now import useSession, requireSession and nextPath from @weft/ui, and once none imports ../session.ts, the file can go.\n")
 	// The one line on stderr is about the test's own replace.

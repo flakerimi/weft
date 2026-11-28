@@ -429,6 +429,12 @@ func otherVersionApp(t *testing.T, version string) []byte {
 	return pkg
 }
 
+// agentsKept is the line weft upgrade prints, moving an app with an
+// AGENTS.md to Weft v.
+func agentsKept(v string) string {
+	return "AGENTS.md is the app's own, so it was kept; compare it with Weft " + v + "'s, in .weft/AGENTS.md.\n"
+}
+
 // setVersion makes this weft's version v until the test ends, as a release
 // build's is.
 func setVersion(t *testing.T, v string) {
@@ -465,8 +471,16 @@ func TestUpgradeMovesApp(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
-	if out.String() != "Moved myapp from Weft 0.0.5 to 0.1.0\n" {
+	if out.String() != "Moved myapp from Weft 0.0.5 to 0.1.0\n"+agentsKept("0.1.0") {
 		t.Errorf("stdout %q", out.String())
+	}
+	// The app's AGENTS.md is its own and stays; the new template's is in
+	// .weft, rendered for the app, to compare with it.
+	if mine, err := os.ReadFile("AGENTS.md"); err != nil || strings.Contains(string(mine), "Weft 0.1.0") {
+		t.Errorf("AGENTS.md was changed: %v\n%s", err, mine)
+	}
+	if theirs, err := os.ReadFile(".weft/AGENTS.md"); err != nil || !strings.Contains(string(theirs), "myapp is a Weft app") || !strings.Contains(string(theirs), "Weft 0.1.0 is unpacked") || strings.Contains(string(theirs), "[[") {
+		t.Errorf(".weft/AGENTS.md: %v\n%s", err, theirs)
 	}
 	after, _ := os.ReadFile("package.json")
 	if want := bytes.Replace(before, []byte(`"0.0.5"`), []byte(`"0.1.0"`), 1); !bytes.Equal(after, want) {
@@ -496,7 +510,7 @@ func TestUpgradeNamesWeftServe(t *testing.T) {
 	}
 	const tail = " still calls weft.Serve, which moved; see https://weft.base.al/docs/reference/cli#moving-an-app-to-warp for the two lines to change.\n"
 	code, out, errs := runCmd("upgrade", "--no-install")
-	if code != 0 || out != "Moved myapp from Weft 0.0.5 to 0.1.0\n" || errs != "weft upgrade: main.go"+tail {
+	if code != 0 || out != "Moved myapp from Weft 0.0.5 to 0.1.0\n"+agentsKept("0.1.0") || errs != "weft upgrade: main.go"+tail {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 	// Run again, on the same version, it still says so; and it names the file.
@@ -546,7 +560,7 @@ func TestUpgradeMovesADevApp(t *testing.T) {
 	otherVersionApp(t, "0.0.0-dev")
 	setVersion(t, "0.0.6")
 	code, out, errs := runCmd("upgrade", "--no-install")
-	if code != 0 || out != "Moved myapp from Weft 0.0.0-dev to 0.0.6\n" {
+	if code != 0 || out != "Moved myapp from Weft 0.0.0-dev to 0.0.6\n"+agentsKept("0.0.6") {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 }

@@ -196,7 +196,7 @@ func TestUpgradeRequiresTheReleaseModule(t *testing.T) {
 	madeAt(t, "0.0.11")
 	setVersion(t, "0.0.12")
 	code, out, errs := runCmd("upgrade", "--no-install")
-	if code != 0 || out != "Moved myapp from Weft 0.0.11 to 0.0.12\n" || errs != "" {
+	if code != 0 || out != "Moved myapp from Weft 0.0.11 to 0.0.12\n"+agentsKept("0.0.12") || errs != "" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 	want := templateGoMod("v0.0.12", false)
