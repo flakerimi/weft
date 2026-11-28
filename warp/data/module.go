@@ -10,6 +10,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -42,6 +43,17 @@ func (m *dataModule) Register(app *warp.App) error {
 }
 
 func (m *dataModule) Migrate(ctx context.Context) error { return m.db.open(ctx) }
+
+func (m *dataModule) Diff(ctx context.Context, w io.Writer) (bool, error) {
+	diffs, err := m.db.Diff(ctx)
+	if err != nil {
+		return false, err
+	}
+	if _, err := io.WriteString(w, FormatDiff(diffs)); err != nil {
+		return false, err
+	}
+	return len(diffs) == 0, nil
+}
 
 // Stop waits for the transactions in flight to end, up to ctx's deadline,
 // refusing new ones from the moment it begins, then closes the database.

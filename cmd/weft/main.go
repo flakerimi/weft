@@ -21,6 +21,7 @@ var commands = map[string]command{
 	"build":    {"build the pages, then the app's binary (-o <file>)", buildCmd},
 	"catalog":  {"list the components, print one (weft catalog <Name>) or search (--find)", catalogCmd},
 	"create":   {"make an app (weft create <name>)", createCmd},
+	"db":       {"show how the database differs from the app's records", dbCmd},
 	"dev":      {"run the app, restarting Go when a .go file or .env changes (--port n)", devCmd},
 	"gen":      {"write web/.weft-types/api.ts, the typed API client and form rules, from the app's Go", genCmd},
 	"routes":   {"list the app's routes: method, path, module, name and permission", routesCmd},
