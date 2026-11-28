@@ -813,3 +813,81 @@ func TestServeHandlerRefusesUnbuiltPages(t *testing.T) {
 	}()
 	Serve(unbuiltDist, nil)
 }
+
+type testDifferMod struct {
+	*testMod
+	matched bool
+	diffOut string
+	diffErr error
+}
+
+func (m *testDifferMod) Diff(_ context.Context, w io.Writer) (bool, error) {
+	note(m.log, "diff:"+m.name)
+	if m.diffOut != "" {
+		io.WriteString(w, m.diffOut)
+	}
+	return m.matched, m.diffErr
+}
+
+func TestWarpDBDiffEntryPoints(t *testing.T) {
+	t.Setenv("WARP_DB_DIFF", "1")
+	wasExit, wasOut, wasErr := exit, describeOut, describeErr
+	t.Cleanup(func() {
+		exit, describeOut, describeErr = wasExit, wasOut, wasErr
+	})
+
+	for _, entry := range []string{"Serve", "Run", "Start"} {
+		for _, tc := range []struct {
+			name     string
+			matched  bool
+			diffOut  string
+			wantCode int
+		}{
+			{name: "matched", matched: true, diffOut: "The database matches the app's records.\n", wantCode: 0},
+			{name: " drifted", matched: false, diffOut: "TABLE  ITEM  DATABASE  MODEL\n", wantCode: 1},
+		} {
+			t.Run(entry+"_"+tc.name, func(t *testing.T) {
+				var outBuf, errBuf strings.Builder
+				describeOut = &outBuf
+				describeErr = &errBuf
+				gotCode := -1
+				exit = func(code int) { gotCode = code }
+
+				var log []string
+				app := New(Config{Host: "127.0.0.1", Port: "0"})
+				dm := &testDifferMod{testMod: mod("data", &log), matched: tc.matched, diffOut: tc.diffOut}
+				app.Use(dm)
+
+				var ln net.Listener
+				switch entry {
+				case "Serve":
+					if err := app.Serve(nil); err != nil {
+						t.Fatalf("Serve returned %v", err)
+					}
+				case "Run":
+					ln = listenLocal(t)
+					if err := app.Run(context.Background(), ln, nil); err != nil {
+						t.Fatalf("Run returned %v", err)
+					}
+					if !closed(ln.Addr().String()) {
+						t.Fatal("Run under WARP_DB_DIFF=1 left listener open")
+					}
+				case "Start":
+					if err := app.Start(context.Background()); err != nil {
+						t.Fatalf("Start returned %v", err)
+					}
+				}
+				if gotCode != tc.wantCode {
+					t.Fatalf("exit code = %d, want %d (stderr=%q)", gotCode, tc.wantCode, errBuf.String())
+				}
+				if outBuf.String() != tc.diffOut {
+					t.Fatalf("stdout = %q, want %q", outBuf.String(), tc.diffOut)
+				}
+				// Must not fall through to migrate or start even when exit returns.
+				if want := []string{"register:data", "diff:data"}; !reflect.DeepEqual(log, want) {
+					t.Fatalf("lifecycle log = %v, want %v", log, want)
+				}
+			})
+		}
+	}
+}

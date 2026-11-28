@@ -47,6 +47,7 @@ func (a *App) Serve(dist fs.FS, opts ...ServeOption) error {
 	}
 	if os.Getenv("WARP_DB_DIFF") == "1" {
 		a.runDiffAndExit(context.Background())
+		return nil
 	}
 	if err := a.Err(); err != nil {
 		return err
@@ -219,6 +220,7 @@ func (a *App) Run(ctx context.Context, ln net.Listener, dist fs.FS, opts ...Serv
 			ln.Close()
 		}
 		a.runDiffAndExit(ctx)
+		return nil
 	}
 	if ln == nil {
 		return errors.New("warp: Run needs a listener; call Serve, or pass one from net.Listen.")
@@ -277,6 +279,7 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	if os.Getenv("WARP_DB_DIFF") == "1" {
 		a.runDiffAndExit(ctx)
+		return nil
 	}
 	if err := a.Err(); err != nil {
 		return err

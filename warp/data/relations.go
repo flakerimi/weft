@@ -782,26 +782,70 @@ func (t *table) syncManyToMany(ctx context.Context, db *DB, q querier, d dialect
 // NULL column without a default, both foreign keys to id with ON DELETE
 // CASCADE, and a unique index or constraint on the pair.
 func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB string, have map[string]columnInfo) error {
+	_, firstErr, err := inspectJoinTable(ctx, q, d, tableA, tableB, have)
+	if err != nil {
+		return err
+	}
+	return firstErr
+}
+
+// inspectJoinTable checks an existing many_to_many join table between tableA
+// and tableB, returning both the Difference rows for db.Diff and the first
+// refusal error for startup migrate (one source of truth).
+func inspectJoinTable(ctx context.Context, q querier, d dialect, tableA, tableB string, have map[string]columnInfo) (diffs []Difference, firstErr error, err error) {
 	jt, colA, colB := joinTableInfo(tableA, tableB)
 	if tableA > tableB {
 		tableA, tableB = tableB, tableA
 		colA, colB = colB, colA
 	}
+	setFirstErr := func(e error) {
+		if firstErr == nil {
+			firstErr = e
+		}
+	}
 	intCol := &column{kind: kindInteger}
 	wantType := d.columnType(intCol)
+	wantSpec := wantType + " NOT NULL"
 	_, isSq := d.(sqlite)
 	_, isMy := d.(mysql)
 	rebuildTail := "drop or rebuild the join table by hand."
 	for _, reqCol := range []string{colA, colB} {
 		info, ok := have[reqCol]
 		if !ok {
-			return fmt.Errorf("join table %s has no column %s; %s", jt, reqCol, rebuildTail)
+			diffs = append(diffs, Difference{
+				Table:    jt,
+				Item:     reqCol,
+				Database: "missing",
+				Model:    wantSpec,
+			})
+			setFirstErr(fmt.Errorf("join table %s has no column %s; %s", jt, reqCol, rebuildTail))
+			continue
 		}
-		if !strings.EqualFold(info.typ, wantType) {
-			return fmt.Errorf("join table %s has column %s as %s, and many_to_many needs %s; %s", jt, reqCol, info.typ, wantType, rebuildTail)
+		dbType := info.typ
+		if info.rawType != "" {
+			dbType = info.rawType
 		}
-		if !info.notNull {
-			return fmt.Errorf("join table %s has column %s without NOT NULL; %s", jt, reqCol, rebuildTail)
+		typeMismatch := !strings.EqualFold(info.typ, wantType)
+		nullMismatch := !info.notNull
+		if typeMismatch {
+			setFirstErr(fmt.Errorf("join table %s has column %s as %s, and many_to_many needs %s; %s", jt, reqCol, info.typ, wantType, rebuildTail))
+		} else if nullMismatch {
+			setFirstErr(fmt.Errorf("join table %s has column %s without NOT NULL; %s", jt, reqCol, rebuildTail))
+		}
+		if typeMismatch && !nullMismatch {
+			diffs = append(diffs, Difference{
+				Table:    jt,
+				Item:     reqCol,
+				Database: dbType,
+				Model:    wantType,
+			})
+		} else if typeMismatch || nullMismatch {
+			diffs = append(diffs, Difference{
+				Table:    jt,
+				Item:     reqCol,
+				Database: formatColSpec(dbType, info.notNull),
+				Model:    wantSpec,
+			})
 		}
 	}
 	pkCount := 0
@@ -821,12 +865,19 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 		// default; any other primary key (such as VARCHAR PRIMARY KEY) is not.
 		sqliteRowidPK := isSq && info.pk && pkCount == 1 && strings.EqualFold(info.typ, "INTEGER")
 		if info.notNull && !info.dflt && !sqliteRowidPK {
-			if isSq {
-				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; %s", jt, name, rebuildTail)
-			}
 			shown := info.typ
 			if info.rawType != "" {
 				shown = info.rawType
+			}
+			diffs = append(diffs, Difference{
+				Table:    jt,
+				Item:     name,
+				Database: formatColSpec(shown, info.notNull),
+				Model:    "not in model",
+			})
+			if isSq {
+				setFirstErr(fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; %s", jt, name, rebuildTail))
+				continue
 			}
 			decl := shown
 			if info.declared != "" {
@@ -834,8 +885,9 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 			}
 			dropSQL := "ALTER TABLE " + d.quote(jt) + " DROP COLUMN " + d.quote(name)
 			if info.pk {
-				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s; before starting.",
-					jt, name, dropSQL)
+				setFirstErr(fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s; before starting.",
+					jt, name, dropSQL))
+				continue
 			}
 			commentNote := ""
 			if isMy && strings.Contains(info.comment, `\`) {
@@ -846,58 +898,83 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 				if isMy {
 					nullSQL = "ALTER TABLE " + d.quote(jt) + " MODIFY COLUMN " + d.quote(name) + " " + mysqlColumnDef(decl, info, "NULL")
 				}
-				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s%s; before starting.",
-					jt, name, dropSQL, nullSQL, commentNote)
+				setFirstErr(fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s%s; before starting.",
+					jt, name, dropSQL, nullSQL, commentNote))
+				continue
 			}
 			if alterSQL, ok := joinExtraColumnDefaultSQL(d, jt, name, shown, decl, info, isMy); ok {
-				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s%s, or %s; before starting.",
-					jt, name, alterSQL, commentNote, dropSQL)
+				setFirstErr(fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s%s, or %s; before starting.",
+					jt, name, alterSQL, commentNote, dropSQL))
+				continue
 			}
-			return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or give it a default of its type; before starting.",
-				jt, name, dropSQL)
+			setFirstErr(fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or give it a default of its type; before starting.",
+				jt, name, dropSQL))
 		}
 	}
 	fks, err := d.foreignKeys(ctx, q, jt)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	for _, pair := range []struct{ col, target string }{{colA, tableA}, {colB, tableB}} {
 		colFKs := fks[pair.col]
 		wantRef := "REFERENCES " + d.quote(pair.target) + " (" + d.quote("id") + ") ON DELETE CASCADE"
+		wantRefDiff := "REFERENCES " + pair.target + " (id) ON DELETE CASCADE"
 		newName := jt + "_" + pair.col + "_fkey"
 		addFKClause := "ADD CONSTRAINT " + d.quote(newName) + " FOREIGN KEY (" + d.quote(pair.col) + ") " + wantRef
 		if len(colFKs) == 0 {
+			diffs = append(diffs, Difference{
+				Table:    jt,
+				Item:     pair.col,
+				Database: "no foreign key",
+				Model:    wantRefDiff,
+			})
 			if isSq {
-				return fmt.Errorf("join table %s has no foreign key on column %s to %s; %s", jt, pair.col, pair.target, rebuildTail)
+				setFirstErr(fmt.Errorf("join table %s has no foreign key on column %s to %s; %s", jt, pair.col, pair.target, rebuildTail))
+			} else {
+				setFirstErr(fmt.Errorf("join table %s has no foreign key on column %s to %s; run ALTER TABLE %s %s; before starting.",
+					jt, pair.col, pair.target, d.quote(jt), addFKClause))
 			}
-			return fmt.Errorf("join table %s has no foreign key on column %s to %s; run ALTER TABLE %s %s; before starting.",
-				jt, pair.col, pair.target, d.quote(jt), addFKClause)
+			continue
 		}
 		for _, fk := range colFKs {
 			if fk.target != pair.target || fk.column != "id" || fk.onDelete != "CASCADE" {
+				gotRefDiff := fmt.Sprintf("REFERENCES %s (%s) ON DELETE %s", fk.target, fk.column, fk.onDelete)
+				diffs = append(diffs, Difference{
+					Table:    jt,
+					Item:     pair.col,
+					Database: gotRefDiff,
+					Model:    wantRefDiff,
+				})
 				if isSq {
-					return fmt.Errorf("join table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; %s",
-						jt, pair.col, fk.target, fk.column, fk.onDelete, wantRef, rebuildTail)
+					setFirstErr(fmt.Errorf("join table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; %s",
+						jt, pair.col, fk.target, fk.column, fk.onDelete, wantRef, rebuildTail))
+				} else {
+					dropClause := "DROP CONSTRAINT " + d.quote(fk.name)
+					if isMy {
+						dropClause = "DROP FOREIGN KEY " + d.quote(fk.name)
+					}
+					alterSQL := "ALTER TABLE " + d.quote(jt) + " " + dropClause + ", " + addFKClause
+					setFirstErr(fmt.Errorf("join table %s has foreign key %s on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; run %s; before starting.",
+						jt, fk.name, pair.col, fk.target, fk.column, fk.onDelete, wantRef, alterSQL))
 				}
-				dropClause := "DROP CONSTRAINT " + d.quote(fk.name)
-				if isMy {
-					dropClause = "DROP FOREIGN KEY " + d.quote(fk.name)
-				}
-				alterSQL := "ALTER TABLE " + d.quote(jt) + " " + dropClause + ", " + addFKClause
-				return fmt.Errorf("join table %s has foreign key %s on column %s as REFERENCES %s (%s) ON DELETE %s, and many_to_many needs %s; run %s; before starting.",
-					jt, fk.name, pair.col, fk.target, fk.column, fk.onDelete, wantRef, alterSQL)
 			}
 		}
 	}
 	hasUniq, err := d.hasUniquePair(ctx, q, jt, colA, colB)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if !hasUniq {
+		diffs = append(diffs, Difference{
+			Table:    jt,
+			Item:     jt + "_unique",
+			Database: "missing",
+			Model:    "unique index",
+		})
 		uniqSQL := "CREATE UNIQUE INDEX " + d.quote(jt+"_unique") + " ON " + d.quote(jt) + " (" + d.quote(colA) + ", " + d.quote(colB) + ")"
-		return fmt.Errorf("join table %s has no unique constraint on (%s, %s); run %s; before starting.", jt, colA, colB, uniqSQL)
+		setFirstErr(fmt.Errorf("join table %s has no unique constraint on (%s, %s); run %s; before starting.", jt, colA, colB, uniqSQL))
 	}
-	return nil
+	return diffs, firstErr, nil
 }
 
 func mysqlColumnDef(shown string, info columnInfo, tail string) string {

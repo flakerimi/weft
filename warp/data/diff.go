@@ -43,6 +43,14 @@ func (db *DB) Diff(ctx context.Context) ([]Difference, error) {
 
 	// If the database is already open (e.g. Diff called in a test after Start), use its pool directly.
 	if openConn != nil && openDialect != nil {
+		if _, isSq := openDialect.(sqlite); !isSq {
+			tx, err := openConn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				return nil, err
+			}
+			defer tx.Rollback()
+			return diffDatabase(ctx, tx, openDialect, tables, migrations)
+		}
 		return diffDatabase(ctx, openConn, openDialect, tables, migrations)
 	}
 
@@ -81,19 +89,30 @@ func (db *DB) Diff(ctx context.Context) ([]Difference, error) {
 	}
 	safeURL := redactURL(url)
 	cannot := func(err error) error {
+		if d.busy(err) {
+			return fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", safeURL)
+		}
+		if d.cannotWrite(err) {
+			return fmt.Errorf("the database at %s could not be read without changing it (%v); make its folder writable or copy the database and its -wal file to a writable folder.", safeURL, err)
+		}
 		return fmt.Errorf("the database at %s cannot be opened (%v); check DB_URL in .env.", safeURL, err)
 	}
+	var dsn, file string
+	var memory bool
 	if driver == "sqlite" {
 		if path, query, _ := strings.Cut(url, "?"); path == "file:" && !strings.Contains("&"+query+"&", "&mode=memory&") {
 			return nil, errors.New("DB_URL is file: with no file name, which SQLite opens as a temporary database lost when the app stops; name a file, as file:data/app.db, or write :memory: for a database in memory.")
 		}
+		dsn, file, memory = sqlite{}.readOnlyDSN(url)
+	} else {
+		var err error
+		dsn, file, memory, _, err = d.dsn(url)
+		if err != nil {
+			return nil, err
+		}
 	}
-	dsn, file, memory, _, err := d.dsn(url)
-	if err != nil {
-		return nil, err
-	}
-	// For SQLite, if the database file does not exist yet, report all tables and
-	// migrations as missing without creating the file or directory.
+	// For SQLite, if the database file does not exist yet, report all tables as
+	// missing and migrations as baselined at start without creating the file or directory.
 	if file != "" {
 		if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
 			return diffMissingDatabase(tables, migrations), nil
@@ -108,12 +127,22 @@ func (db *DB) Diff(ctx context.Context) ([]Difference, error) {
 		conn.SetMaxOpenConns(1)
 	}
 	if err := ping(ctx, conn, d); err != nil {
-		if d.busy(err) {
-			return nil, fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", safeURL)
-		}
 		return nil, cannot(err)
 	}
-	return diffDatabase(ctx, conn, d, tables, migrations)
+	var txOpts *sql.TxOptions
+	if driver != "sqlite" {
+		txOpts = &sql.TxOptions{ReadOnly: true}
+	}
+	tx, err := conn.BeginTx(ctx, txOpts)
+	if err != nil {
+		return nil, cannot(err)
+	}
+	defer tx.Rollback()
+	diffs, err := diffDatabase(ctx, tx, d, tables, migrations)
+	if err != nil {
+		return nil, cannot(err)
+	}
+	return diffs, nil
 }
 
 func diffMissingDatabase(tables []*table, migrations []Migration) []Difference {
@@ -122,7 +151,7 @@ func diffMissingDatabase(tables []*table, migrations []Migration) []Difference {
 		diffs = append(diffs, Difference{
 			Table:    migrationsTable,
 			Item:     m.Name,
-			Database: "missing",
+			Database: "none (baselined at start)",
 			Model:    "migration",
 		})
 	}
@@ -169,53 +198,92 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 		return nil, err
 	}
 	if len(migrations) > 0 || exists {
-		appliedByName := make(map[string]recordedMigration, len(applied))
-		for _, rec := range applied {
-			appliedByName[rec.name] = rec
-		}
-		regSet := make(map[string]bool, len(migrations))
-		for _, m := range migrations {
-			regSet[m.Name] = true
-			rec, ok := appliedByName[m.Name]
-			if !ok {
-				diffs = append(diffs, Difference{
-					Table:    migrationsTable,
-					Item:     m.Name,
-					Database: "missing",
-					Model:    "migration",
-				})
-				continue
+		fresh := false
+		if !exists && len(migrations) > 0 {
+			fresh, err = isFreshDatabaseForBaseline(ctx, q, d, tables, migrations)
+			if err != nil {
+				return nil, err
 			}
-			fullDigest := stepsDigest(m.Steps)
-			if !rec.complete() {
+		}
+		if fresh {
+			for _, m := range migrations {
 				diffs = append(diffs, Difference{
 					Table:    migrationsTable,
 					Item:     m.Name,
-					Database: fmt.Sprintf("step %d of %d", rec.stepsDone, len(m.Steps)),
-					Model:    "migration",
-				})
-			} else if (rec.stepsTotal > 0 && len(m.Steps) != rec.stepsTotal) || (rec.digest != "" && rec.digest != fullDigest) {
-				diffs = append(diffs, Difference{
-					Table:    migrationsTable,
-					Item:     m.Name,
-					Database: "changed steps",
+					Database: "none (baselined at start)",
 					Model:    "migration",
 				})
 			}
-		}
-		for _, rec := range applied {
-			if !regSet[rec.name] {
-				diffs = append(diffs, Difference{
-					Table:    migrationsTable,
-					Item:     rec.name,
-					Database: "applied",
-					Model:    "not in db.Migrate",
-				})
+		} else {
+			appliedByName := make(map[string]recordedMigration, len(applied))
+			appliedPos := make(map[string]int, len(applied))
+			for i, rec := range applied {
+				appliedByName[rec.name] = rec
+				appliedPos[rec.name] = i
+			}
+			regByName := make(map[string]int, len(migrations))
+			for i, m := range migrations {
+				regByName[m.Name] = i
+			}
+			// Check for recorded migrations that are out of order relative to db.Migrate.
+			outOfOrder := make(map[string]bool)
+			for i, rec := range applied {
+				if idx, ok := regByName[rec.name]; ok && idx != i {
+					outOfOrder[rec.name] = true
+					diffs = append(diffs, Difference{
+						Table:    migrationsTable,
+						Item:     rec.name,
+						Database: fmt.Sprintf("applied #%d", i+1),
+						Model:    fmt.Sprintf("listed #%d in db.Migrate", idx+1),
+					})
+				}
+			}
+			for _, m := range migrations {
+				rec, ok := appliedByName[m.Name]
+				if !ok {
+					diffs = append(diffs, Difference{
+						Table:    migrationsTable,
+						Item:     m.Name,
+						Database: "missing",
+						Model:    "migration",
+					})
+					continue
+				}
+				fullDigest := stepsDigest(m.Steps)
+				if !rec.complete() {
+					total := rec.stepsTotal
+					if total == 0 {
+						total = len(m.Steps)
+					}
+					diffs = append(diffs, Difference{
+						Table:    migrationsTable,
+						Item:     m.Name,
+						Database: fmt.Sprintf("step %d of %d", rec.stepsDone, total),
+						Model:    "migration",
+					})
+				} else if (rec.stepsTotal > 0 && len(m.Steps) != rec.stepsTotal) || (rec.digest != "" && rec.digest != fullDigest) {
+					diffs = append(diffs, Difference{
+						Table:    migrationsTable,
+						Item:     m.Name,
+						Database: "changed steps",
+						Model:    "migration",
+					})
+				}
+			}
+			for _, rec := range applied {
+				if _, ok := regByName[rec.name]; !ok {
+					diffs = append(diffs, Difference{
+						Table:    migrationsTable,
+						Item:     rec.name,
+						Database: "applied",
+						Model:    "not in db.Migrate",
+					})
+				}
 			}
 		}
 	}
 
-	// 2. Compare each store's table, columns, and unique indexes.
+	// 2. Compare each store's table, columns, collation, deleted_flag, unique indexes, and foreign keys.
 	for _, t := range tables {
 		have, err := d.columns(ctx, q, t.name)
 		if err != nil {
@@ -252,7 +320,7 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 			if isMy && c.kind == kindText && c.unique && strings.EqualFold(info.rawType, "LONGTEXT") {
 				typeMismatch = true
 			}
-			nullMismatch := c.null && info.notNull
+			nullMismatch := c.name != "id" && !info.pk && (c.null == info.notNull)
 			if typeMismatch {
 				if !nullMismatch && info.notNull == wantNotNull {
 					diffs = append(diffs, Difference{
@@ -277,6 +345,14 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 					Model:    wantSpec,
 				})
 			}
+			if isMy && c.kind == kindText && info.collation != "" && !strings.EqualFold(info.collation, "utf8mb4_0900_bin") {
+				diffs = append(diffs, Difference{
+					Table:    t.name,
+					Item:     c.name,
+					Database: "COLLATE " + info.collation,
+					Model:    "COLLATE utf8mb4_0900_bin",
+				})
+			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(have)) {
 			if t.soft && isMy && name == deletedFlagColumn {
@@ -293,6 +369,16 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 					Item:     name,
 					Database: dbType,
 					Model:    "not in model",
+				})
+			}
+		}
+		if t.soft && isMy {
+			if _, ok := have[deletedFlagColumn]; !ok {
+				diffs = append(diffs, Difference{
+					Table:    t.name,
+					Item:     deletedFlagColumn,
+					Database: "missing",
+					Model:    "TINYINT GENERATED ALWAYS AS (IF(" + d.quote("deleted_at") + " IS NULL, 0, NULL)) VIRTUAL",
 				})
 			}
 		}
@@ -344,13 +430,69 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 				Model:    "not in model",
 			})
 		}
+		fks, err := d.foreignKeys(ctx, q, t.name)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range t.cols {
+			if _, ok := have[c.name]; !ok {
+				continue
+			}
+			colFKs := fks[c.name]
+			if c.belongsTo != "" {
+				wantRef := "REFERENCES " + c.belongsTo + " (id) ON DELETE RESTRICT"
+				if len(colFKs) == 0 {
+					diffs = append(diffs, Difference{
+						Table:    t.name,
+						Item:     c.name,
+						Database: "no foreign key",
+						Model:    wantRef,
+					})
+					continue
+				}
+				for _, fk := range colFKs {
+					if fk.target != c.belongsTo || fk.column != "id" || (fk.onDelete != "RESTRICT" && fk.onDelete != "NO ACTION") {
+						gotRef := fmt.Sprintf("REFERENCES %s (%s) ON DELETE %s", fk.target, fk.column, fk.onDelete)
+						diffs = append(diffs, Difference{
+							Table:    t.name,
+							Item:     c.name,
+							Database: gotRef,
+							Model:    wantRef,
+						})
+					}
+				}
+			} else {
+				for _, fk := range colFKs {
+					gotRef := fmt.Sprintf("REFERENCES %s (%s) ON DELETE %s", fk.target, fk.column, fk.onDelete)
+					diffs = append(diffs, Difference{
+						Table:    t.name,
+						Item:     c.name,
+						Database: gotRef,
+						Model:    "no foreign key",
+					})
+				}
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(have)) {
+			if t.col(name) == nil {
+				for _, fk := range fks[name] {
+					gotRef := fmt.Sprintf("REFERENCES %s (%s) ON DELETE %s", fk.target, fk.column, fk.onDelete)
+					diffs = append(diffs, Difference{
+						Table:    t.name,
+						Item:     name,
+						Database: gotRef,
+						Model:    "no foreign key",
+					})
+				}
+			}
+		}
 	}
 
-	// 3. Compare many_to_many join tables.
+	// 3. Compare many_to_many join tables using the shared inspectJoinTable helper.
 	seenJoin := map[string]bool{}
 	for _, t := range tables {
 		for _, rel := range t.manyToMany {
-			jt, colA, colB := joinTableInfo(t.name, rel.target)
+			jt, _, _ := joinTableInfo(t.name, rel.target)
 			if seenJoin[jt] {
 				continue
 			}
@@ -368,18 +510,11 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 				})
 				continue
 			}
-			intCol := &column{kind: kindInteger}
-			wantColType := d.columnType(intCol) + " NOT NULL"
-			for _, colName := range []string{colA, colB} {
-				if _, ok := haveJoin[colName]; !ok {
-					diffs = append(diffs, Difference{
-						Table:    jt,
-						Item:     colName,
-						Database: "missing",
-						Model:    wantColType,
-					})
-				}
+			joinDiffs, _, err := inspectJoinTable(ctx, q, d, t.name, rel.target, haveJoin)
+			if err != nil {
+				return nil, err
 			}
+			diffs = append(diffs, joinDiffs...)
 		}
 	}
 

@@ -1,11 +1,11 @@
 package dbtest
 
 import (
-	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
-	"strings"
+	"reflect"
 	"testing"
 
 	"github.com/flakerimi/weft/warp"
@@ -46,46 +46,172 @@ type diffOrder struct {
 
 func TestDiffAllEngines(t *testing.T) {
 	engines := []struct {
-		name string
-		vars func(t *testing.T) map[string]string
+		name      string
+		vars      func(t *testing.T) map[string]string
+		textType  string
+		uniqType  string
+		floatType string
+		intType   string
 	}{
-		{"sqlite", func(t *testing.T) map[string]string { return env(dbFile(t)) }},
-		{"postgres", pgEnv},
-		{"mysql", mysqlEnv},
+		{
+			name:      "sqlite",
+			vars:      func(t *testing.T) map[string]string { return env(dbFile(t)) },
+			textType:  "TEXT",
+			uniqType:  "TEXT",
+			floatType: "REAL",
+			intType:   "INTEGER",
+		},
+		{
+			name:      "postgres",
+			vars:      pgEnv,
+			textType:  "TEXT",
+			uniqType:  "TEXT",
+			floatType: "DOUBLE PRECISION",
+			intType:   "BIGINT",
+		},
+		{
+			name:      "mysql",
+			vars:      mysqlEnv,
+			textType:  "LONGTEXT",
+			uniqType:  "VARCHAR(255)",
+			floatType: "DOUBLE",
+			intType:   "BIGINT",
+		},
 	}
 	for _, eng := range engines {
 		t.Run(eng.name, func(t *testing.T) {
 			vars := eng.vars(t)
 			ctx := context.Background()
 
-			// 0. For SQLite, a non-existent database file reports all tables as missing without creating the file or directory.
+			// 0. For SQLite:
+			// - A non-existent database file reports all tables as missing and migrations as "none (baselined at start)" without creating the file or directory.
+			// - An existing database file in DELETE journal mode is inspected read-only: header bytes 18 and 19 stay 01 01 and no -wal or -shm file is created.
+			// - A DB_URL with ?mode=ro works.
+			// - A WAL database with a committed row/schema held open by a live writing connection is seen by cold Diff.
 			if eng.name == "sqlite" {
 				missingPath := filepath.Join(t.TempDir(), "nonexistent_dir", "missing.db")
 				missingVars := env(missingPath)
 				appMissing := warp.New(warp.ConfigFrom(missingVars))
 				appMissing.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
 					db := data.For(app)
+					db.Migrate(data.Migration{
+						Name:  "2026_01_drop_legacy",
+						Steps: []data.Step{data.DropColumn("diff_orders", "old_col")},
+					})
 					data.NewStore[diffCategory](db, "diff_categories")
 					data.NewStore[diffOrder](db, "diff_orders")
 				}})
-				var buf bytes.Buffer
-				var mod warp.Differ
-				for _, m := range []warp.Module{data.Module()} {
-					_ = m
-				}
-				// Also test via data.For(appMissing).Diff(ctx) directly:
 				diffs, err := data.For(appMissing).Diff(ctx)
 				if err != nil {
 					t.Fatalf("Diff on non-existent SQLite file: %v", err)
 				}
-				if len(diffs) != 2 || diffs[0].Table != "diff_categories" || diffs[0].Item != "table" || diffs[0].Database != "missing" || diffs[0].Model != "table" {
-					t.Fatalf("Diff on non-existent SQLite file = %+v", diffs)
+				wantMissing := []data.Difference{
+					{Table: "_warp_migrations", Item: "2026_01_drop_legacy", Database: "none (baselined at start)", Model: "migration"},
+					{Table: "diff_categories", Item: "table", Database: "missing", Model: "table"},
+					{Table: "diff_orders", Item: "table", Database: "missing", Model: "table"},
+				}
+				if !reflect.DeepEqual(diffs, wantMissing) {
+					t.Fatalf("Diff on non-existent SQLite file =\n%+v\nwant\n%+v", diffs, wantMissing)
 				}
 				if _, err := os.Stat(filepath.Dir(missingPath)); !os.IsNotExist(err) {
 					t.Fatalf("Diff created directory for non-existent SQLite file: %v", err)
 				}
-				_ = buf
-				_ = mod
+
+				// Existing DELETE-mode SQLite file: header bytes 18 and 19 must stay 01 01.
+				delPath := filepath.Join(t.TempDir(), "delete_mode.db")
+				rawConn, err := sql.Open("sqlite", "file:"+delPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rawConn.ExecContext(ctx, `PRAGMA journal_mode=DELETE; CREATE TABLE marker (v INTEGER); INSERT INTO marker VALUES (23);`); err != nil {
+					rawConn.Close()
+					t.Fatal(err)
+				}
+				rawConn.Close()
+				beforeBytes, err := os.ReadFile(delPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(beforeBytes) < 20 || beforeBytes[18] != 1 || beforeBytes[19] != 1 {
+					t.Fatalf("expected DELETE mode header 01 01 before Diff, got %02x %02x", beforeBytes[18], beforeBytes[19])
+				}
+				appDel := warp.New(warp.ConfigFrom(env(delPath)))
+				appDel.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffOrder](db, "diff_orders")
+				}})
+				if _, err := data.For(appDel).Diff(ctx); err != nil {
+					t.Fatalf("Diff on DELETE-mode SQLite file: %v", err)
+				}
+				afterBytes, err := os.ReadFile(delPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if afterBytes[18] != 1 || afterBytes[19] != 1 {
+					t.Fatalf("Diff mutated SQLite journal header bytes 18..19 from 01 01 to %02x %02x", afterBytes[18], afterBytes[19])
+				}
+				if _, err := os.Stat(delPath + "-wal"); !os.IsNotExist(err) {
+					t.Fatalf("Diff created -wal file on DELETE-mode database")
+				}
+
+				// ?mode=ro in DB_URL works on a synced database, and a live writer holding open a WAL transaction/connection does not hide committed WAL schema.
+				walPath := dbFile(t)
+				cWal := warptest.New(t, env(walPath), data.Module(), moduleFunc{"shop", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffOrder](db, "diff_orders")
+				}})
+				if _, err := data.For(cWal.App).Exec(ctx, `INSERT INTO "diff_orders" ("created_at", "updated_at", "total") VALUES ('2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 42)`); err != nil {
+					t.Fatal(err)
+				}
+				// While cWal.App is still open (holding its WAL connection), run a cold Diff with ?mode=ro:
+				roVars := map[string]string{"DB_DRIVER": "sqlite", "DB_URL": "file:" + walPath + "?mode=ro"}
+				appRO := warp.New(warp.ConfigFrom(roVars))
+				appRO.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffOrder](db, "diff_orders")
+				}})
+				roDiffs, err := data.For(appRO).Diff(ctx)
+				if err != nil || len(roDiffs) != 0 {
+					t.Fatalf("cold Diff with ?mode=ro beside live WAL writer = %+v, %v", roDiffs, err)
+				}
+				cWal.App.Stop(ctx)
+			}
+
+			// 0b. Fresh empty database on all three engines: reports migrations as "none (baselined at start)" and tables as "missing".
+			freshVars := eng.vars(t)
+			appFresh := warp.New(warp.ConfigFrom(freshVars))
+			appFresh.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+				db := data.For(app)
+				db.Migrate(data.Migration{
+					Name:  "2026_01_rename_old",
+					Steps: []data.Step{data.RenameColumn("diff_orders", "old_total", "total")},
+				})
+				data.NewStore[diffOrder](db, "diff_orders")
+			}})
+			freshDiffs, err := data.For(appFresh).Diff(ctx)
+			if err != nil {
+				t.Fatalf("Diff on fresh DB: %v", err)
+			}
+			wantFresh := []data.Difference{
+				{Table: "_warp_migrations", Item: "2026_01_rename_old", Database: "none (baselined at start)", Model: "migration"},
+				{Table: "diff_orders", Item: "table", Database: "missing", Model: "table"},
+			}
+			if !reflect.DeepEqual(freshDiffs, wantFresh) {
+				t.Fatalf("Diff on fresh DB =\n%+v\nwant\n%+v", freshDiffs, wantFresh)
+			}
+			// Starting the app baselines the fresh DB, after which Diff reports 0 differences.
+			cFresh := warptest.New(t, freshVars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+				db := data.For(app)
+				db.Migrate(data.Migration{
+					Name:  "2026_01_rename_old",
+					Steps: []data.Step{data.RenameColumn("diff_orders", "old_total", "total")},
+				})
+				data.NewStore[diffOrder](db, "diff_orders")
+			}})
+			cFresh.App.Stop(ctx)
+			afterFreshDiffs, err := data.For(appFresh).Diff(ctx)
+			if err != nil || len(afterFreshDiffs) != 0 {
+				t.Fatalf("Diff on baselined DB = %+v, %v", afterFreshDiffs, err)
 			}
 
 			// 1. Start V1 app to create diff_categories, diff_tags, and diff_products (with V1 schema: price TEXT, legacy_code TEXT, no sku, no unique index on name).
@@ -95,14 +221,15 @@ func TestDiffAllEngines(t *testing.T) {
 				data.NewStore[diffTag](db, "diff_tags")
 				data.NewStore[diffProductV1](db, "diff_products")
 			}})
-			// Also add an extra unique index warp made earlier on diff_products.legacy_code so Diff reports it as "not in model".
 			db1 := data.For(c1.App)
+			legacyType := eng.textType
 			switch eng.name {
 			case "sqlite", "postgres":
 				if _, err := db1.Exec(ctx, `CREATE UNIQUE INDEX "diff_products_legacy_code_unique" ON "diff_products" ("legacy_code")`); err != nil {
 					t.Fatal(err)
 				}
 			case "mysql":
+				legacyType = "VARCHAR(255)"
 				if _, err := db1.Exec(ctx, "ALTER TABLE `diff_products` MODIFY `legacy_code` VARCHAR(255) NOT NULL DEFAULT ''"); err != nil {
 					t.Fatal(err)
 				}
@@ -112,13 +239,7 @@ func TestDiffAllEngines(t *testing.T) {
 			}
 			c1.App.Stop(ctx)
 
-			// 2. Compare V1 database against V2 app (without migrating!):
-			// V2 has:
-			// - diff_categories (matches)
-			// - diff_tags (matches)
-			// - diff_products: price is float64 (REAL / DOUBLE PRECISION / DOUBLE) instead of TEXT, sku is missing, legacy_code is not in model, diff_products_name_unique is missing, diff_products_legacy_code_unique is not in model, category_id is missing, join table diff_products_diff_tags is missing
-			// - diff_orders: table is missing
-			// - migration "2026_01_drop_legacy": unapplied in _warp_migrations
+			// 2. Compare V1 database against V2 app (exact row slice check!).
 			appV2 := warp.New(warp.ConfigFrom(vars))
 			appV2.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
 				db := data.For(app)
@@ -135,25 +256,258 @@ func TestDiffAllEngines(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Diff V1 vs V2: %v", err)
 			}
-			out := data.FormatDiff(diffs)
-			for _, wantLine := range []string{
-				"TABLE",
-				"_warp_migrations", "2026_01_drop_legacy", "missing", "migration",
-				"diff_products", "price",
-				"diff_products", "sku", "missing",
-				"diff_products", "category_id", "missing",
-				"diff_products", "legacy_code", "not in model",
-				"diff_products", "diff_products_name_unique", "missing", "unique index",
-				"diff_products", "diff_products_legacy_code_unique", "unique index", "not in model",
-				"diff_orders", "table", "missing", "table",
-				"diff_products_diff_tags", "table", "missing", "table",
-			} {
-				if !strings.Contains(out, wantLine) {
-					t.Fatalf("FormatDiff missing %q:\n%s", wantLine, out)
+			wantV2 := []data.Difference{
+				{Table: "_warp_migrations", Item: "2026_01_drop_legacy", Database: "missing", Model: "migration"},
+				{Table: "diff_products", Item: "price", Database: eng.textType, Model: eng.floatType},
+				{Table: "diff_products", Item: "sku", Database: "missing", Model: eng.textType + " NOT NULL"},
+				{Table: "diff_products", Item: "category_id", Database: "missing", Model: eng.intType},
+				{Table: "diff_products", Item: "legacy_code", Database: legacyType, Model: "not in model"},
+				{Table: "diff_products", Item: "diff_products_name_unique", Database: "missing", Model: "unique index"},
+				{Table: "diff_products", Item: "diff_products_legacy_code_unique", Database: "unique index", Model: "not in model"},
+				{Table: "diff_orders", Item: "table", Database: "missing", Model: "table"},
+				{Table: "diff_products_diff_tags", Item: "table", Database: "missing", Model: "table"},
+			}
+			if eng.name == "mysql" {
+				// On MySQL, V1 diff_products.name was non-unique (LONGTEXT), while V2 diff_products.name is unique (VARCHAR(255)).
+				wantV2 = []data.Difference{
+					{Table: "_warp_migrations", Item: "2026_01_drop_legacy", Database: "missing", Model: "migration"},
+					{Table: "diff_products", Item: "name", Database: "LONGTEXT", Model: "VARCHAR(255)"},
+					{Table: "diff_products", Item: "price", Database: eng.textType, Model: eng.floatType},
+					{Table: "diff_products", Item: "sku", Database: "missing", Model: eng.textType + " NOT NULL"},
+					{Table: "diff_products", Item: "category_id", Database: "missing", Model: eng.intType},
+					{Table: "diff_products", Item: "legacy_code", Database: legacyType, Model: "not in model"},
+					{Table: "diff_products", Item: "diff_products_name_unique", Database: "missing", Model: "unique index"},
+					{Table: "diff_products", Item: "diff_products_legacy_code_unique", Database: "unique index", Model: "not in model"},
+					{Table: "diff_orders", Item: "table", Database: "missing", Model: "table"},
+					{Table: "diff_products_diff_tags", Item: "table", Database: "missing", Model: "table"},
 				}
 			}
+			if !reflect.DeepEqual(diffs, wantV2) {
+				t.Fatalf("Diff V1 vs V2 =\n%s\nwant:\n%s", data.FormatDiff(diffs), data.FormatDiff(wantV2))
+			}
 
-			// 3. Now start a fully synced app and verify Diff returns 0 differences and FormatDiff prints "The database matches the app's records.\n".
+			// 3. Nullability mismatches in BOTH directions (C2), migration drift cases (not in db.Migrate, changed steps, out-of-order, part-run), and structural relation drift (I1 & C3):
+			t.Run("nullability both directions and migration drift", func(t *testing.T) {
+				nVars := eng.vars(t)
+				type priceNull struct {
+					data.Record
+					Price *float64 `json:"price"`
+				}
+				type priceNotNull struct {
+					data.Record
+					Price float64 `json:"price"`
+				}
+				// Start with nullable price (*float64) and two applied migrations m1, m2.
+				m1 := data.Migration{Name: "m1", Steps: []data.Step{data.DropColumn("null_items", "old1")}}
+				m2 := data.Migration{Name: "m2", Steps: []data.Step{data.DropColumn("null_items", "old2")}}
+				cN1 := warptest.New(t, nVars, data.Module(), moduleFunc{"n", func(app *warp.App) {
+					db := data.For(app)
+					db.Migrate(m1, m2)
+					data.NewStore[priceNull](db, "null_items")
+				}})
+				cN1.App.Stop(ctx)
+
+				// Inspect with non-nullable price (float64), m1 edited, m2 omitted:
+				appToNotNull := warp.New(warp.ConfigFrom(nVars))
+				appToNotNull.Use(data.Module(), moduleFunc{"n", func(app *warp.App) {
+					db := data.For(app)
+					db.Migrate(data.Migration{Name: "m1", Steps: []data.Step{data.DropColumn("null_items", "different")}})
+					data.NewStore[priceNotNull](db, "null_items")
+				}})
+				gotN1, err := data.For(appToNotNull).Diff(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantN1 := []data.Difference{
+					{Table: "_warp_migrations", Item: "m1", Database: "changed steps", Model: "migration"},
+					{Table: "_warp_migrations", Item: "m2", Database: "applied", Model: "not in db.Migrate"},
+					{Table: "null_items", Item: "price", Database: eng.floatType, Model: eng.floatType + " NOT NULL"},
+				}
+				if !reflect.DeepEqual(gotN1, wantN1) {
+					t.Fatalf("Diff nullable DB vs non-nullable model =\n%+v\nwant\n%+v", gotN1, wantN1)
+				}
+
+				// Inspect with m2, m1 out of order:
+				appOutOrder := warp.New(warp.ConfigFrom(nVars))
+				appOutOrder.Use(data.Module(), moduleFunc{"n", func(app *warp.App) {
+					db := data.For(app)
+					db.Migrate(m2, m1)
+					data.NewStore[priceNull](db, "null_items")
+				}})
+				gotOrder, err := data.For(appOutOrder).Diff(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantOrder := []data.Difference{
+					{Table: "_warp_migrations", Item: "m1", Database: "applied #1", Model: "listed #2 in db.Migrate"},
+					{Table: "_warp_migrations", Item: "m2", Database: "applied #2", Model: "listed #1 in db.Migrate"},
+				}
+				if !reflect.DeepEqual(gotOrder, wantOrder) {
+					t.Fatalf("Diff out-of-order migrations =\n%+v\nwant\n%+v", gotOrder, wantOrder)
+				}
+
+				// Opposite nullability direction: start with non-nullable price (float64) and inspect with nullable (*float64).
+				nVars2 := eng.vars(t)
+				cN2 := warptest.New(t, nVars2, data.Module(), moduleFunc{"n", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[priceNotNull](db, "null_items")
+				}})
+				cN2.App.Stop(ctx)
+				appToNull := warp.New(warp.ConfigFrom(nVars2))
+				appToNull.Use(data.Module(), moduleFunc{"n", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[priceNull](db, "null_items")
+				}})
+				gotN2, err := data.For(appToNull).Diff(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantN2 := []data.Difference{
+					{Table: "null_items", Item: "price", Database: eng.floatType + " NOT NULL", Model: eng.floatType},
+				}
+				if !reflect.DeepEqual(gotN2, wantN2) {
+					t.Fatalf("Diff non-nullable DB vs nullable model =\n%+v\nwant\n%+v", gotN2, wantN2)
+				}
+			})
+
+			// 4. Structural relation checks (I1 & C3): belongs_to missing FK, extra FK, join table column types/nullability/FKs/unique/extra NOT NULL col, and MySQL deleted_flag & collation.
+			t.Run("structural relation and join table drift", func(t *testing.T) {
+				relVars := eng.vars(t)
+				type relPlainProd struct {
+					data.Record
+					Name       string `json:"name" warp:"required,unique"`
+					CategoryID *int64 `json:"category_id"`
+				}
+				type relFKProd struct {
+					data.Record
+					Name       string  `json:"name" warp:"required,unique"`
+					CategoryID *int64  `json:"category_id" data:"belongs_to=diff_categories"`
+					TagIDs     []int64 `json:"tag_ids" data:"many_to_many=diff_tags"`
+				}
+				// Start with plain *int64 category_id (no FK) and no join table:
+				cR1 := warptest.New(t, relVars, data.Module(), moduleFunc{"r", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffCategory](db, "diff_categories")
+					data.NewStore[diffTag](db, "diff_tags")
+					data.NewStore[relPlainProd](db, "diff_products")
+				}})
+				// Create a broken join table diff_products_diff_tags with nullable VARCHAR(32) columns, no FKs, no unique index, and an extra NOT NULL column with no default!
+				dbR1 := data.For(cR1.App)
+				if _, err := dbR1.Exec(ctx, "CREATE TABLE diff_products_diff_tags (diff_product_id VARCHAR(32), diff_tag_id VARCHAR(32), bad_extra VARCHAR(16) NOT NULL)"); err != nil {
+					t.Fatal(err)
+				}
+				cR1.App.Stop(ctx)
+
+				appRelFK := warp.New(warp.ConfigFrom(relVars))
+				appRelFK.Use(data.Module(), moduleFunc{"r", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffCategory](db, "diff_categories")
+					data.NewStore[diffTag](db, "diff_tags")
+					data.NewStore[relFKProd](db, "diff_products")
+				}})
+				relDiffs, err := data.For(appRelFK).Diff(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				vc32 := "VARCHAR(32)"
+				vc16 := "VARCHAR(16)"
+				if eng.name == "postgres" {
+					vc32 = "CHARACTER VARYING(32)"
+					vc16 = "CHARACTER VARYING(16)"
+				}
+				wantRelDiffs := []data.Difference{
+					{Table: "diff_products", Item: "category_id", Database: "no foreign key", Model: "REFERENCES diff_categories (id) ON DELETE RESTRICT"},
+					{Table: "diff_products_diff_tags", Item: "diff_product_id", Database: vc32, Model: eng.intType + " NOT NULL"},
+					{Table: "diff_products_diff_tags", Item: "diff_tag_id", Database: vc32, Model: eng.intType + " NOT NULL"},
+					{Table: "diff_products_diff_tags", Item: "bad_extra", Database: vc16 + " NOT NULL", Model: "not in model"},
+					{Table: "diff_products_diff_tags", Item: "diff_product_id", Database: "no foreign key", Model: "REFERENCES diff_products (id) ON DELETE CASCADE"},
+					{Table: "diff_products_diff_tags", Item: "diff_tag_id", Database: "no foreign key", Model: "REFERENCES diff_tags (id) ON DELETE CASCADE"},
+					{Table: "diff_products_diff_tags", Item: "diff_products_diff_tags_unique", Database: "missing", Model: "unique index"},
+				}
+				if !reflect.DeepEqual(relDiffs, wantRelDiffs) {
+					t.Fatalf("Diff structural relation drift =\n%s\nwant:\n%s", data.FormatDiff(relDiffs), data.FormatDiff(wantRelDiffs))
+				}
+
+				// Now start a valid FK app on a fresh DB, then inspect with relPlainProd (extra FK in DB that model no longer has):
+				relVars2 := eng.vars(t)
+				cR2 := warptest.New(t, relVars2, data.Module(), moduleFunc{"r", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffCategory](db, "diff_categories")
+					data.NewStore[diffTag](db, "diff_tags")
+					data.NewStore[relFKProd](db, "diff_products")
+				}})
+				cR2.App.Stop(ctx)
+				appPlain := warp.New(warp.ConfigFrom(relVars2))
+				appPlain.Use(data.Module(), moduleFunc{"r", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffCategory](db, "diff_categories")
+					data.NewStore[diffTag](db, "diff_tags")
+					data.NewStore[relPlainProd](db, "diff_products")
+				}})
+				extraFKDiffs, err := data.For(appPlain).Diff(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantExtraFK := []data.Difference{
+					{Table: "diff_products", Item: "category_id", Database: "REFERENCES diff_categories (id) ON DELETE RESTRICT", Model: "no foreign key"},
+				}
+				if !reflect.DeepEqual(extraFKDiffs, wantExtraFK) {
+					t.Fatalf("Diff extra FK in DB =\n%+v\nwant\n%+v", extraFKDiffs, wantExtraFK)
+				}
+
+				if eng.name == "mysql" {
+					// On MySQL: test missing deleted_flag on a SoftRecord table, wrong collation on a text column, and part-run migration ("step 1 of 2").
+					myVars := eng.vars(t)
+					type softItem struct {
+						data.SoftRecord
+						Name string `json:"name" warp:"required,unique"`
+					}
+					cMy := warptest.New(t, myVars, data.Module(), moduleFunc{"m", func(app *warp.App) {
+						db := data.For(app)
+						data.NewStore[diffCategory](db, "soft_items")
+					}})
+					dbMy := data.For(cMy.App)
+					if _, err := dbMy.Exec(ctx, "ALTER TABLE `soft_items` MODIFY `name` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL DEFAULT ''"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := dbMy.Exec(ctx, "CREATE TABLE `_warp_migrations` (`seq` INTEGER NOT NULL, `name` VARCHAR(255) PRIMARY KEY, `applied_at` DATETIME(6) NOT NULL, `steps_done` INTEGER NOT NULL DEFAULT 0, `steps_total` INTEGER NOT NULL DEFAULT 0, `digest` TEXT NOT NULL, `in_flight` TEXT NOT NULL, `baseline` TINYINT(1) NOT NULL DEFAULT 0)"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := dbMy.Exec(ctx, "INSERT INTO `_warp_migrations` (`seq`, `name`, `applied_at`, `steps_done`, `steps_total`, `digest`, `in_flight`, `baseline`) VALUES (1, '2026_01_part', '2026-01-01 00:00:00', 1, 2, '', '', 0)"); err != nil {
+						t.Fatal(err)
+					}
+					cMy.App.Stop(ctx)
+
+					appMySoft := warp.New(warp.ConfigFrom(myVars))
+					appMySoft.Use(data.Module(), moduleFunc{"m", func(app *warp.App) {
+						db := data.For(app)
+						db.Migrate(data.Migration{
+							Name: "2026_01_part",
+							Steps: []data.Step{
+								data.DropColumn("soft_items", "c1"),
+								data.DropColumn("soft_items", "c2"),
+							},
+						})
+						data.NewStore[softItem](db, "soft_items")
+					}})
+					myDiffs, err := data.For(appMySoft).Diff(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					wantMyDiffs := []data.Difference{
+						{Table: "_warp_migrations", Item: "2026_01_part", Database: "step 1 of 2", Model: "migration"},
+						{Table: "soft_items", Item: "deleted_at", Database: "missing", Model: "DATETIME(6)"},
+						{Table: "soft_items", Item: "name", Database: "COLLATE utf8mb4_general_ci", Model: "COLLATE utf8mb4_0900_bin"},
+						{Table: "soft_items", Item: "deleted_flag", Database: "missing", Model: "TINYINT GENERATED ALWAYS AS (IF(`deleted_at` IS NULL, 0, NULL)) VIRTUAL"},
+						{Table: "soft_items", Item: "soft_items_name_unique", Database: "index on (name)", Model: "unique index"},
+					}
+					if !reflect.DeepEqual(myDiffs, wantMyDiffs) {
+						t.Fatalf("Diff MySQL soft_items/collation/part-run =\n%s\nwant:\n%s", data.FormatDiff(myDiffs), data.FormatDiff(wantMyDiffs))
+					}
+				}
+			})
+
+			// 5. Start a fully synced app and verify Diff returns 0 differences and FormatDiff prints "The database matches the app's records.\n".
 			syncedVars := eng.vars(t)
 			cSynced := warptest.New(t, syncedVars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
 				db := data.For(app)

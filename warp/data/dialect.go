@@ -816,6 +816,65 @@ func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string, er
 	return dsn, path, false, notes, nil
 }
 
+// readOnlyDSN builds an SQLite DSN for read-only schema inspection (db.Diff and
+// weft db) without _journal_mode, _txlock, or _foreign_keys so opening an
+// existing database never modifies its journal header or creates -wal/-shm
+// files on a DELETE-mode database.
+func (sqlite) readOnlyDSN(url string) (dsn, file string, memory bool) {
+	path, query, _ := strings.Cut(url, "?")
+	var kept []string
+	wait := busyTimeout
+	for part := range strings.SplitSeq(query, "&") {
+		if part == "" {
+			continue
+		}
+		key, value, _ := strings.Cut(part, "=")
+		if unescaped, err := neturl.QueryUnescape(key); err == nil {
+			key = unescaped
+		}
+		if unescaped, err := neturl.QueryUnescape(value); err == nil {
+			value = unescaped
+		}
+		if _, ok := ownSettings[key]; ok || strings.EqualFold(key, "mode") || strings.EqualFold(key, "_txlock") {
+			continue
+		}
+		given, isBusy := value, slices.Contains(busyKeys, key)
+		if key == "_pragma" {
+			given, isBusy = pragmaBusy(value)
+			if !isBusy {
+				low := strings.ToLower(value)
+				if strings.Contains(low, "journal_mode") || strings.Contains(low, "locking_mode") || strings.Contains(low, "foreign_keys") {
+					continue
+				}
+			}
+		}
+		if isBusy {
+			if n, ok := waitOf(given); ok {
+				wait = max(wait, min(n, maxBusyTimeout))
+			}
+			continue
+		}
+		kept = append(kept, part)
+	}
+	values := "&" + query + "&"
+	if path == ":memory:" || path == "file::memory:" || path == "file:" || path == "" || strings.Contains(values, "&mode=memory&") {
+		kept = append(kept, "_busy_timeout="+strconv.Itoa(wait))
+		return path + "?" + strings.Join(kept, "&"), "", true
+	}
+	filePath := path
+	if rest, ok := strings.CutPrefix(path, "file:"); ok {
+		filePath = strings.TrimPrefix(rest, "//")
+		if unescaped, err := neturl.PathUnescape(filePath); err == nil {
+			filePath = unescaped
+		}
+		filePath = uriFile(filePath, runtime.GOOS == "windows")
+	} else {
+		path = "file:" + path
+	}
+	kept = append([]string{"mode=ro", "_busy_timeout=" + strconv.Itoa(wait)}, kept...)
+	return path + "?" + strings.Join(kept, "&"), filePath, false
+}
+
 // uriFile is the file a file: URI's path names. On Windows SQLite reads a
 // path that starts with a drive after its slash, /C:/srv/app.db, as that
 // drive's, C:/srv/app.db, so Warp makes that file's folder and not \C:\srv.
