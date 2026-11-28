@@ -173,6 +173,40 @@ SELECT DISTINCT INDEX_NAME
 	return names, rows.Err()
 }
 
+func (mysql) foreignKeys(ctx context.Context, q querier, table string) (map[string]string, error) {
+	const query = `
+SELECT COLUMN_NAME, REFERENCED_TABLE_NAME
+  FROM information_schema.KEY_COLUMN_USAGE
+ WHERE TABLE_SCHEMA = DATABASE()
+   AND TABLE_NAME = ?
+   AND REFERENCED_TABLE_NAME IS NOT NULL
+   AND REFERENCED_COLUMN_NAME = 'id'`
+	rows, err := q.QueryContext(ctx, query, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	fks := map[string]string{}
+	for rows.Next() {
+		var col, target string
+		if err := rows.Scan(&col, &target); err != nil {
+			return nil, err
+		}
+		fks[col] = target
+	}
+	return fks, rows.Err()
+}
+
+func (mysql) foreignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Error 1451") ||
+		strings.Contains(msg, "Error 1452") ||
+		strings.Contains(msg, "a foreign key constraint fails")
+}
+
 func (mysql) index(ctx context.Context, q querier, name string) (indexInfo, bool, error) {
 	var info indexInfo
 	const query = `

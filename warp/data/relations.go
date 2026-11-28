@@ -158,9 +158,10 @@ func (s *Store[T]) All(ctx context.Context, q AllQuery) ([]Ref, error) {
 	}
 	var sqlText string
 	if titleCol != nil {
-		sqlText = "SELECT " + d.quote("id") + ", " + d.quote(titleCol.name) +
+		titleExpr := "COALESCE(" + d.quote(titleCol.name) + ", '')"
+		sqlText = "SELECT " + d.quote("id") + ", " + titleExpr +
 			" FROM " + d.quote(s.t.name) + where +
-			" ORDER BY " + d.quote(titleCol.name) + " ASC, " + d.quote("id") + " ASC" +
+			" ORDER BY " + titleExpr + " ASC, " + d.quote("id") + " ASC" +
 			" LIMIT " + strconv.Itoa(maxAllRecords+1)
 	} else {
 		sqlText = "SELECT " + d.quote("id") +
@@ -396,7 +397,7 @@ func fetchRefsByIDs(ctx context.Context, db *DB, q querier, d dialect, targetNam
 	}
 	var sqlText string
 	if titleColName != "" {
-		sqlText = "SELECT " + d.quote("id") + ", " + d.quote(titleColName) + " FROM " + d.quote(targetName) + where
+		sqlText = "SELECT " + d.quote("id") + ", COALESCE(" + d.quote(titleColName) + ", '') FROM " + d.quote(targetName) + where
 	} else {
 		sqlText = "SELECT " + d.quote("id") + " FROM " + d.quote(targetName) + where
 	}
@@ -592,6 +593,16 @@ func (db *DB) validateRelationTargets() {
 		for _, rel := range t.belongsTo {
 			if target := byName[rel.target]; target != nil {
 				db.checkTitle(target)
+				if t.soft && !target.soft {
+					if t.softParentReported == nil {
+						t.softParentReported = map[string]bool{}
+					}
+					if !t.softParentReported[target.name] {
+						t.softParentReported[target.name] = true
+						db.app.Mistake("%s: %s embeds data.SoftRecord and belongs_to %s (%s), which does not; make %s embed data.SoftRecord too, or make %s embed data.Record.",
+							t.name, t.model, target.name, target.model, target.model, t.model)
+					}
+				}
 			}
 		}
 		for _, rel := range t.manyToMany {

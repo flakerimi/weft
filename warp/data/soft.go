@@ -43,6 +43,12 @@ func (t *table) isOwnUniqueIndex(d dialect, info indexInfo, col string) bool {
 	return info.partial && slices.Equal(info.columns, []string{col})
 }
 
+// isOwnEarlierUniqueIndex reports whether info is a single-column non-partial
+// unique index Warp made for col before table t became a SoftRecord.
+func (t *table) isOwnEarlierUniqueIndex(info indexInfo, col string) bool {
+	return t.soft && info.table == t.name && info.unique && !info.partial && slices.Equal(info.columns, []string{col})
+}
+
 // ownUniqueColumn reports the column name if name and info are a unique index
 // Warp made on table t under dialect d.
 func (t *table) ownUniqueColumn(d dialect, name string, info indexInfo) (string, bool) {

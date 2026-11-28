@@ -45,6 +45,12 @@ type dialect interface {
 	// madeIndexes lists the names of the indexes on table that were made by
 	// CREATE INDEX, not by a constraint of the table's own.
 	madeIndexes(ctx context.Context, q querier, table string) ([]string, error)
+	// foreignKeys reads the foreign keys on table, keyed by column name,
+	// mapping to the target table's name.
+	foreignKeys(ctx context.Context, q querier, table string) (map[string]string, error)
+	// foreignKeyViolation reports whether err is a foreign-key constraint
+	// violation from the database engine.
+	foreignKeyViolation(err error) bool
 	// uniqueColumn reports the column of table whose unique index err
 	// violates.
 	uniqueColumn(err error, table string) (string, bool)
@@ -212,6 +218,39 @@ func (sqlite) madeIndexes(ctx context.Context, q querier, table string) ([]strin
 		names = append(names, name)
 	}
 	return names, rows.Err()
+}
+
+func (sqlite) foreignKeys(ctx context.Context, q querier, table string) (map[string]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT "from", "table" FROM pragma_foreign_key_list(?)`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	fks := map[string]string{}
+	for rows.Next() {
+		var from, target string
+		if err := rows.Scan(&from, &target); err != nil {
+			return nil, err
+		}
+		fks[from] = target
+	}
+	return fks, rows.Err()
+}
+
+func (sqlite) foreignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) {
+		switch coded.Code() {
+		case 787:
+			return true
+		case 1811:
+			return strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
+		}
+	}
+	return strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
 }
 
 func (sqlite) index(ctx context.Context, q querier, name string) (indexInfo, bool, error) {

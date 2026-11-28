@@ -55,7 +55,8 @@ type table struct {
 	belongsTo       []*belongsToRel
 	manyToMany      []*manyToManyRel
 	hasMany         []*hasManyRel
-	noTitleReported bool
+	noTitleReported    bool
+	softParentReported map[string]bool
 }
 
 var (
@@ -77,13 +78,46 @@ func suggestTable(name string) string {
 	return s
 }
 
-// singular is a table's name for one record: ies -> y, else without a trailing s.
+// irregularPlurals maps irregular plural nouns to their singulars, matching
+// weft scaffold's irregular plural table.
+var irregularPlurals = map[string]string{
+	"people":      "person",
+	"children":    "child",
+	"men":         "man",
+	"women":       "woman",
+	"quizzes":     "quiz",
+	"leaves":      "leaf",
+	"knives":      "knife",
+	"lives":       "life",
+	"wives":       "wife",
+	"wolves":      "wolf",
+	"series":      "series",
+	"news":        "news",
+	"equipment":   "equipment",
+	"species":     "species",
+	"information": "information",
+	"staff":       "staff",
+}
+
+// singular is a table's name for one record, reversing weft scaffold's
+// pluralOf on the last word of a snake_case table name.
 func singular(table string) string {
-	if len(table) > 3 && strings.HasSuffix(table, "ies") {
-		return table[:len(table)-3] + "y"
+	head, word := "", table
+	if i := strings.LastIndexByte(table, '_'); i >= 0 {
+		head, word = table[:i+1], table[i+1:]
 	}
-	if len(table) > 1 && strings.HasSuffix(table, "s") {
-		return table[:len(table)-1]
+	if s, ok := irregularPlurals[word]; ok {
+		return head + s
+	}
+	switch {
+	case len(word) > 3 && strings.HasSuffix(word, "ies"):
+		return head + word[:len(word)-3] + "y"
+	case len(word) > 3 && (strings.HasSuffix(word, "ches") || strings.HasSuffix(word, "shes")):
+		return head + word[:len(word)-2]
+	case len(word) > 2 && (strings.HasSuffix(word, "ses") || strings.HasSuffix(word, "xes") || strings.HasSuffix(word, "zes")):
+		return head + word[:len(word)-2]
+	case len(word) > 1 && strings.HasSuffix(word, "s"):
+		return head + word[:len(word)-1]
 	}
 	return table
 }
@@ -271,6 +305,11 @@ func (t *table) definition(d dialect, c *column) string {
 
 func (t *table) fkConstraintSQL(d dialect, c *column) string {
 	return "FOREIGN KEY (" + d.quote(c.name) + ") REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
+}
+
+func (t *table) addForeignKeySQL(d dialect, c *column) string {
+	name := t.name + "_" + c.name + "_fkey"
+	return "ALTER TABLE " + d.quote(t.name) + " ADD CONSTRAINT " + d.quote(name) + " " + t.fkConstraintSQL(d, c)
 }
 
 func (t *table) createSQL(d dialect) string {
@@ -693,9 +732,17 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				}
 				steps = append(steps, step{t: t, sql: t.uniqueIndexSQL(d, c)})
 			case !t.isOwnUniqueIndex(d, info, c.name):
+				if t.isOwnEarlierUniqueIndex(info, c.name) {
+					steps = append(steps,
+						step{t: t, sql: d.dropIndexSQL(t.name, name)},
+						step{t: t, sql: t.uniqueIndexSQL(d, c)},
+					)
+					continue
+				}
 				return nil, fmt.Errorf("table %s has an index %s that does not cover column %s; rename or drop that index yourself, since Warp never changes one.", t.name, name, c.name)
 			}
 		}
+		var fks map[string]string
 		for _, c := range t.cols {
 			if len(have) > 0 && added[c] && !c.null && c.belongsTo != "" {
 				var n int
@@ -704,6 +751,35 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				}
 				if n > 0 {
 					return nil, fmt.Errorf("table %s has rows and gains belongs_to column %s, which is NOT NULL with no target id for the existing rows; make %s a pointer (*int64), or add the column and fill it in yourself before starting.", t.name, c.name, c.field)
+				}
+			}
+			if len(have) > 0 && !added[c] && c.belongsTo != "" {
+				if fks == nil {
+					fks, err = d.foreignKeys(ctx, tx, t.name)
+					if err != nil {
+						return nil, raw(err)
+					}
+				}
+				if fks[c.name] != c.belongsTo {
+					if _, isSq := d.(sqlite); isSq {
+						return nil, fmt.Errorf("table %s already has column %s without a foreign key to %s, and SQLite cannot add a foreign key to an existing column; rebuild the table in db.Migrate.",
+							t.name, c.name, c.belongsTo)
+					}
+					whereDangling := " WHERE " + d.quote(c.name) + " IS NOT NULL AND " + d.quote(c.name) + " NOT IN (SELECT " + d.quote("id") + " FROM " + d.quote(c.belongsTo) + ")"
+					var bad int
+					if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+d.quote(t.name)+whereDangling).Scan(&bad); err != nil {
+						return nil, raw(err)
+					}
+					if bad > 0 {
+						findSQL := "SELECT " + d.quote("id") + " FROM " + d.quote(t.name) + whereDangling
+						rowsWord, themWord := "rows", "those rows"
+						if bad == 1 {
+							rowsWord, themWord = "row", "the row"
+						}
+						return nil, fmt.Errorf("table %s has %d %s whose %s has no record in %s, so %s cannot belong_to %s; fix or delete %s (%s) before starting.",
+							t.name, bad, rowsWord, c.name, c.belongsTo, c.field, c.belongsTo, themWord, findSQL)
+					}
+					steps = append(steps, step{t: t, sql: t.addForeignKeySQL(d, c)})
 				}
 			}
 		}

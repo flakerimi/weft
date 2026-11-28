@@ -337,8 +337,9 @@ func (p Priced) Validate(ctx context.Context) error {
 // Stocked checks itself with a pointer receiver.
 type Stocked struct {
 	data.Record
-	Stock    int `json:"stock"`
-	Reserved int `json:"reserved"`
+	Name     string `json:"name"`
+	Stock    int    `json:"stock"`
+	Reserved int    `json:"reserved"`
 }
 
 func (s *Stocked) Validate(ctx context.Context) error {
@@ -532,12 +533,25 @@ func TestResourceMistakes(t *testing.T) {
 	if want := []string{`warp: plain: Plain does not embed data.Record; embed it, since a store needs an id and two times.`}; !reflect.DeepEqual(got, want) {
 		t.Errorf("a refused model: %q", got)
 	}
+
+	// S5: A model with no text field is refused by data.Resource at registration.
+	type NoText struct {
+		data.Record
+		Count int `json:"count"`
+	}
+	got, routes = mistakes(func(app *warp.App) {
+		data.Resource(app, "/counts", data.NewStore[NoText](data.For(app), "counts"))
+	})
+	if want := []string{`warp: counts: NoText has no text field to name its records in /all or a relation; add a string field, or tag one data:"title".`}; !reflect.DeepEqual(got, want) || len(routes) != 0 {
+		t.Errorf("model with no text field: %q, %d routes; want %q, 0 routes", got, len(routes), want)
+	}
 }
 
 // Raced checks that its sale is no more than its price, slowly, so that two
 // updates that were not one after the other would both pass.
 type Raced struct {
 	data.Record
+	Name  string  `json:"name"`
 	Price float64 `json:"price"`
 	Sale  float64 `json:"sale"`
 }

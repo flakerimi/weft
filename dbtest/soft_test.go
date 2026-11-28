@@ -106,6 +106,49 @@ func TestSoftDeleteAllEngines(t *testing.T) {
 	}
 }
 
+// S4: Turning an existing table with a unique field from data.Record into
+// data.SoftRecord replaces Warp's earlier full unique index with the
+// active-only unique index in the same startup migration.
+func TestMigrateHardUniqueTableToSoftRecordAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type HardV1 struct {
+			data.Record
+			Name string `json:"name" warp:"required,unique"`
+		}
+		var s1 *data.Store[HardV1]
+		c1 := warptest.New(t, vars, data.Module(), stores{"products", func(d *data.DB) {
+			s1 = data.NewStore[HardV1](d, "products")
+		}})
+		first := HardV1{Name: "Lamp"}
+		if err := s1.Create(ctx, &first); err != nil {
+			t.Fatal(err)
+		}
+		c1.App.Stop(ctx)
+
+		type SoftV2 struct {
+			data.SoftRecord
+			Name string `json:"name" warp:"required,unique"`
+		}
+		var s2 *data.Store[SoftV2]
+		warptest.New(t, vars, data.Module(), stores{"products", func(d *data.DB) {
+			s2 = data.NewStore[SoftV2](d, "products")
+		}})
+		// Active duplicate is still refused with 422 on name.
+		var we *warp.Error
+		if err := s2.Create(ctx, &SoftV2{Name: "Lamp"}); !errors.As(err, &we) || we.Status != 422 || we.Fields["name"] != "This is already taken." {
+			t.Fatalf("duplicate active Create after migration = %v", err)
+		}
+		// Soft-delete the V1 row, then creating a new active "Lamp" succeeds!
+		if err := s2.Delete(ctx, first.ID); err != nil {
+			t.Fatalf("soft Delete V1 row = %v", err)
+		}
+		second := SoftV2{Name: "Lamp"}
+		if err := s2.Create(ctx, &second); err != nil {
+			t.Fatalf("Create reusing soft-deleted name after V1->V2 migration = %v", err)
+		}
+	})
+}
+
 func quoteIdent(engine, name string) string {
 	if engine == "mysql" {
 		return "`" + name + "`"

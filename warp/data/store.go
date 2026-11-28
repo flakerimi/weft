@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/flakerimi/weft/warp"
@@ -85,13 +86,17 @@ func (s *Store[T]) notFound(id int64) error {
 	return warp.NotFound(fmt.Sprintf("No %s has id %d.", s.t.singular, id))
 }
 
-// taken turns a unique violation into a 422 on the field, and a busy
-// database into the 503; any other error is returned as it is.
+// taken turns a unique violation into a 422 on the field, a foreign-key
+// violation into a 409 Conflict, and a busy database into the 503; any other
+// error is returned as it is.
 func (s *Store[T]) taken(ctx context.Context, d dialect, err error) error {
 	if name, ok := d.uniqueColumn(err, s.name); ok {
 		if c := s.t.col(name); c != nil {
 			return warp.Invalid(map[string]string{c.name: "This is already taken."})
 		}
+	}
+	if d != nil && d.foreignKeyViolation(err) {
+		return warp.Conflict(fmt.Sprintf("This %s references a record that does not exist; check its related records and try again.", strings.ReplaceAll(s.t.singular, "_", " ")))
 	}
 	return unavailable(ctx, d, err)
 }
@@ -316,6 +321,9 @@ func (s *Store[T]) Delete(ctx context.Context, id int64) error {
 		res, err = q.ExecContext(ctx, s.t.deleteSQL(d), id)
 	}
 	if err != nil {
+		if d != nil && d.foreignKeyViolation(err) {
+			return warp.Conflict(fmt.Sprintf("This %s is still referenced by another record; delete or move that record first.", strings.ReplaceAll(s.t.singular, "_", " ")))
+		}
 		return unavailable(ctx, d, err)
 	}
 	n, err := res.RowsAffected()

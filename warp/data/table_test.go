@@ -114,7 +114,42 @@ func TestColumnsOf(t *testing.T) {
 }
 
 func TestSingular(t *testing.T) {
-	for name, want := range map[string]string{"products": "product", "categories": "category", "staff": "staff", "s": "s", "order_items": "order_item"} {
+	for name, want := range map[string]string{
+		"products":         "product",
+		"categories":       "category",
+		"order_categories": "order_category",
+		"order_items":      "order_item",
+		"people":           "person",
+		"sales_people":     "sales_person",
+		"children":         "child",
+		"men":              "man",
+		"women":            "woman",
+		"quizzes":          "quiz",
+		"leaves":           "leaf",
+		"knives":           "knife",
+		"lives":            "life",
+		"wives":            "wife",
+		"wolves":           "wolf",
+		"series":           "series",
+		"news":             "news",
+		"equipment":        "equipment",
+		"species":          "species",
+		"information":      "information",
+		"staff":            "staff",
+		"statuses":         "status",
+		"addresses":        "address",
+		"boxes":            "box",
+		"buses":            "bus",
+		"churches":         "church",
+		"wishes":           "wish",
+		"buzzes":           "buzz",
+		"line_items":       "line_item",
+		"days":             "day",
+		"keys":             "key",
+		"stories":          "story",
+		"notes":            "note",
+		"s":                "s",
+	} {
 		if got := singular(name); got != want {
 			t.Errorf("singular(%q) = %q, want %q", name, got, want)
 		}
@@ -651,6 +686,27 @@ func TestRelationsMistakesAndTitle(t *testing.T) {
 		!strings.Contains(got, "FOREIGN KEY (`category_id`) REFERENCES `categories` (`id`) ON DELETE RESTRICT") ||
 		!strings.Contains(got, "FOREIGN KEY (`brand_id`) REFERENCES `brands` (`id`) ON DELETE RESTRICT") {
 		t.Fatalf("mysql FK createSQL = %s", got)
+	}
+
+	// S2: A SoftRecord model that belongs_to a non-soft parent is refused at registration.
+	type HardParent struct {
+		Record
+		Name string `json:"name"`
+	}
+	type SoftChildOfHard struct {
+		SoftRecord
+		Name     string `json:"name"`
+		ParentID int64  `json:"parent_id" data:"belongs_to=parents"`
+	}
+	gotSoft := stores(t, func(db *DB) {
+		NewStore[HardParent](db, "parents")
+		NewStore[SoftChildOfHard](db, "children")
+	})
+	wantSoft := []string{
+		`warp: children: SoftChildOfHard embeds data.SoftRecord and belongs_to parents (HardParent), which does not; make HardParent embed data.SoftRecord too, or make SoftChildOfHard embed data.Record.`,
+	}
+	if !reflect.DeepEqual(gotSoft, wantSoft) {
+		t.Fatalf("soft child of hard parent:\n%s\nwant\n%s", strings.Join(gotSoft, "\n"), strings.Join(wantSoft, "\n"))
 	}
 }
 

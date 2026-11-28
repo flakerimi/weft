@@ -108,6 +108,9 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 	if store.t == nil {
 		return // the store reported its own mistake, which the routes would repeat
 	}
+	if !store.db.checkTitle(store.t) {
+		return
+	}
 	var cfg resourceConfig
 	for _, opt := range opts {
 		if opt != nil {
@@ -148,11 +151,9 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 	warp.Get(app, path, func(ctx context.Context, q Query) (List[T], error) {
 		return store.List(ctx, q)
 	}, options("list")...)
-	if store.t.titleColumn() != nil {
-		warp.Get(app, path+"/all", func(ctx context.Context, q AllQuery) ([]Ref, error) {
-			return store.All(ctx, q)
-		}, options("all")...)
-	}
+	warp.Get(app, path+"/all", func(ctx context.Context, q AllQuery) ([]Ref, error) {
+		return store.All(ctx, q)
+	}, options("all")...)
 	warp.Get(app, one, func(ctx context.Context, in ID) (T, error) {
 		return store.Get(ctx, in.ID)
 	}, options("show")...)

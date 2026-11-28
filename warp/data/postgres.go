@@ -169,6 +169,52 @@ SELECT ic.relname
 	return names, rows.Err()
 }
 
+func (postgres) foreignKeys(ctx context.Context, q querier, table string) (map[string]string, error) {
+	const query = `
+SELECT a.attname, ft.relname
+  FROM pg_catalog.pg_constraint con
+  JOIN pg_catalog.pg_class t ON t.oid = con.conrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+  JOIN pg_catalog.pg_class ft ON ft.oid = con.confrelid
+  JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = con.conkey[1]
+ WHERE n.nspname = current_schema()
+   AND t.relname = $1
+   AND con.contype = 'f'
+   AND array_length(con.conkey, 1) = 1`
+	rows, err := q.QueryContext(ctx, query, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	fks := map[string]string{}
+	for rows.Next() {
+		var col, target string
+		if err := rows.Scan(&col, &target); err != nil {
+			return nil, err
+		}
+		fks[col] = target
+	}
+	return fks, rows.Err()
+}
+
+func (postgres) foreignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sqlState interface{ SQLState() string }
+	if errors.As(err, &sqlState) {
+		switch sqlState.SQLState() {
+		case "23503", "23001":
+			return true
+		}
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLSTATE 23503") ||
+		strings.Contains(msg, "SQLSTATE 23001") ||
+		strings.Contains(msg, "violates foreign key constraint") ||
+		strings.Contains(msg, "violates RESTRICT setting of foreign key constraint")
+}
+
 func (postgres) index(ctx context.Context, q querier, name string) (indexInfo, bool, error) {
 	var info indexInfo
 	const metaQuery = `

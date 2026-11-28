@@ -529,3 +529,284 @@ func TestMigrateAddsBelongsToForeignKeyAllEngines(t *testing.T) {
 		}
 	})
 }
+
+// S1: Tagging an existing plain scalar column with belongs_to=<table>.
+// - On PostgreSQL and MySQL: refuses in one sentence with the dangling count
+//   and the SELECT query when existing rows break the constraint, and adds the
+//   FOREIGN KEY constraint when existing rows are valid.
+// - On SQLite: refuses in one sentence pointing to a db.Migrate table rebuild,
+//   since SQLite cannot add a foreign key to an existing column with ALTER TABLE.
+func TestMigrateExistingColumnGainsBelongsToAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type FBrand struct {
+			data.Record
+			Name string `json:"name"`
+		}
+		type V1Plain struct {
+			data.Record
+			Name    string `json:"name"`
+			BrandID int64  `json:"brand_id"`
+		}
+		var brands1 *data.Store[FBrand]
+		var prods1 *data.Store[V1Plain]
+		c1 := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			brands1 = data.NewStore[FBrand](db, "fbrands")
+			prods1 = data.NewStore[V1Plain](db, "products")
+		}})
+		acme := FBrand{Name: "Acme"}
+		if err := brands1.Create(ctx, &acme); err != nil {
+			t.Fatal(err)
+		}
+		dangling := V1Plain{Name: "Orphan", BrandID: 77}
+		if err := prods1.Create(ctx, &dangling); err != nil {
+			t.Fatal(err)
+		}
+		c1.App.Stop(ctx)
+
+		type V2BelongsTo struct {
+			data.Record
+			Name    string `json:"name"`
+			BrandID int64  `json:"brand_id" data:"belongs_to=fbrands"`
+		}
+		// 1. With a dangling row (BrandID=77), startup refuses on all three engines!
+		appDangling := warp.New(warp.ConfigFrom(vars))
+		appDangling.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			data.NewStore[FBrand](db, "fbrands")
+			data.NewStore[V2BelongsTo](db, "products")
+		}})
+		err := appDangling.Start(ctx)
+		if vars["DB_DRIVER"] == "sqlite" {
+			want := `warp: module "data" could not migrate: table products already has column brand_id without a foreign key to fbrands, and SQLite cannot add a foreign key to an existing column; rebuild the table in db.Migrate.`
+			if err == nil || err.Error() != want {
+				t.Fatalf("sqlite Start with existing column gaining belongs_to = %v\nwant %s", err, want)
+			}
+			return
+		}
+		q := `"products"`
+		fb := `"fbrands"`
+		col := `"brand_id"`
+		id := `"id"`
+		if vars["DB_DRIVER"] == "mysql" {
+			q, fb, col, id = "`products`", "`fbrands`", "`brand_id`", "`id`"
+		}
+		wantDangling := fmt.Sprintf(
+			`warp: module "data" could not migrate: table products has 1 row whose brand_id has no record in fbrands, so V2BelongsTo.BrandID cannot belong_to fbrands; fix or delete the row (SELECT %s FROM %s WHERE %s IS NOT NULL AND %s NOT IN (SELECT %s FROM %s)) before starting.`,
+			id, q, col, col, id, fb,
+		)
+		if err == nil || err.Error() != wantDangling {
+			t.Fatalf("%s Start with dangling row = %v\nwant %s", vars["DB_DRIVER"], err, wantDangling)
+		}
+
+		// 2. Fix the dangling row in V1 so it points to acme.ID, then start V2 on PG and MySQL:
+		// startup adds the FOREIGN KEY constraint, and a raw SQL DELETE of acme or raw SQL INSERT
+		// with a dangling brand_id is now refused by the database engine!
+		cFix := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			brands1 = data.NewStore[FBrand](db, "fbrands")
+			prods1 = data.NewStore[V1Plain](db, "products")
+		}})
+		if _, err := prods1.Update(ctx, dangling.ID, &V1Plain{BrandID: acme.ID}, []string{"brand_id"}); err != nil {
+			t.Fatal(err)
+		}
+		cFix.App.Stop(ctx)
+
+		c2 := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			data.NewStore[FBrand](db, "fbrands")
+			data.NewStore[V2BelongsTo](db, "products")
+		}})
+		db2 := data.For(c2.App)
+		delSQL := fmt.Sprintf("DELETE FROM %s WHERE %s = %d", fb, id, acme.ID)
+		if _, err := db2.Exec(ctx, delSQL); err == nil {
+			t.Fatalf("raw SQL DELETE of referenced parent after V1->V2 FK migration succeeded; want ON DELETE RESTRICT error")
+		}
+		insSQL := fmt.Sprintf("INSERT INTO %s (%s, %s) VALUES ('Bad', 88)", q, quoteIdent(vars["DB_DRIVER"], "name"), col)
+		if _, err := db2.Exec(ctx, insSQL); err == nil {
+			t.Fatalf("raw SQL INSERT with dangling brand_id after V1->V2 FK migration succeeded; want FK error")
+		}
+		c2.App.Stop(ctx)
+	})
+}
+
+// S2 backstop: If an unregistered or raw foreign-key constraint in the database
+// blocks a parent Delete or a child Create/Update with a native foreign-key
+// violation (SQLite 1811/787, PostgreSQL 23001/23503, MySQL 1451/1452), the
+// store maps it to a 409 Conflict with a one-sentence message rather than a raw 500.
+func TestForeignKeyViolationBackstopAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type Parent struct {
+			data.Record
+			Name string `json:"name"`
+		}
+		type ExtItem struct {
+			data.Record
+			ParentID int64  `json:"parent_id"`
+			Name     string `json:"name"`
+		}
+		var parents *data.Store[Parent]
+		var extStore *data.Store[ExtItem]
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"parents", func(app *warp.App) {
+			db := data.For(app)
+			parents = data.NewStore[Parent](db, "parents")
+			extStore = data.NewStore[ExtItem](db, "ext_items")
+			data.Resource(app, "/parents", parents)
+			data.Resource(app, "/ext-items", extStore)
+		}})
+		p := Parent{Name: "Maker"}
+		if err := parents.Create(ctx, &p); err != nil {
+			t.Fatal(err)
+		}
+		db := data.For(c.App)
+		// Add a raw database-level FOREIGN KEY constraint on ext_items.parent_id -> parents.id
+		// ON DELETE RESTRICT that Warp does not know about, and insert a child row pointing to p.ID.
+		switch vars["DB_DRIVER"] {
+		case "sqlite":
+			for _, stmt := range []string{
+				`DROP TABLE "ext_items"`,
+				`CREATE TABLE "ext_items" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '', "parent_id" INTEGER NOT NULL REFERENCES "parents" ("id") ON DELETE RESTRICT, "name" TEXT NOT NULL DEFAULT '')`,
+			} {
+				if _, err := db.Exec(ctx, stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+		case "postgres":
+			if _, err := db.Exec(ctx, `ALTER TABLE "ext_items" ADD CONSTRAINT "ext_items_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "parents" ("id") ON DELETE RESTRICT`); err != nil {
+				t.Fatal(err)
+			}
+		case "mysql":
+			if _, err := db.Exec(ctx, "ALTER TABLE `ext_items` ADD CONSTRAINT `ext_items_parent_id_fkey` FOREIGN KEY (`parent_id`) REFERENCES `parents` (`id`) ON DELETE RESTRICT"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		child := ExtItem{ParentID: p.ID, Name: "ValidChild"}
+		if err := extStore.Create(ctx, &child); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Deleting the parent via HTTP DELETE hits the real database ON DELETE RESTRICT
+		// (SQLite 1811, PostgreSQL 23001, MySQL 1451) and answers 409 Conflict!
+		wantMsg := "This parent is still referenced by another record; delete or move that record first."
+		if e := c.Delete(fmt.Sprintf("/api/parents/%d", p.ID)).Want(http.StatusConflict).Error(); e.Message != wantMsg {
+			t.Fatalf("DELETE parent blocked by DB FK = %+v, want 409 %q", e, wantMsg)
+		}
+
+		// 2. Inserting a child with a missing parent_id hits the real database FK check
+		// (SQLite 787, PostgreSQL 23503, MySQL 1452) and answers 409 Conflict!
+		wantInsMsg := "This ext item references a record that does not exist; check its related records and try again."
+		if e := c.Post("/api/ext-items", map[string]any{"parent_id": 99999, "name": "Dangling"}).Want(http.StatusConflict).Error(); e.Message != wantInsMsg {
+			t.Fatalf("POST child blocked by DB FK = %+v, want 409 %q", e, wantInsMsg)
+		}
+
+		// 3. On SQLite, a non-foreign-key trigger constraint (which also uses extended
+		// code 1811, SQLITE_CONSTRAINT_TRIGGER) is NOT mis-mapped to the foreign-key 409!
+		if vars["DB_DRIVER"] == "sqlite" {
+			if _, err := db.Exec(ctx, `CREATE TRIGGER "parents_no_delete_2" BEFORE DELETE ON "parents" WHEN OLD."name" = 'Protected' BEGIN SELECT RAISE(ABORT, 'custom trigger refusal'); END`); err != nil {
+				t.Fatal(err)
+			}
+			p2 := Parent{Name: "Protected"}
+			if err := parents.Create(ctx, &p2); err != nil {
+				t.Fatal(err)
+			}
+			err := parents.Delete(ctx, p2.ID)
+			var we *warp.Error
+			if err == nil || errors.As(err, &we) {
+				t.Fatalf("sqlite non-FK trigger 1811 returned %v (warp.Error=%v), want raw trigger error", err, we)
+			}
+		}
+	})
+}
+
+// S3: A nullable *string title that is NULL in the database coalesces to ""
+// in Store.All (/all), in belongs_to relation summaries (*data.Ref), and in
+// /all's ORDER BY (so NULL titles sort first, before non-empty titles, on all
+// three engines including PostgreSQL).
+func TestNullTitleInAllAndRelationSummariesAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type OptCat struct {
+			data.Record
+			Name *string `json:"name" data:"search"`
+		}
+		type OptChild struct {
+			data.Record
+			Title      string    `json:"title"`
+			CategoryID int64     `json:"category_id" data:"belongs_to=opt_cats"`
+			Category   *data.Ref `json:"category,omitempty" warp:"readonly"`
+		}
+		var cats *data.Store[OptCat]
+		var children *data.Store[OptChild]
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			cats = data.NewStore[OptCat](db, "opt_cats")
+			children = data.NewStore[OptChild](db, "opt_children")
+			data.Resource(app, "/opt-cats", cats)
+			data.Resource(app, "/opt-children", children)
+		}})
+
+		alpha := "Alpha"
+		catB := OptCat{Name: &alpha}
+		if err := cats.Create(ctx, &catB); err != nil {
+			t.Fatal(err)
+		}
+		catNull := OptCat{Name: nil}
+		if err := cats.Create(ctx, &catNull); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. GET /api/opt-cats/all succeeds (200) and orders COALESCE(name, '') ASC, id ASC,
+		// so the NULL title (Name: "") comes before "Alpha" on all three engines!
+		var allRefs []data.Ref
+		c.Get("/api/opt-cats/all").Want(200).JSON(&allRefs)
+		wantAll := []data.Ref{
+			{ID: catNull.ID, Name: ""},
+			{ID: catB.ID, Name: "Alpha"},
+		}
+		if !reflect.DeepEqual(allRefs, wantAll) {
+			t.Fatalf("GET /api/opt-cats/all = %+v, want %+v", allRefs, wantAll)
+		}
+
+		// 2. Creating a child pointing at the NULL-title parent succeeds (201) and
+		// populates Category with {ID: catNull.ID, Name: ""}.
+		var child OptChild
+		c.Post("/api/opt-children", map[string]any{
+			"title":       "Widget",
+			"category_id": catNull.ID,
+		}).Want(201).JSON(&child)
+		if child.Category == nil || *child.Category != (data.Ref{ID: catNull.ID, Name: ""}) {
+			t.Fatalf("Create child under NULL-title parent: Category = %+v", child.Category)
+		}
+
+		// 3. Get and List also populate Category with Name: "".
+		got, err := children.Get(ctx, child.ID)
+		if err != nil || got.Category == nil || *got.Category != (data.Ref{ID: catNull.ID, Name: ""}) {
+			t.Fatalf("Get child under NULL-title parent = %+v, %v", got, err)
+		}
+	})
+}
+
+// S7: A missing belongs_to target on an irregular plural table (e.g. "children"
+// or "people") uses its true singular ("No child has id 1.", "No person has id 1.").
+func TestBelongsToIrregularSingularMessageAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type Child struct {
+			data.Record
+			Name string `json:"name"`
+		}
+		type Toy struct {
+			data.Record
+			Name    string `json:"name"`
+			ChildID int64  `json:"child_id" data:"belongs_to=children"`
+		}
+		c := warptest.New(t, vars, data.Module(), moduleFunc{"toys", func(app *warp.App) {
+			db := data.For(app)
+			data.NewStore[Child](db, "children")
+			toys := data.NewStore[Toy](db, "toys")
+			data.Resource(app, "/toys", toys)
+		}})
+		if e := c.Post("/api/toys", map[string]any{"name": "Blocks", "child_id": 1}).Want(422).Error(); e.Fields["child_id"] != "No child has id 1." {
+			t.Fatalf("irregular singular 422 = %+v", e)
+		}
+	})
+}
+
