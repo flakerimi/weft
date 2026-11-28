@@ -23,9 +23,9 @@ func main() {
 ```
 
 - `dist` embeds `web/dist`, nil under `-tags dev` (`weft dev`); until the first `weft build` it is an empty marker a binary refuses to start on.
-- `app/modules.go` lists the modules in the order they start; a new one is `app/<name>/` with a `Module()`, added there.
-- A module is `Name() string` and `Register(app *warp.App) error`, and may add `Migrate`, `Start` and `Stop(ctx) error`: in order before serving, stop in reverse after.
-- `go.mod` requires Warp (`github.com/flakerimi/weft`) at the release's tag, from GitHub; `weft upgrade` moves it. Never edit `.weft/`.
+- `app/modules.go` lists modules in start order; a new one is `app/<name>/` with `Module()`, added there.
+- A module is `Name() string` and `Register(app *warp.App) error`, plus optional `Migrate`, `Start` and `Stop(ctx) error`.
+- `go.mod` requires `github.com/flakerimi/weft` at the release's tag; `weft upgrade` moves it. Never edit `.weft/`.
 
 ## Typed routes
 
@@ -44,24 +44,24 @@ func (module) Register(app *warp.App) error {
 ```
 
 - 200, `Post` 201, `warp.Status(200)` to change it; `warp.None` reads nothing, or answers 204.
-- Each exported input field takes one tag: `json` (the body: POST, PUT, PATCH only), `body:"json"` (the whole body, on one struct field), `query` (text, bool, numbers, a pointer to one, `[]string`, `map[string]string` for `filter[k]`) or `path` (`{name}`).
-- A body is `application/json` (else 415), with no field the input lacks (400).
-- Rules: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b`, `unique` (a `data` store checks it), `readonly` (never read). All rules but `required` pass an empty value; a non-nil pointer was sent. On `Patch` rules run only on sent fields (`warp.Sent`). A failure is 422. A `Validate(ctx) error` method checks across fields.
-- `GET /products` and `GET /products/{id}` are both named `products`: give each a `warp.Name`. A mistake is one sentence from `app.Err()`; `Serve` will not start.
-- `warp.Request(ctx)` is the request, `warp.ResponseHeader(ctx)` the answer's headers. `app.Handle("GET /export.csv", h)` mounts a plain handler; `app.Wrap(mw)` wraps every API request, `warp.With(mw)` one route.
+- Each exported input field takes one tag: `json` (body: POST, PUT, PATCH), `body:"json"` (whole body on one struct field), `query` (text, bool, numbers, pointer, `[]string`, `map[string]string` for `filter[k]`) or `path` (`{name}`).
+- Body is `application/json` (else 415), with no unknown field (400).
+- Rules: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b`, `unique` (`data` store checks it), `readonly` (never read). All rules but `required` pass an empty value. On `Patch` rules run only on sent fields (`warp.Sent`). Failure is 422. `Validate(ctx) error` checks across fields.
+- Give colliding routes (`GET /products` and `GET /products/{id}`) a `warp.Name`. Mistakes surface from `app.Err()`; `Serve` refuses to start.
+- `warp.Request(ctx)` is the request, `warp.ResponseHeader(ctx)` the answer headers. `app.Handle("GET /export.csv", h)` mounts a plain handler; `app.Wrap(mw)` wraps `/api`, `warp.With(mw)` one route.
 
 ## Errors and configuration
 
-Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `warp.BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooLarge`, `UnsupportedMedia`, `Invalid(fields)` (422), `TooMany` (429) or `Unavailable` (503); any other error is logged and answered 500 `internal`. `warp.WriteError` writes one from a plain handler.
+Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `warp.BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooLarge`, `UnsupportedMedia`, `Invalid(fields)` (422), `TooMany` (429) or `Unavailable` (503); any other error logs and answers 500 `internal`. `warp.WriteError` writes one from a plain handler.
 
-`warp.FromEnv()` reads `.env`, then the environment, which wins: `PORT` (8080), `HOST`, `MAX_BODY_MB` (1), `APP_URL`, `TRUST_PROXY` (`on` behind a proxy that ends TLS, else no HTTPS and one address for all), `TRUSTED_ORIGINS`. A non-GET `/api` request from another site is 403. Read your own keys with `app.Config().Get` and `On`.
+`warp.FromEnv()` reads `.env`, then the environment: `PORT` (8080), `HOST`, `MAX_BODY_MB` (1), `APP_URL`, `TRUST_PROXY` (`on` behind a TLS proxy), `TRUSTED_ORIGINS`. Cross-site non-GET `/api` is 403. Read keys with `app.Config().Get` and `On`.
 
 ## Data, login and types
 
-- `weft create` lists `data.Module()`, `auth.Module()` and `hello.Module()`, with SQLite (`DB_DRIVER`, `DB_URL` in `.env`; the driver in `main.go`). A model embeds `data.Record`; `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives five routes. `data:"sort,filter,search"` opens fields to `?sort=-price&q=lamp&filter[status]=live`.
-- `auth.Module()` after data: `AUTH_SECRET` (`weft create` writes one), `AUTH_OWNER_EMAIL`; the first start logs `<APP_URL>/setup#token=…`, the app's `/setup` page. `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
-- `weft scaffold item title done:bool` writes `app/items/` (model, routes, story test), its line in `app/modules.go` and the pages; `--api` for Go only. [Types](https://weft.base.al/docs/reference/scaffold).
-- `weft dev` and `weft build` run `weft gen`, which writes `web/.weft-types/api.ts`: `api.<module>.<name>()`, `ApiError`, and `schema` for `Form`.
+- `weft create` lists `data.Module()`, `auth.Module()` and `hello.Module()`, with SQLite by default (`DB_DRIVER=sqlite|postgres|mysql`, `DB_URL` in `.env`; import the driver in `main.go`). A model embeds `data.Record` (or `data.SoftRecord` for soft delete); `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives `list`, `all`, `show`, `create`, `update`, `remove`. `data:"sort,filter,search"` opens `?sort=-price&q=lamp&filter[status]=live`; `belongs_to=<table>`, `many_to_many=<table>` and `has_many=<table>` wire relations. `db.Migrate(...)` runs explicit rename/drop steps, and `weft db` diffs the live database against the models.
+- `auth.Module()` after data: `AUTH_SECRET`, `AUTH_OWNER_EMAIL`; first start logs `<APP_URL>/setup#token=…`. `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
+- `weft scaffold item title done:bool` writes `app/items/`, its line in `app/modules.go` and the pages; `--api` for Go only. [Types](https://weft.base.al/docs/reference/scaffold).
+- `weft dev` and `weft build` run `weft gen`, writing `web/.weft-types/api.ts`: `api.<module>.<name>()`, `ApiError`, and `schema` for `Form`.
 
 ## Testing a module
 
@@ -115,4 +115,4 @@ Build for the image's system; `.dockerignore`: `*`, `!myapp`.
 
 ## Not yet
 
-Planned, not built (https://weft.base.al/docs/coming-next): PostgreSQL, MySQL and relations; roles, registration, reset and `mail`; date fields in scaffolded pages; `storage`, `events` and `live`; `jobs`, `i18n`, `middleware`, `docs`; `weft deploy`.
+Planned, not built (https://weft.base.al/docs/coming-next): roles, registration, reset and `mail`; date fields in scaffolded pages; `storage`, `events` and `live`; `jobs`, `i18n`, `middleware`, `docs`; `weft deploy`.

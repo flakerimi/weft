@@ -17,6 +17,7 @@ Commands:
   build      build the pages, then the app's binary (-o <file>)
   catalog    list the components, print one (weft catalog <Name>) or search (--find)
   create     make an app (weft create <name>)
+  db         show how the database differs from the app's records
   dev        run the app, restarting Go when a .go file or .env changes (--port n)
   gen        write web/.weft-types/api.ts, the typed API client and form rules, from the app's Go
   routes     list the app's routes: method, path, module, name and permission
@@ -140,6 +141,18 @@ GET     /api/products/{id}  products  show    products:read
 POST    /api/products       products  create  products:create
 PATCH   /api/products/{id}  products  update  products:edit
 DELETE  /api/products/{id}  products  remove  products:delete
+```
+
+### weft db
+
+Compares the live database named by `DB_DRIVER` and `DB_URL` in `.env` against the app's registered stores, join tables and `db.Migrate` history, without changing anything in the database (for SQLite, if the database file does not exist yet, it reports the tables as missing without creating the file or folder). It builds the app with the `dev` tag and runs it with `WARP_DB_DIFF=1`. When the database matches, it prints `The database matches the app's records.` (exit 0); when differences exist, it prints a table and exits 1:
+
+```text
+TABLE     ITEM         DATABASE  MODEL
+products  price        TEXT      REAL
+products  sku          missing   TEXT NOT NULL
+products  legacy_code  TEXT      not in model
+orders    table        missing   table
 ```
 
 ### weft upgrade
