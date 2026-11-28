@@ -100,7 +100,9 @@ func (mysql) columns(ctx context.Context, q querier, table string) (map[string]c
 SELECT c.COLUMN_NAME,
        c.DATA_TYPE,
        c.COLUMN_TYPE,
+       COALESCE(c.CHARACTER_SET_NAME, ''),
        COALESCE(c.COLLATION_NAME, ''),
+       COALESCE(c.COLUMN_COMMENT, ''),
        c.IS_NULLABLE = 'NO',
        c.COLUMN_DEFAULT IS NOT NULL OR c.EXTRA LIKE '%auto_increment%',
        EXISTS (
@@ -131,7 +133,7 @@ SELECT c.COLUMN_NAME,
 	for rows.Next() {
 		var name, dataType, colType string
 		var info columnInfo
-		if err := rows.Scan(&name, &dataType, &colType, &info.collation, &info.notNull, &info.dflt, &info.pk, &info.unique); err != nil {
+		if err := rows.Scan(&name, &dataType, &colType, &info.charset, &info.collation, &info.comment, &info.notNull, &info.dflt, &info.pk, &info.unique); err != nil {
 			return nil, err
 		}
 		info.typ, info.rawType = normalizeMySQLType(dataType, colType)

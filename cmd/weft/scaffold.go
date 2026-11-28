@@ -73,6 +73,7 @@ type scaffoldField struct {
 	Required, Unique bool
 	Min, Max         string
 	TargetTable      string
+	HasManyFK        string
 }
 
 func (f scaffoldField) targetTable() string {
@@ -628,7 +629,11 @@ func (f scaffoldField) listTags() string {
 	case "many_to_many":
 		return "many_to_many=" + f.targetTable()
 	case "has_many":
-		return "has_many=" + f.targetTable()
+		tag := "has_many=" + f.targetTable()
+		if f.HasManyFK != "" {
+			tag += ":" + f.HasManyFK
+		}
+		return tag
 	case "string", "email", "url":
 		return "sort,search"
 	case "text":
@@ -1164,7 +1169,9 @@ func checkRelationTargets(appDir string, modulesSrc []byte, s *scaffoldSpec, r *
 			}
 			fld.TargetTable = target
 			r.Fields[i].TargetTable = target
-			resolveTargetSeeds(appDir, target, hasAuth, seenSeed, visitingSeed, &r.SeedOrder, r.TargetBodies)
+			if err := resolveTargetSeeds(appDir, target, hasAuth, seenSeed, visitingSeed, &r.SeedOrder, r.TargetBodies); err != nil {
+				return err
+			}
 		case "many_to_many":
 			sing := singularOf(fld.Name)
 			target, ok := resolveTarget(pluralOf(sing), sing)
@@ -1174,18 +1181,24 @@ func checkRelationTargets(appDir string, modulesSrc []byte, s *scaffoldSpec, r *
 			}
 			fld.TargetTable = target
 			r.Fields[i].TargetTable = target
-			resolveTargetSeeds(appDir, target, hasAuth, seenSeed, visitingSeed, &r.SeedOrder, r.TargetBodies)
+			if err := resolveTargetSeeds(appDir, target, hasAuth, seenSeed, visitingSeed, &r.SeedOrder, r.TargetBodies); err != nil {
+				return err
+			}
 		case "has_many":
 			sing := singularOf(fld.Name)
 			target, ok := resolveTarget(pluralOf(sing), sing)
 			fld.TargetTable = target
 			r.Fields[i].TargetTable = target
+			fkCol := s.Name + "_id"
+			if singularOf(s.Plural) != s.Name {
+				fld.HasManyFK = fkCol
+				r.Fields[i].HasManyFK = fkCol
+			}
 			line := fmt.Sprintf("%s %s `%s`", fld.goName(), fld.goType(), fld.tag())
 			if !ok {
 				return fmt.Errorf("field %q is has_many with %s, which app/modules.go does not list; scaffold %s without %s:has_many first, then run weft scaffold %s name:string %s:belongs_to, then add %s to app/%s/model.go.",
 					fld.Name, target, s.Name, fld.Name, singularOf(target), s.Name, line, s.Plural)
 			}
-			fkCol := s.Name + "_id"
 			if !childModelHasFK(appDir, target, fkCol) {
 				return fmt.Errorf("field %q is has_many with %s, and app/%s/model.go has no %s field; add %s:belongs_to to %s, or add %s to app/%s/model.go after %s has %s.",
 					fld.Name, target, target, fkCol, s.Name, singularOf(target), line, s.Plural, target, fkCol)
@@ -1193,6 +1206,25 @@ func checkRelationTargets(appDir string, modulesSrc []byte, s *scaffoldSpec, r *
 		}
 	}
 	return nil
+}
+
+func embedsDataRecord(st *ast.StructType) bool {
+	if st == nil || st.Fields == nil {
+		return false
+	}
+	for _, sf := range st.Fields.List {
+		if len(sf.Names) != 0 {
+			continue
+		}
+		sel, ok := sf.Type.(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		if x, ok := sel.X.(*ast.Ident); ok && x.Name == "data" && (sel.Sel.Name == "Record" || sel.Sel.Name == "SoftRecord") {
+			return true
+		}
+	}
+	return false
 }
 
 func inspectModelSingular(appDir, pkg string) string {
@@ -1216,7 +1248,7 @@ func inspectModelSingular(appDir, pkg string) string {
 			if !ok {
 				continue
 			}
-			if _, ok := ts.Type.(*ast.StructType); ok && ts.Name != nil {
+			if st, ok := ts.Type.(*ast.StructType); ok && ts.Name != nil && embedsDataRecord(st) {
 				return toSnakeCase(ts.Name.Name)
 			}
 		}
@@ -1248,31 +1280,37 @@ func childModelHasFK(appDir, target, fkCol string) bool {
 	return strings.Contains(string(src), `json:"`+fkCol+`"`)
 }
 
-func resolveTargetSeeds(appDir, target string, hasAuth bool, seen, visiting map[string]bool, order *[]string, bodies map[string]string) {
+func resolveTargetSeeds(appDir, target string, hasAuth bool, seen, visiting map[string]bool, order *[]string, bodies map[string]string) error {
 	if seen[target] || visiting[target] {
-		return
+		return nil
 	}
 	if target == "users" {
 		if hasAuth {
 			seen["users"] = true
 			*order = append(*order, "users")
 		}
-		return
+		return nil
 	}
 	visiting[target] = true
-	fields := parseTargetModelFields(appDir, target)
+	fields, err := parseTargetModelFields(appDir, target)
+	if err != nil {
+		return err
+	}
 	for _, sf := range fields {
 		if sf.Type == "belongs_to" && !sf.Null && sf.TargetTable != "" {
-			resolveTargetSeeds(appDir, sf.TargetTable, hasAuth, seen, visiting, order, bodies)
+			if err := resolveTargetSeeds(appDir, sf.TargetTable, hasAuth, seen, visiting, order, bodies); err != nil {
+				return err
+			}
 		}
 	}
 	delete(visiting, target)
 	if seen[target] {
-		return
+		return nil
 	}
 	seen[target] = true
 	*order = append(*order, target)
 	bodies[target] = buildTargetSampleBody(fields)
+	return nil
 }
 
 func buildTargetSampleBody(fields []scaffoldField) string {
@@ -1305,16 +1343,17 @@ func buildTargetSampleBody(fields []scaffoldField) string {
 	return "map[string]any{" + strings.Join(parts, ", ") + "}"
 }
 
-func parseTargetModelFields(appDir, target string) []scaffoldField {
+func parseTargetModelFields(appDir, target string) ([]scaffoldField, error) {
+	relPath := "app/" + target + "/model.go"
 	modelPath := filepath.Join(appDir, "app", target, "model.go")
 	src, err := os.ReadFile(modelPath)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, modelPath, src, parser.SkipObjectResolution)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	var out []scaffoldField
 	for _, d := range f.Decls {
@@ -1324,17 +1363,19 @@ func parseTargetModelFields(appDir, target string) []scaffoldField {
 		}
 		for _, sp := range gd.Specs {
 			ts, ok := sp.(*ast.TypeSpec)
-			if !ok {
+			if !ok || ts.Name == nil {
 				continue
 			}
 			st, ok := ts.Type.(*ast.StructType)
-			if !ok || st.Fields == nil {
+			if !ok || st.Fields == nil || !embedsDataRecord(st) {
 				continue
 			}
+			typeName := ts.Name.Name
 			for _, sf := range st.Fields.List {
 				if len(sf.Names) == 0 || sf.Tag == nil {
 					continue
 				}
+				goFieldName := sf.Names[0].Name
 				rawTag, err := strconv.Unquote(sf.Tag.Value)
 				if err != nil {
 					continue
@@ -1403,13 +1444,24 @@ func parseTargetModelFields(appDir, target string) []scaffoldField {
 						fld.Max = strings.TrimPrefix(part, "max=")
 					}
 				}
+				if fld.Required {
+					if fld.Type == "" {
+						return nil, fmt.Errorf("%s: %s.%s is required and has a type weft scaffold cannot make a sample for; remove required while scaffolding, or write the relation in model.go by hand.", relPath, typeName, goFieldName)
+					}
+					if fld.Type != "belongs_to" {
+						if _, ok := fld.samples(); !ok {
+							return nil, fmt.Errorf("%s: %s.%s is required and has rules weft scaffold cannot make a sample for; loosen them while scaffolding, or write the relation in model.go by hand.", relPath, typeName, goFieldName)
+						}
+					}
+				}
 				if fld.Type != "" {
 					out = append(out, fld)
 				}
 			}
+			return out, nil
 		}
 	}
-	return out
+	return out, nil
 }
 
 type reflectStructTag string

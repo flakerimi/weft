@@ -802,11 +802,59 @@ func TestScaffoldRelationsInACreatedApp(t *testing.T) {
 	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "category:belongs_to", "brand:belongs_to:nullable", "user:belongs_to:nullable", "tags:many_to_many"); code != 0 {
 		t.Fatalf("scaffold product: exit %d: %s%s", code, out, errs)
 	}
+	// R3-I1: --plural parent with has_many (vendor --plural suppliers -> item vendor:belongs_to -> paste printed ItemIDs line with :vendor_id).
+	if code, _, errs := scaffold(t, "vendor", "name:string:required:unique", "items:has_many", "--plural", "suppliers", "--api"); code != 1 ||
+		!strings.Contains(errs, `ItemIDs []int64 `+"`"+`json:"item_ids" warp:"readonly" data:"has_many=items:vendor_id"`+"`") {
+		t.Fatalf("out-of-order --plural vendor has_many: exit %d, %q", code, errs)
+	}
+	if code, out, errs := scaffold(t, "vendor", "name:string:required:unique", "--plural", "suppliers", "--api"); code != 0 {
+		t.Fatalf("scaffold vendor --plural suppliers: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "item", "name:string:required:unique", "vendor:belongs_to", "--api"); code != 0 {
+		t.Fatalf("scaffold item: exit %d: %s%s", code, out, errs)
+	}
+	supModelPath := filepath.Join(app, "app", "suppliers", "model.go")
+	supModelBytes, err := os.ReadFile(supModelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedSupModel := strings.Replace(string(supModelBytes),
+		"\tName string `json:\"name\" warp:\"required,unique\" data:\"sort,search\"`\n}",
+		"\tName    string  `json:\"name\" warp:\"required,unique\" data:\"sort,search\"`\n\tItemIDs []int64 `json:\"item_ids\" warp:\"readonly\" data:\"has_many=items:vendor_id\"`\n}",
+		1)
+	if err := os.WriteFile(supModelPath, []byte(updatedSupModel), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if code, out, errs := scaffold(t, "team", "name:string:required:min=8", "rank:int:required:min=10", "--api"); code != 0 {
 		t.Fatalf("scaffold team: exit %d: %s%s", code, out, errs)
 	}
+	// R3-M1: A helper struct in app/teams/model.go is ignored by parseTargetModelFields,
+	// whereas a required field on Team with an unsamplable type (such as int32) refuses up front naming the file and field.
+	teamModelPath := filepath.Join(app, "app", "teams", "model.go")
+	teamModelOrig, err := os.ReadFile(teamModelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamWithUnsamplable := strings.Replace(string(teamModelOrig),
+		"type Team struct {\n\tdata.Record\n",
+		"type TeamStats struct {\n\tCount int64 `json:\"count\" warp:\"required\"`\n}\n\ntype Team struct {\n\tdata.Record\n\tSize int32 `json:\"size\" warp:\"required\"`\n",
+		1)
+	if err := os.WriteFile(teamModelPath, []byte(teamWithUnsamplable), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := scaffold(t, "ticket", "name:string:required", "team:belongs_to", "user:belongs_to", "--api"); code != 1 ||
+		!strings.Contains(errs, "app/teams/model.go") || !strings.Contains(errs, "Team.Size") {
+		t.Fatalf("unsamplable required field on target Team: exit %d, %q", code, errs)
+	}
+	teamWithHelperOnly := strings.Replace(string(teamModelOrig),
+		"type Team struct {\n\tdata.Record\n",
+		"type TeamStats struct {\n\tCount int64 `json:\"count\" warp:\"required\"`\n}\n\ntype Team struct {\n\tdata.Record\n",
+		1)
+	if err := os.WriteFile(teamModelPath, []byte(teamWithHelperOnly), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if code, out, errs := scaffold(t, "ticket", "name:string:required", "team:belongs_to", "user:belongs_to", "--api"); code != 0 {
-		t.Fatalf("scaffold ticket: exit %d: %s%s", code, out, errs)
+		t.Fatalf("scaffold ticket with helper struct in teams/model.go: exit %d: %s%s", code, out, errs)
 	}
 
 	// Verify ProductsTable.vue renders the many_to_many picker inside DataTable's #dialog slot (never #toolbar)
@@ -840,7 +888,7 @@ func TestScaffoldRelationsInACreatedApp(t *testing.T) {
 
 	// 4. Verify Go vet, all story tests (including real target seeding, min constraints, 3-level chain, user:belongs_to, and relation assertions), and pnpm typecheck on the generated relation pages!
 	goIn(t, app, "vet", "-tags", "dev", "./...")
-	for _, pkg := range []string{"./app/sections", "./app/categories", "./app/tags", "./app/makers", "./app/products", "./app/teams", "./app/tickets"} {
+	for _, pkg := range []string{"./app/sections", "./app/categories", "./app/tags", "./app/makers", "./app/products", "./app/suppliers", "./app/items", "./app/teams", "./app/tickets"} {
 		if test := goIn(t, app, "test", "-count=1", "-tags", "dev", pkg); !strings.Contains(test, "ok  \t") {
 			t.Errorf("go test %s:\n%s", pkg, test)
 		}

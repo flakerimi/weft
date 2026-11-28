@@ -246,7 +246,8 @@ func (a *App) Start(ctx context.Context) error {
 	for i, m := range modules {
 		if mg, ok := m.(Migrator); ok {
 			if err := mg.Migrate(ctx); err != nil {
-				if rm, ok := err.(interface{ IsRegistrationMistake() bool }); ok && rm.IsRegistrationMistake() {
+				var rm interface{ IsRegistrationMistake() bool }
+				if errors.As(err, &rm) && rm.IsRegistrationMistake() {
 					return failed(err)
 				}
 				return failed(fmt.Errorf("warp: module %q could not migrate: %w", m.Name(), err))

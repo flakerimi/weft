@@ -1450,7 +1450,7 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 				uniqDDL = `CREATE TABLE "jarticles_jtags" ("jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, "ext_code" VARCHAR(80) NOT NULL UNIQUE, UNIQUE ("jarticle_id", "jtag_id"))`
 				specialDDL = `CREATE TABLE "jarticles_jtags" ("jarticle_id" BIGINT NOT NULL REFERENCES "jarticles" ("id") ON DELETE CASCADE, "jtag_id" BIGINT NOT NULL REFERENCES "jtags" ("id") ON DELETE CASCADE, "span" INTERVAL NOT NULL, UNIQUE ("jarticle_id", "jtag_id"))`
 			case "mysql":
-				uniqDDL = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `ext_code` VARCHAR(80) NOT NULL UNIQUE, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+				uniqDDL = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `ext_code` VARCHAR(80) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL UNIQUE COMMENT 'external code', UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
 				specialDDL = "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `kind` ENUM('a','b') NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
 			}
 			errUniq := recreateWithJoin(uniqDDL)
@@ -1463,7 +1463,25 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 			if !ok1 || !ok2 {
 				t.Fatalf("expected nullable ALTER in unique error: %v", errUniq)
 			}
+			if vars["DB_DRIVER"] == "mysql" && (!strings.Contains(nullStmt, "CHARACTER SET utf8mb4") || !strings.Contains(nullStmt, "COLLATE utf8mb4_bin") || !strings.Contains(nullStmt, "COMMENT 'external code'")) {
+				t.Fatalf("MySQL unique nullable ALTER lost charset/collation/comment: %s", nullStmt)
+			}
 			execRaw(nullStmt)
+			if vars["DB_DRIVER"] == "mysql" {
+				sqlDB, err := sql.Open("mysql", strings.TrimPrefix(vars["DB_URL"], "mysql://"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var cs, coll, comm string
+				if err := sqlDB.QueryRowContext(ctx, "SELECT COALESCE(CHARACTER_SET_NAME, ''), COALESCE(COLLATION_NAME, ''), COALESCE(COLUMN_COMMENT, '') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jarticles_jtags' AND COLUMN_NAME = 'ext_code'").Scan(&cs, &coll, &comm); err != nil {
+					sqlDB.Close()
+					t.Fatal(err)
+				}
+				sqlDB.Close()
+				if cs != "utf8mb4" || coll != "utf8mb4_bin" || comm != "external code" {
+					t.Fatalf("MySQL ext_code after MODIFY COLUMN: charset=%q collation=%q comment=%q", cs, coll, comm)
+				}
+			}
 			var tags *data.Store[JTag]
 			var arts *data.Store[JArticle]
 			cOk := warptest.New(t, vars, data.Module(), moduleFunc{"blog", func(app *warp.App) {
@@ -1505,6 +1523,15 @@ func TestMigrateInspectsExistingJoinTableAllEngines(t *testing.T) {
 				t.Fatalf("Start after special type DROP COLUMN (%s) failed: %v", dropStmt, err)
 			}
 			appSpec.Stop(ctx)
+
+			// R3-M3: MySQL TIMESTAMP without default offers only DROP COLUMN (never DATETIME's 0001-01-01 default, which MySQL rejects with 1067).
+			if vars["DB_DRIVER"] == "mysql" {
+				tsDDL := "CREATE TABLE `jarticles_jtags` (`jarticle_id` BIGINT NOT NULL, `jtag_id` BIGINT NOT NULL, `stamped_at` TIMESTAMP NOT NULL, UNIQUE KEY `u` (`jarticle_id`, `jtag_id`), FOREIGN KEY (`jarticle_id`) REFERENCES `jarticles` (`id`) ON DELETE CASCADE, FOREIGN KEY (`jtag_id`) REFERENCES `jtags` (`id`) ON DELETE CASCADE)"
+				errTS := recreateWithJoin(tsDDL)
+				if errTS == nil || strings.Contains(errTS.Error(), "SET DEFAULT") || !strings.Contains(errTS.Error(), "or give it a default of its type") {
+					t.Fatalf("MySQL TIMESTAMP Start = %v, want drop-only guidance without SET DEFAULT", errTS)
+				}
+			}
 		})
 
 		// 6. S3R1-I1: Extra database-filled primary key (SQLite INTEGER PRIMARY KEY NOT NULL,

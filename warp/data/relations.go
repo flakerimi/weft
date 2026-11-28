@@ -836,7 +836,7 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 			if info.unique {
 				nullSQL := "ALTER TABLE " + d.quote(jt) + " ALTER COLUMN " + d.quote(name) + " DROP NOT NULL"
 				if isMy {
-					nullSQL = "ALTER TABLE " + d.quote(jt) + " MODIFY COLUMN " + d.quote(name) + " " + shown + " NULL"
+					nullSQL = "ALTER TABLE " + d.quote(jt) + " MODIFY COLUMN " + d.quote(name) + " " + mysqlColumnDef(shown, info, "NULL")
 				}
 				return fmt.Errorf("join table %s has column %s, which is NOT NULL with no default, so every new link would be refused; run %s, or %s; before starting.",
 					jt, name, dropSQL, nullSQL)
@@ -890,6 +890,24 @@ func checkExistingJoinTable(ctx context.Context, q querier, d dialect, tableA, t
 		return fmt.Errorf("join table %s has no unique constraint on (%s, %s); run %s; before starting.", jt, colA, colB, uniqSQL)
 	}
 	return nil
+}
+
+func mysqlColumnDef(shown string, info columnInfo, tail string) string {
+	def := shown
+	if info.charset != "" {
+		def += " CHARACTER SET " + info.charset
+	}
+	if info.collation != "" {
+		def += " COLLATE " + info.collation
+	}
+	if tail != "" {
+		def += " " + tail
+	}
+	if info.comment != "" {
+		escaped := strings.ReplaceAll(strings.ReplaceAll(info.comment, `\`, `\\`), `'`, `\'`)
+		def += " COMMENT '" + escaped + "'"
+	}
+	return def
 }
 
 func joinExtraColumnDefaultSQL(d dialect, jt, col, shown string, isMy bool) (string, bool) {

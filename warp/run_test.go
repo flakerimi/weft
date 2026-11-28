@@ -116,6 +116,11 @@ func TestRunStartFailureStopsEarlier(t *testing.T) {
 	}
 }
 
+type testRegistrationMistake struct{ msg string }
+
+func (e testRegistrationMistake) Error() string               { return e.msg }
+func (e testRegistrationMistake) IsRegistrationMistake() bool { return true }
+
 func TestRunMigrateFailure(t *testing.T) {
 	var log []string
 	b := mod("b", &log)
@@ -128,6 +133,18 @@ func TestRunMigrateFailure(t *testing.T) {
 	}
 	if want := []string{"register:a", "register:b", "register:c", "migrate:a", "migrate:b", "stop:a"}; !reflect.DeepEqual(log, want) {
 		t.Fatalf("log %v", log)
+	}
+
+	// A registration mistake returned by Migrate (even when wrapped) is passed
+	// through without the "could not migrate" prefix.
+	var log2 []string
+	b2 := mod("data", &log2)
+	b2.migrateErr = errors.Join(errors.New("context"), testRegistrationMistake{msg: "warp: products: bad relation"})
+	app2 := New(Config{})
+	app2.Use(b2)
+	err2 := app2.Start(context.Background())
+	if err2 == nil || strings.Contains(err2.Error(), "could not migrate") || !strings.Contains(err2.Error(), "warp: products: bad relation") {
+		t.Fatalf("Start with wrapped registration mistake = %v, want no 'could not migrate' prefix", err2)
 	}
 }
 
