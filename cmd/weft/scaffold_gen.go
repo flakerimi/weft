@@ -403,7 +403,10 @@ func (r *resource) tableVue() string {
 	var b strings.Builder
 	b.WriteString("<script setup vapor lang=\"ts\">\n")
 	b.WriteString(wrap("// ", fmt.Sprintf("An island on /%s: the %s from the server, searched, sorted, filtered and paged there, through DataTable, which makes, changes and deletes them in its dialog with the rules the server has. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural))))
-	if len(relTargets) > 0 {
+	switch {
+	case len(relTargets) > 0 && hasM2M && hasDatetime(r.Fields):
+		b.WriteString("import { computed, onMounted, reactive, ref } from 'vue'\n")
+	case len(relTargets) > 0:
 		b.WriteString("import { computed, onMounted, ref } from 'vue'\n")
 	}
 	imports := "TableColumn"
@@ -434,7 +437,9 @@ func (r *resource) tableVue() string {
 	if r.Auth {
 		values = append(values, "sessionEnded")
 	}
-	if times {
+	// The many_to_many dialog draws every field itself, so EntityDialog's
+	// date controls would go unused.
+	if times && !hasM2M {
 		values = append(values, "useDateFields")
 	}
 	if dialogDate {
@@ -477,11 +482,14 @@ func (r *resource) tableVue() string {
 		}
 		b.WriteString("})\n\n")
 	}
-	if times {
+	if times && !hasM2M {
 		b.WriteString("// The dialog's date and time controls: a DatePicker, and an InputTime beside it.\nuseDateFields()\n\n")
 	}
+	if dialogDate {
+		b.WriteString("// A date in the dialog's DatePicker: 2026-03-29 there, 2026-03-29T00:00:00Z on\n// the wire.\nfunction setDate<S>(state: S, key: keyof S & string, v: unknown) {\n  ;(state as Record<string, unknown>)[key] = dateToWire(typeof v === 'string' && v !== '' ? v : null)\n}\n\n")
+	}
 	if dialogDatetime {
-		b.WriteString("// A datetime in the dialog's datetime-local control: the instant in UTC on the\n// wire, the date and time of day where the browser is in the control.\nconst localText = (v: string | null | undefined) => {\n  const l = wireToLocal(v)\n  return l ? `${l.date}T${l.time}` : ''\n}\nconst fromLocalText = (v: unknown) =>\n  typeof v === 'string' && v.length >= 16 ? localToWire(v.slice(0, 10), v.slice(11)) || null : null\n\n")
+		b.WriteString("// A datetime in the dialog's DatePicker and InputTime: the instant in UTC on\n// the wire, the date and the time of day where the browser is in the controls.\n// A half chosen alone waits here for the other, and the value is null till then.\nconst halves = reactive<Record<string, { date: string | null; time: string | null }>>({})\nfunction localOf(key: string, v: string | null | undefined) {\n  return halves[key] ?? wireToLocal(v) ?? { date: null, time: null }\n}\nfunction setLocal<S>(state: S, key: keyof S & string, which: 'date' | 'time', v: unknown) {\n  const values = state as Record<string, unknown>\n  const next = { ...localOf(key, values[key] as string | null), [which]: typeof v === 'string' && v !== '' ? v : null }\n  // A date chosen before a time is at midnight.\n  if (which === 'date' && next.date && !next.time) next.time = '00:00'\n  if (next.date && next.time) {\n    delete halves[key]\n    values[key] = localToWire(next.date, next.time) || null\n  } else {\n    halves[key] = next\n    values[key] = null\n  }\n}\n\n")
 	}
 	if used["number"] {
 		b.WriteString("const number = (v: unknown) => (v == null ? '' : (v as number).toLocaleString())\n")
@@ -521,7 +529,11 @@ func (r *resource) tableVue() string {
 				m2mTargets = append(m2mTargets, f.jsonName())
 			}
 		}
-		fmt.Fprintf(&b, "\nlet editingRecord: %s | null = null\nfunction bindRecord(rec: %s | null) {\n  editingRecord = rec\n  return true\n}\nfunction sameIDs(a: number[] | undefined, b: number[] | undefined) {\n  return !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i])\n}\n", r.Type, r.Type)
+		clear := ""
+		if dialogDatetime {
+			clear = "  // Another record, or a new one: no half of a time is kept from the last.\n  if (rec !== editingRecord) for (const key of Object.keys(halves)) delete halves[key]\n"
+		}
+		fmt.Fprintf(&b, "\nlet editingRecord: %s | null = null\nfunction bindRecord(rec: %s | null) {\n"+clear+"  editingRecord = rec\n  return true\n}\nfunction sameIDs(a: number[] | undefined, b: number[] | undefined) {\n  return !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i])\n}\n", r.Type, r.Type)
 		fmt.Fprintf(&b, "const resource = {\n  ...api.%s,\n  update: async (id: number, body: Partial<%sInput>) => {\n    const patch: Partial<%sInput> = { ...body }\n", r.API, r.Type, r.Type)
 		for _, jn := range m2mTargets {
 			fmt.Fprintf(&b, "    if (editingRecord && sameIDs(patch.%s, editingRecord.%s)) delete patch.%s\n", jn, jn, jn)
@@ -595,18 +607,13 @@ func (r *resource) tableVue() string {
 				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" type=\"email\" />\n        </FormField>\n", jn, lbl, jn)
 			case "url":
 				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" type=\"url\" />\n        </FormField>\n", jn, lbl, jn)
-			case "date", "datetime":
-				// A required time is a string on the wire, empty until chosen.
-				orEmpty := ""
-				if !f.Null {
-					orEmpty = " ?? ''"
-				}
-				get, set := "wireToDate(state."+jn+") ?? ''", "dateToWire(typeof $event === 'string' && $event !== '' ? $event : null)"
-				kind := "date"
-				if f.Type == "datetime" {
-					get, set, kind = "localText(state."+jn+")", "fromLocalText($event)", "datetime-local"
-				}
-				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Input type=%q :model-value=%q @update:model-value=%q />\n        </FormField>\n", jn, lbl, kind, get, "state."+jn+" = "+set+orEmpty)
+			case "date":
+				// EntityDialog's own controls, as useDateFields gives them.
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <DatePicker :model-value=\"wireToDate(state.%s)\" @update:model-value=\"setDate(state, '%s', $event)\" />\n        </FormField>\n", jn, lbl, jn, jn)
+			case "datetime":
+				// The date takes the field's name and label; the time is named apart.
+				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <DatePicker :model-value=\"localOf('%s', state.%s).date\" @update:model-value=\"setLocal(state, '%s', 'date', $event)\" />\n        </FormField>\n", jn, lbl, jn, jn, jn)
+				fmt.Fprintf(&t, "        <FormField label=%q>\n          <InputTime :model-value=\"localOf('%s', state.%s).time\" granularity=\"minute\" @update:model-value=\"setLocal(state, '%s', 'time', $event)\" />\n        </FormField>\n", lbl+", time", jn, jn, jn)
 			default:
 				fmt.Fprintf(&t, "        <FormField name=%q label=%q>\n          <Input v-model=\"state.%s\" />\n        </FormField>\n", jn, lbl, jn)
 			}
@@ -742,6 +749,16 @@ useHead({ title: %[2]s, description: %[3]s })
 </template>
 `, r.View, ts(capital(human(r.Name))), ts("One "+human(r.Name)+" the app keeps."), strconv.Quote(capital(human(r.Name))),
 		wrap("// ", fmt.Sprintf("The %s are made after the build, so this page is built once, as a shell, and served for every /%s/<id>; its island reads the id.", human(r.Plural), r.Plural)))
+}
+
+// hasDatetime reports whether a field is a datetime.
+func hasDatetime(fields []scaffoldField) bool {
+	for _, f := range fields {
+		if f.Type == "datetime" {
+			return true
+		}
+	}
+	return false
 }
 
 // indent puts two more spaces before each line of text that is not empty.

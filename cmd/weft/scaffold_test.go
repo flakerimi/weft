@@ -786,15 +786,29 @@ func TestScaffoldRelationPagesUsePermAndDates(t *testing.T) {
 	table, view := r.tableVue(), r.viewVue()
 	for _, want := range []string{
 		"<Guard perm=\"products:read\">", "perm=\"products\"", "@error=\"listFailed\"",
-		"import { dateToWire, localToWire, requireSession, sessionEnded, useDateFields, wireToDate, wireToLocal, wireTimeText, type EntityFieldConfig, type TableColumn } from '@weft/ui'",
+		"import { dateToWire, localToWire, requireSession, sessionEnded, wireToDate, wireToLocal, wireTimeText, type EntityFieldConfig, type TableColumn } from '@weft/ui'",
 		"  if (!(await requireSession({ perm: 'products:read' }))) return\n  categoriesOptions.value = (await api.categories.all())",
 		"<template #dialog=\"{ state, record }\">",
-		`<Input type="date" :model-value="wireToDate(state.on) ?? ''" @update:model-value="state.on = dateToWire(typeof $event === 'string' && $event !== '' ? $event : null)" />`,
-		`<Input type="datetime-local" :model-value="localText(state.at)" @update:model-value="state.at = fromLocalText($event) ?? ''" />`,
-		"useDateFields()",
+		// The dialog's own date and time controls are EntityDialog's: a
+		// DatePicker, and for a datetime an InputTime beside it.
+		`<FormField name="on" label="On">
+          <DatePicker :model-value="wireToDate(state.on)" @update:model-value="setDate(state, 'on', $event)" />
+        </FormField>`,
+		`<FormField name="at" label="At">
+          <DatePicker :model-value="localOf('at', state.at).date" @update:model-value="setLocal(state, 'at', 'date', $event)" />
+        </FormField>
+        <FormField label="At, time">
+          <InputTime :model-value="localOf('at', state.at).time" granularity="minute" @update:model-value="setLocal(state, 'at', 'time', $event)" />
+        </FormField>`,
 	} {
-		if !strings.Contains(table, want) {
+		if !strings.Contains(unindented(table), unindented(want)) {
 			t.Errorf("ProductsTable.vue lacks %q:\n%s", want, table)
+		}
+	}
+	// Never the browser's own controls, which a Weft component replaces.
+	for _, raw := range []string{"<input", `type="date"`, `type="datetime-local"`, "datetime-local"} {
+		if strings.Contains(table, raw) {
+			t.Errorf("ProductsTable.vue has %q:\n%s", raw, table)
 		}
 	}
 	for _, want := range []string{"<Guard perm=\"products:read\">", "Category: {{ record.category?.name ?? '' }}", "Tags: {{ record.tags.map((r) => r.name).join(', ') }}", "On: {{ wireTimeText(record.on, 'date') }}"} {
@@ -806,6 +820,15 @@ func TestScaffoldRelationPagesUsePermAndDates(t *testing.T) {
 	if table := r.tableVue(); strings.Contains(table, "ession") || strings.Contains(table, "Guard") || !strings.Contains(table, "onMounted(async () => {\n  categoriesOptions.value") {
 		t.Errorf("ProductsTable.vue without auth:\n%s", table)
 	}
+}
+
+// unindented is text with each line's leading spaces taken away.
+func unindented(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimLeft(l, " ")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func TestScaffoldLinksFromTheID(t *testing.T) {
@@ -1080,7 +1103,7 @@ func TestScaffoldedPagesInBrowser(t *testing.T) {
 	if code, out, errs := scaffold(t, "tag", "name:string:required:unique"); code != 0 {
 		t.Fatalf("weft scaffold tag: exit %d: %s%s", code, out, errs)
 	}
-	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required", "tags:many_to_many"); code != 0 {
+	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required", "tags:many_to_many", "launch_on:date", "ends_at:datetime"); code != 0 {
 		t.Fatalf("weft scaffold product: exit %d: %s%s", code, out, errs)
 	}
 	if out, err := exec.Command("pnpm", "typecheck").CombinedOutput(); err != nil {
