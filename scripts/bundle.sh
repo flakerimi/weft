@@ -95,11 +95,12 @@ for p in ui themes vite; do
 	keep_fields "$pkg/$p/package.json" $fields
 done
 
-# A development build's Go package: warp and every package under it, without
-# tests, and the root package, for the app's replace of the module.
+# A development build's Go package: warp and every package under it, and
+# internal, which warp imports, without tests, and the root package, for the
+# app's replace of the module.
 if [ "${WEFT_VERSION:-0.0.0-dev}" = 0.0.0-dev ]; then
 	mkdir -p "$out/weft/go"
-	tar -cf - --exclude '*_test.go' --exclude .DS_Store warp | tar -C "$out/weft/go" -xf -
+	tar -cf - --exclude '*_test.go' --exclude .DS_Store warp internal | tar -C "$out/weft/go" -xf -
 	# go:embed leaves out a folder that holds a go.mod (it is another module), so
 	# the bundle keeps it as go.mod.bundle and weft unpacks it as go.mod.
 	cp go.mod "$out/weft/go/go.mod.bundle"
