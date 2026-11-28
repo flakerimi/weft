@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -402,6 +403,49 @@ func TestCallAfterStopIsUnavailable(t *testing.T) {
 		}
 		if err := s.Create(ctx, &Product{Name: "Lamp"}); !errors.As(err, &e) || e.Status != 503 {
 			t.Errorf("Create after Stop = %v", err)
+		}
+	})
+}
+
+// GetForUpdate in a transaction holds the record until the transaction
+// ends: a change to it from another waits, and then is read after it.
+func TestGetForUpdateHoldsTheRecord(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, s := shopAt[Product](t, vars)
+		db := data.For(c.App)
+		p := Product{Name: "Lamp", Price: 10, Status: "live"}
+		if err := s.Create(ctx, &p); err != nil {
+			t.Fatal(err)
+		}
+		held := make(chan struct{})
+		var released, changed time.Time
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			err := db.Tx(ctx, func(ctx context.Context) error {
+				got, err := s.GetForUpdate(ctx, p.ID)
+				if err != nil || got.Price != 10 {
+					return fmt.Errorf("GetForUpdate = %+v, %v", got, err)
+				}
+				close(held)
+				time.Sleep(300 * time.Millisecond)
+				released = time.Now()
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+		<-held
+		if _, err := s.Update(ctx, p.ID, &Product{Price: 20}, []string{"price"}); err != nil {
+			t.Fatal(err)
+		}
+		changed = time.Now()
+		wg.Wait()
+		if changed.Before(released) {
+			t.Fatalf("the change ended %v before the transaction holding the record did", released.Sub(changed))
+		}
+		if _, err := s.GetForUpdate(ctx, 999); !isNotFound(err) {
+			t.Fatalf("GetForUpdate of no record = %v, want 404", err)
 		}
 	})
 }
