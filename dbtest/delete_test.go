@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -215,6 +216,177 @@ func TestDeleteByReferencedParent(t *testing.T) {
 		}
 		if _, err := brands.Get(ctx, brand.ID); err != nil {
 			t.Fatalf("the brand is gone: %v", err)
+		}
+	})
+}
+
+// TimedParent is a soft parent with a time of its own, for DeleteBy and
+// DeleteBefore against the records that belong to it.
+type TimedParent struct {
+	data.SoftRecord
+	Code  string    `json:"code"`
+	Label string    `json:"label" data:"title"`
+	At    time.Time `json:"at"`
+}
+
+// TimedChild belongs to a TimedParent.
+type TimedChild struct {
+	data.Record
+	Name     string `json:"name"`
+	ParentID int64  `json:"parent_id" data:"belongs_to=timed_parents"`
+}
+
+// A parent that starts to match while DeleteBy or DeleteBefore runs, moved
+// there by another transaction, is not deleted: only those checked for
+// children are. On PostgreSQL and MySQL the other transaction holds its
+// change until the delete waits on it; SQLite runs one writer at a time, so
+// there the delete runs after it, sees the child and refuses.
+func TestDeleteWhereSparesAParentThatStartsToMatch(t *testing.T) {
+	base := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	for _, by := range []struct {
+		name   string
+		moved  TimedParent // what the other transaction writes to parent 2
+		fields []string
+		del    func(s *data.Store[TimedParent]) (int, error)
+	}{
+		{"DeleteBy", TimedParent{Code: "A"}, []string{"code"}, func(s *data.Store[TimedParent]) (int, error) { return s.DeleteBy(ctx, "code", "A") }},
+		{"DeleteBefore", TimedParent{At: base}, []string{"at"}, func(s *data.Store[TimedParent]) (int, error) {
+			return s.DeleteBefore(ctx, "at", base.Add(time.Minute))
+		}},
+	} {
+		t.Run(by.name, func(t *testing.T) {
+			engines(t, func(t *testing.T, vars map[string]string) {
+				var parents *data.Store[TimedParent]
+				var children *data.Store[TimedChild]
+				var db *data.DB
+				warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+					db = data.For(app)
+					parents = data.NewStore[TimedParent](db, "timed_parents")
+					children = data.NewStore[TimedChild](db, "timed_children")
+				}})
+				first := TimedParent{Code: "A", Label: "First", At: base}
+				second := TimedParent{Code: "B", Label: "Second", At: base.Add(time.Hour)}
+				for _, p := range []*TimedParent{&first, &second} {
+					if err := parents.Create(ctx, p); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := children.Create(ctx, &TimedChild{Name: "Kept", ParentID: second.ID}); err != nil {
+					t.Fatal(err)
+				}
+
+				moved := make(chan struct{})
+				var wg sync.WaitGroup
+				wg.Go(func() {
+					err := db.Tx(ctx, func(ctx context.Context) error {
+						change := by.moved
+						if _, err := parents.Update(ctx, second.ID, &change, by.fields); err != nil {
+							return err
+						}
+						close(moved)
+						time.Sleep(300 * time.Millisecond) // the delete reads and checks meanwhile
+						return nil
+					})
+					if err != nil {
+						t.Error(err)
+					}
+				})
+				<-moved
+				n, err := by.del(parents)
+				wg.Wait()
+
+				var we *warp.Error
+				switch {
+				case vars["DB_DRIVER"] == "sqlite":
+					if !errors.As(err, &we) || we.Status != 409 || n != 0 {
+						t.Fatalf("%s = %d, %v; want the 409 for the child, after the change", by.name, n, err)
+					}
+					if _, err := parents.Get(ctx, first.ID); err != nil {
+						t.Fatalf("a refused %s deleted the first parent: %v", by.name, err)
+					}
+				case err != nil || n != 1:
+					t.Fatalf("%s = %d, %v; want 1, the first parent alone", by.name, n, err)
+				}
+				if _, err := parents.Get(ctx, second.ID); err != nil {
+					t.Fatalf("the parent that started to match, with its child, is gone: %v", err)
+				}
+				if n, err := parents.Count(ctx); err != nil || (vars["DB_DRIVER"] != "sqlite" && n != 1) {
+					t.Fatalf("Count = %d, %v", n, err)
+				}
+			})
+		})
+	}
+}
+
+// A DeleteBy or DeleteBefore refused for one record's children deletes none
+// of the others it matched.
+func TestDeleteWhereRefusedChangesNothing(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var parents *data.Store[TimedParent]
+		var children *data.Store[TimedChild]
+		warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			parents = data.NewStore[TimedParent](db, "timed_parents")
+			children = data.NewStore[TimedChild](db, "timed_children")
+		}})
+		base := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+		var made []TimedParent
+		for i := range 3 {
+			p := TimedParent{Code: "A", Label: fmt.Sprint("Parent ", i), At: base}
+			if err := parents.Create(ctx, &p); err != nil {
+				t.Fatal(err)
+			}
+			made = append(made, p)
+		}
+		if err := children.Create(ctx, &TimedChild{Name: "Kept", ParentID: made[2].ID}); err != nil {
+			t.Fatal(err)
+		}
+		for name, del := range map[string]func() (int, error){
+			"DeleteBy":     func() (int, error) { return parents.DeleteBy(ctx, "code", "A") },
+			"DeleteBefore": func() (int, error) { return parents.DeleteBefore(ctx, "at", base.Add(time.Minute)) },
+		} {
+			var we *warp.Error
+			if n, err := del(); !errors.As(err, &we) || we.Status != 409 || n != 0 {
+				t.Fatalf("%s = %d, %v; want 0 and the 409", name, n, err)
+			}
+			for _, p := range made {
+				got, err := parents.Get(ctx, p.ID)
+				if err != nil || got != p {
+					t.Fatalf("after a refused %s, parent %d is %+v, %v; want it as it was", name, p.ID, got, err)
+				}
+			}
+		}
+	})
+}
+
+// More records than one statement names are deleted in batches, in the one
+// transaction, and counted whole.
+func TestDeleteWhereInBatches(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var parents *data.Store[TimedParent]
+		var db *data.DB
+		warptest.New(t, vars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db = data.For(app)
+			parents = data.NewStore[TimedParent](db, "timed_parents")
+			data.NewStore[TimedChild](db, "timed_children")
+		}})
+		const many = 1001
+		err := db.Tx(ctx, func(ctx context.Context) error {
+			for i := range many {
+				if err := parents.Create(ctx, &TimedParent{Code: "A", Label: fmt.Sprint(i)}); err != nil {
+					return err
+				}
+			}
+			return parents.Create(ctx, &TimedParent{Code: "B", Label: "other"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := parents.DeleteBy(ctx, "code", "A"); err != nil || n != many {
+			t.Fatalf("DeleteBy = %d, %v; want %d", n, err, many)
+		}
+		if n, err := parents.Count(ctx); err != nil || n != 1 {
+			t.Fatalf("Count = %d, %v; want the other alone", n, err)
 		}
 	})
 }

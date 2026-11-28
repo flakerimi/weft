@@ -1090,3 +1090,23 @@ func TestSoftDeleteBySQL(t *testing.T) {
 		}
 	}
 }
+
+// A delete limited to checked ids names them after the condition's value.
+func TestDeleteWhereIDsSQL(t *testing.T) {
+	type Visit struct {
+		SoftRecord
+		Code string `json:"code"`
+	}
+	type HardVisit struct {
+		Record
+		Code string `json:"code"`
+	}
+	soft, _ := tableOf(reflect.TypeFor[Visit](), "visits")
+	hard, _ := tableOf(reflect.TypeFor[HardVisit](), "visits")
+	if got, want := soft.deleteWhereSQL(postgres{}, soft.col("code"), " = ", 2), `UPDATE "visits" SET "deleted_at" = $1 WHERE "code" = $2 AND "id" IN ($3, $4) AND "deleted_at" IS NULL`; got != want {
+		t.Errorf("soft:\ngot  %s\nwant %s", got, want)
+	}
+	if got, want := hard.deleteWhereSQL(mysql{}, hard.col("code"), " < ", 3), "DELETE FROM `visits` WHERE `code` < ? AND `id` IN (?, ?, ?)"; got != want {
+		t.Errorf("hard:\ngot  %s\nwant %s", got, want)
+	}
+}

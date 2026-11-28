@@ -428,19 +428,34 @@ func (t *table) deleteSQL(d dialect) string {
 
 // deleteBySQL removes the rows whose column c equals the value; on a soft
 // table it marks those not deleted yet, the time being the first value.
-func (t *table) deleteBySQL(d dialect, c *column) string { return t.deleteWhereSQL(d, c, " = ") }
+func (t *table) deleteBySQL(d dialect, c *column) string { return t.deleteWhereSQL(d, c, " = ", 0) }
 
 // deleteBeforeSQL removes the rows whose time column c is before the value,
 // as deleteBySQL does. Each dialect writes a time so that it compares as
 // time does: SQLite's text has one width, in UTC.
-func (t *table) deleteBeforeSQL(d dialect, c *column) string { return t.deleteWhereSQL(d, c, " < ") }
+func (t *table) deleteBeforeSQL(d dialect, c *column) string { return t.deleteWhereSQL(d, c, " < ", 0) }
 
-func (t *table) deleteWhereSQL(d dialect, c *column, op string) string {
+// deleteWhereSQL deletes the rows whose column c is op the value, and, with
+// ids more than 0, only those of the ids that follow it.
+func (t *table) deleteWhereSQL(d dialect, c *column, op string, ids int) string {
+	n := 1
+	head := "DELETE FROM " + d.quote(t.name)
 	if t.soft {
-		return "UPDATE " + d.quote(t.name) + " SET " + d.quote("deleted_at") + " = " + d.placeholder(1) +
-			" WHERE " + d.quote(c.name) + op + d.placeholder(2) + " AND " + d.quote("deleted_at") + " IS NULL"
+		head = "UPDATE " + d.quote(t.name) + " SET " + d.quote("deleted_at") + " = " + d.placeholder(1)
+		n = 2
 	}
-	return "DELETE FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + op + d.placeholder(1)
+	where := " WHERE " + d.quote(c.name) + op + d.placeholder(n)
+	if ids > 0 {
+		marks := make([]string, ids)
+		for i := range marks {
+			marks[i] = d.placeholder(n + 1 + i)
+		}
+		where += " AND " + d.quote("id") + " IN (" + strings.Join(marks, ", ") + ")"
+	}
+	if t.soft {
+		where += " AND " + d.quote("deleted_at") + " IS NULL"
+	}
+	return head + where
 }
 
 // idsWhereSQL selects the ids of the rows not deleted whose column c is op

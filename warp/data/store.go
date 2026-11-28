@@ -456,22 +456,50 @@ func (s *Store[T]) deleteWhere(ctx context.Context, c *column, op string, arg an
 	if err != nil {
 		return 0, err
 	}
-	if s.t.hasBelongsToChildren(s.db) {
-		ids, err := s.idsWhere(ctx, q, d, c, op, arg)
+	var stamp []any
+	if s.t.soft {
+		stamp = []any{d.timeValue(s.db.now())}
+	}
+	if !s.t.hasBelongsToChildren(s.db) {
+		return s.deleted(ctx, d, q, s.t.deleteWhereSQL(d, c, op, 0), append(stamp, arg)...)
+	}
+	// Only the records checked for children, each locked by the check, are
+	// deleted: one that another transaction moves into the condition after
+	// the check is left as it is, with whatever belongs to it.
+	ids, err := s.idsWhere(ctx, q, d, c, op, arg)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if err := s.t.checkBelongsToChildren(ctx, s.db, q, d, id, s.db.inTx(ctx)); err != nil {
+			return 0, err
+		}
+	}
+	total := 0
+	for len(ids) > 0 {
+		batch := ids[:min(len(ids), deleteBatch)]
+		ids = ids[len(batch):]
+		args := append(slices.Clone(stamp), arg)
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		n, err := s.deleted(ctx, d, q, s.t.deleteWhereSQL(d, c, op, len(batch)), args...)
 		if err != nil {
 			return 0, err
 		}
-		for _, id := range ids {
-			if err := s.t.checkBelongsToChildren(ctx, s.db, q, d, id, s.db.inTx(ctx)); err != nil {
-				return 0, err
-			}
-		}
+		total += n
 	}
-	args := []any{arg}
-	if s.t.soft {
-		args = []any{d.timeValue(s.db.now()), arg}
-	}
-	res, err := q.ExecContext(ctx, s.t.deleteWhereSQL(d, c, op), args...)
+	return total, nil
+}
+
+// deleteBatch is how many ids one DELETE of deleteWhere names, under every
+// engine's limit on a statement's parameters.
+const deleteBatch = 500
+
+// deleted runs a delete of deleteWhere's and returns how many rows it
+// changed; a foreign key's refusal is Delete's 409.
+func (s *Store[T]) deleted(ctx context.Context, d dialect, q querier, query string, args ...any) (int, error) {
+	res, err := q.ExecContext(ctx, query, args...)
 	if err != nil {
 		if d.foreignKeyViolation(err) {
 			return 0, warp.Conflict(fmt.Sprintf("This %s is still referenced by another record; delete or move that record first.", strings.ReplaceAll(s.t.singular, "_", " ")))
