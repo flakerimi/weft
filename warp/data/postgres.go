@@ -169,30 +169,54 @@ SELECT ic.relname
 	return names, rows.Err()
 }
 
-func (postgres) foreignKeys(ctx context.Context, q querier, table string) (map[string]string, error) {
+func (postgres) foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error) {
 	const query = `
-SELECT a.attname, ft.relname
+SELECT con.conname,
+       a.attname,
+       ft.relname,
+       COALESCE(fa.attname, ''),
+       con.confdeltype::text
   FROM pg_catalog.pg_constraint con
   JOIN pg_catalog.pg_class t ON t.oid = con.conrelid
   JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
   JOIN pg_catalog.pg_class ft ON ft.oid = con.confrelid
   JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = con.conkey[1]
+  LEFT JOIN pg_catalog.pg_attribute fa ON fa.attrelid = ft.oid AND fa.attnum = con.confkey[1]
  WHERE n.nspname = current_schema()
    AND t.relname = $1
    AND con.contype = 'f'
-   AND array_length(con.conkey, 1) = 1`
+   AND array_length(con.conkey, 1) = 1
+ ORDER BY con.conname`
 	rows, err := q.QueryContext(ctx, query, table)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	fks := map[string]string{}
+	fks := map[string][]foreignKeyInfo{}
 	for rows.Next() {
-		var col, target string
-		if err := rows.Scan(&col, &target); err != nil {
+		var conName, col, target, refCol, delType string
+		if err := rows.Scan(&conName, &col, &target, &refCol, &delType); err != nil {
 			return nil, err
 		}
-		fks[col] = target
+		onDelete := "NO ACTION"
+		switch delType {
+		case "r":
+			onDelete = "RESTRICT"
+		case "c":
+			onDelete = "CASCADE"
+		case "n":
+			onDelete = "SET NULL"
+		case "d":
+			onDelete = "SET DEFAULT"
+		case "a":
+			onDelete = "NO ACTION"
+		}
+		fks[col] = append(fks[col], foreignKeyInfo{
+			name:     conName,
+			target:   target,
+			column:   refCol,
+			onDelete: onDelete,
+		})
 	}
 	return fks, rows.Err()
 }

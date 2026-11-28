@@ -45,16 +45,16 @@ type column struct {
 
 // table is a model's table: its columns in field order.
 type table struct {
-	name            string
-	model           string // the Go type's name
-	pkg             string // its package's path
-	singular        string // the name of one record, for sentences
-	cols            []*column
-	record          []int // the path to the embedded Record
-	soft            bool  // the model embeds SoftRecord
-	belongsTo       []*belongsToRel
-	manyToMany      []*manyToManyRel
-	hasMany         []*hasManyRel
+	name               string
+	model              string // the Go type's name
+	pkg                string // its package's path
+	singular           string // the name of one record, for sentences
+	cols               []*column
+	record             []int // the path to the embedded Record
+	soft               bool  // the model embeds SoftRecord
+	belongsTo          []*belongsToRel
+	manyToMany         []*manyToManyRel
+	hasMany            []*hasManyRel
 	noTitleReported    bool
 	softParentReported map[string]bool
 }
@@ -742,7 +742,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				return nil, fmt.Errorf("table %s has an index %s that does not cover column %s; rename or drop that index yourself, since Warp never changes one.", t.name, name, c.name)
 			}
 		}
-		var fks map[string]string
+		var fks map[string][]foreignKeyInfo
 		for _, c := range t.cols {
 			if len(have) > 0 && added[c] && !c.null && c.belongsTo != "" {
 				var n int
@@ -760,7 +760,25 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 						return nil, raw(err)
 					}
 				}
-				if fks[c.name] != c.belongsTo {
+				colFKs := fks[c.name]
+				for _, fk := range colFKs {
+					if fk.target != c.belongsTo || fk.column != "id" || (fk.onDelete != "RESTRICT" && fk.onDelete != "NO ACTION") {
+						wantRef := "REFERENCES " + d.quote(c.belongsTo) + " (" + d.quote("id") + ") ON DELETE RESTRICT"
+						if _, isSq := d.(sqlite); isSq {
+							return nil, fmt.Errorf("table %s has foreign key on column %s as REFERENCES %s (%s) ON DELETE %s, and %s needs %s; rebuild the table in db.Migrate.",
+								t.name, c.name, fk.target, fk.column, fk.onDelete, c.field, wantRef)
+						}
+						dropClause := "DROP CONSTRAINT " + d.quote(fk.name)
+						if _, isMy := d.(mysql); isMy {
+							dropClause = "DROP FOREIGN KEY " + d.quote(fk.name)
+						}
+						newName := t.name + "_" + c.name + "_fkey"
+						alterSQL := "ALTER TABLE " + d.quote(t.name) + " " + dropClause + ", ADD CONSTRAINT " + d.quote(newName) + " " + t.fkConstraintSQL(d, c)
+						return nil, fmt.Errorf("table %s has foreign key %s on column %s as REFERENCES %s (%s) ON DELETE %s, and %s needs %s; run %s; before starting.",
+							t.name, fk.name, c.name, fk.target, fk.column, fk.onDelete, c.field, wantRef, alterSQL)
+					}
+				}
+				if len(colFKs) == 0 {
 					if _, isSq := d.(sqlite); isSq {
 						return nil, fmt.Errorf("table %s already has column %s without a foreign key to %s, and SQLite cannot add a foreign key to an existing column; rebuild the table in db.Migrate.",
 							t.name, c.name, c.belongsTo)

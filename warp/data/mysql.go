@@ -173,26 +173,39 @@ SELECT DISTINCT INDEX_NAME
 	return names, rows.Err()
 }
 
-func (mysql) foreignKeys(ctx context.Context, q querier, table string) (map[string]string, error) {
+func (mysql) foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error) {
 	const query = `
-SELECT COLUMN_NAME, REFERENCED_TABLE_NAME
-  FROM information_schema.KEY_COLUMN_USAGE
- WHERE TABLE_SCHEMA = DATABASE()
-   AND TABLE_NAME = ?
-   AND REFERENCED_TABLE_NAME IS NOT NULL
-   AND REFERENCED_COLUMN_NAME = 'id'`
+SELECT k.CONSTRAINT_NAME,
+       k.COLUMN_NAME,
+       k.REFERENCED_TABLE_NAME,
+       COALESCE(k.REFERENCED_COLUMN_NAME, ''),
+       COALESCE(r.DELETE_RULE, 'NO ACTION')
+  FROM information_schema.KEY_COLUMN_USAGE AS k
+  LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS AS r
+    ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA
+   AND r.TABLE_NAME = k.TABLE_NAME
+   AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME
+ WHERE k.TABLE_SCHEMA = DATABASE()
+   AND k.TABLE_NAME = ?
+   AND k.REFERENCED_TABLE_NAME IS NOT NULL
+ ORDER BY k.CONSTRAINT_NAME`
 	rows, err := q.QueryContext(ctx, query, table)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	fks := map[string]string{}
+	fks := map[string][]foreignKeyInfo{}
 	for rows.Next() {
-		var col, target string
-		if err := rows.Scan(&col, &target); err != nil {
+		var conName, col, target, refCol, delRule string
+		if err := rows.Scan(&conName, &col, &target, &refCol, &delRule); err != nil {
 			return nil, err
 		}
-		fks[col] = target
+		fks[col] = append(fks[col], foreignKeyInfo{
+			name:     conName,
+			target:   target,
+			column:   refCol,
+			onDelete: strings.ToUpper(strings.TrimSpace(delRule)),
+		})
 	}
 	return fks, rows.Err()
 }

@@ -45,9 +45,8 @@ type dialect interface {
 	// madeIndexes lists the names of the indexes on table that were made by
 	// CREATE INDEX, not by a constraint of the table's own.
 	madeIndexes(ctx context.Context, q querier, table string) ([]string, error)
-	// foreignKeys reads the foreign keys on table, keyed by column name,
-	// mapping to the target table's name.
-	foreignKeys(ctx context.Context, q querier, table string) (map[string]string, error)
+	// foreignKeys reads the foreign keys on table, keyed by column name.
+	foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error)
 	// foreignKeyViolation reports whether err is a foreign-key constraint
 	// violation from the database engine.
 	foreignKeyViolation(err error) bool
@@ -119,6 +118,14 @@ type indexInfo struct {
 	table           string
 	unique, partial bool
 	columns         []string // in order; "" for an expression
+}
+
+// foreignKeyInfo is what the database says of one single-column foreign key.
+type foreignKeyInfo struct {
+	name     string // constraint name ("" on SQLite)
+	target   string // referenced table name
+	column   string // referenced column name ("id" when empty on SQLite)
+	onDelete string // upper-case delete rule: "RESTRICT", "NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT"
 }
 
 // sqlite is the dialect of SQLite.
@@ -220,19 +227,30 @@ func (sqlite) madeIndexes(ctx context.Context, q querier, table string) ([]strin
 	return names, rows.Err()
 }
 
-func (sqlite) foreignKeys(ctx context.Context, q querier, table string) (map[string]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT "from", "table" FROM pragma_foreign_key_list(?)`, table)
+func (sqlite) foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error) {
+	rows, err := q.QueryContext(ctx, `SELECT "from", "table", COALESCE("to", ''), COALESCE("on_delete", 'NO ACTION') FROM pragma_foreign_key_list(?) ORDER BY "id", "seq"`, table)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	fks := map[string]string{}
+	fks := map[string][]foreignKeyInfo{}
 	for rows.Next() {
-		var from, target string
-		if err := rows.Scan(&from, &target); err != nil {
+		var from, target, to, onDelete string
+		if err := rows.Scan(&from, &target, &to, &onDelete); err != nil {
 			return nil, err
 		}
-		fks[from] = target
+		if to == "" {
+			to = "id"
+		}
+		onDelete = strings.ToUpper(strings.TrimSpace(onDelete))
+		if onDelete == "" {
+			onDelete = "NO ACTION"
+		}
+		fks[from] = append(fks[from], foreignKeyInfo{
+			target:   target,
+			column:   to,
+			onDelete: onDelete,
+		})
 	}
 	return fks, rows.Err()
 }
