@@ -174,7 +174,46 @@ func TestDiffAllEngines(t *testing.T) {
 				if err != nil || len(roDiffs) != 0 {
 					t.Fatalf("cold Diff with ?mode=ro beside live WAL writer = %+v, %v", roDiffs, err)
 				}
+				// Commit a new column into the WAL while cWal.App's writer stays open, and verify ?mode=ro&immutable=1 in DB_URL strips immutable=1 and still sees the new WAL column!
+				if _, err := data.For(cWal.App).Exec(ctx, `PRAGMA wal_checkpoint(TRUNCATE); ALTER TABLE "diff_orders" ADD COLUMN "wal_extra" TEXT NOT NULL DEFAULT '';`); err != nil {
+					t.Fatal(err)
+				}
+				immVars := map[string]string{"DB_DRIVER": "sqlite", "DB_URL": "file:" + walPath + "?mode=ro&immutable=1"}
+				appImm := warp.New(warp.ConfigFrom(immVars))
+				appImm.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffOrder](db, "diff_orders")
+				}})
+				immDiffs, err := data.For(appImm).Diff(ctx)
+				wantImmDiffs := []data.Difference{
+					{Table: "diff_orders", Item: "wal_extra", Database: "TEXT", Model: "not in model"},
+				}
+				if err != nil || !reflect.DeepEqual(immDiffs, wantImmDiffs) {
+					t.Fatalf("cold Diff with ?mode=ro&immutable=1 beside live WAL writer = %+v, %v, want %+v", immDiffs, err, wantImmDiffs)
+				}
 				cWal.App.Stop(ctx)
+
+				// Named shared-memory SQLite URI (file:<temp>/named-memory?mode=memory&cache=shared): Diff must preserve mode=memory, see the in-memory table, and never create a file on disk!
+				memFile := filepath.Join(t.TempDir(), "named-memory")
+				memURL := "file:" + memFile + "?mode=memory&cache=shared"
+				memVars := map[string]string{"DB_DRIVER": "sqlite", "DB_URL": memURL}
+				cMem := warptest.New(t, memVars, data.Module(), moduleFunc{"shop", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffOrder](db, "diff_orders")
+				}})
+				appMemDiff := warp.New(warp.ConfigFrom(memVars))
+				appMemDiff.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+					db := data.For(app)
+					data.NewStore[diffOrder](db, "diff_orders")
+				}})
+				memDiffs, err := data.For(appMemDiff).Diff(ctx)
+				if err != nil || len(memDiffs) != 0 {
+					t.Fatalf("cold Diff on named shared-memory SQLite URI = %+v, %v", memDiffs, err)
+				}
+				if _, err := os.Stat(memFile); !os.IsNotExist(err) {
+					t.Fatalf("cold Diff on named shared-memory SQLite URI created disk file %s", memFile)
+				}
+				cMem.App.Stop(ctx)
 			}
 
 			// 0b. Fresh empty database on all three engines: reports migrations as "none (baselined at start)" and tables as "missing".

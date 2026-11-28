@@ -620,7 +620,7 @@ func validateMigrationHistory(recorded []recordedMigration, migrations []Migrati
 			return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
 		}
 		if i != len(recorded)-1 {
-			return 0, 0, fmt.Errorf("migration %q ran on this database with other steps; keep its steps as they ran, and put the change in a new migration.", rec.name)
+			return 0, 0, fmt.Errorf("migration %q is incomplete (%d of %d steps) before %q on this database; finish %q in db.Migrate before running a later migration.", rec.name, rec.stepsDone, rec.stepsTotal, recorded[i+1].name, rec.name)
 		}
 		return i, rec.stepsDone, nil
 	}
@@ -884,6 +884,13 @@ func runExplicitMigrations(ctx context.Context, pool *sql.DB, d dialect, tables 
 			if i == startIdx && resumeStepsDone > 0 {
 				stepStart = resumeStepsDone
 				rowExists = true
+			}
+			if rowExists && stepStart == len(m.Steps) {
+				dig := stepsDigest(m.Steps)
+				if _, err := pool.ExecContext(ctx, updateStepSQL, len(m.Steps), len(m.Steps), dig, m.Name); err != nil {
+					return raw(err)
+				}
+				continue
 			}
 			for sIdx := stepStart; sIdx < len(m.Steps); sIdx++ {
 				st := m.Steps[sIdx]

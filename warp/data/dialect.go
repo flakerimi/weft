@@ -835,7 +835,13 @@ func (sqlite) readOnlyDSN(url string) (dsn, file string, memory bool) {
 		if unescaped, err := neturl.QueryUnescape(value); err == nil {
 			value = unescaped
 		}
-		if _, ok := ownSettings[key]; ok || strings.EqualFold(key, "mode") || strings.EqualFold(key, "_txlock") {
+		if _, ok := ownSettings[key]; ok || strings.EqualFold(key, "_txlock") || strings.EqualFold(key, "immutable") {
+			continue
+		}
+		if strings.EqualFold(key, "mode") {
+			if strings.EqualFold(value, "memory") {
+				kept = append(kept, "mode=memory")
+			}
 			continue
 		}
 		given, isBusy := value, slices.Contains(busyKeys, key)

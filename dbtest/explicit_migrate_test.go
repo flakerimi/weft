@@ -611,18 +611,23 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 						t.Fatalf("editing already-run step 1 of part-run MySQL migration = %v, want immutability refusal", err)
 					}
 
-					// 6e. Fix step 3 (change DropColumn("mig_onecol", "only_col") to DropTable("mig_onecol")) and restart: must resume at step 3 without re-running steps 1..2, preserving "Ada Lovelace"!
+					// 6e. Fix step 3 by removing the unexecuted trailing step (so steps_done == 2 == len(Steps)) AND adding a second migration, then start TWICE to verify the first row is finalized to 2/2 and the second start succeeds!
 					var pV2 *data.Store[migPersonV2]
 					cSwapOk := warptest.New(t, swapVars, data.Module(), moduleFunc{"p2", func(app *warp.App) {
 						db := data.For(app)
-						db.Migrate(data.Migration{
-							Name: "2026_01_swap_name",
-							Steps: []data.Step{
-								data.DropColumn("mig_people", "name"),
-								data.RenameColumn("mig_people", "full_name", "name"),
-								data.DropTable("mig_onecol"),
+						db.Migrate(
+							data.Migration{
+								Name: "2026_01_swap_name",
+								Steps: []data.Step{
+									data.DropColumn("mig_people", "name"),
+									data.RenameColumn("mig_people", "full_name", "name"),
+								},
 							},
-						})
+							data.Migration{
+								Name:  "2026_02_drop_onecol",
+								Steps: []data.Step{data.DropTable("mig_onecol")},
+							},
+						)
 						pV2 = data.NewStore[migPersonV2](db, "mig_people")
 					}})
 					gotAda, err := pV2.Get(ctx, ada.ID)
@@ -630,6 +635,26 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 						t.Fatalf("after MySQL resume, Get Ada = %+v, %v (want Ada Lovelace)", gotAda, err)
 					}
 					cSwapOk.App.Stop(ctx)
+
+					// Start the identical app a SECOND time to verify 2026_01_swap_name was finalized as complete (2/2) before 2026_02_drop_onecol!
+					cSwapSecond := warptest.New(t, swapVars, data.Module(), moduleFunc{"p2", func(app *warp.App) {
+						db := data.For(app)
+						db.Migrate(
+							data.Migration{
+								Name: "2026_01_swap_name",
+								Steps: []data.Step{
+									data.DropColumn("mig_people", "name"),
+									data.RenameColumn("mig_people", "full_name", "name"),
+								},
+							},
+							data.Migration{
+								Name:  "2026_02_drop_onecol",
+								Steps: []data.Step{data.DropTable("mig_onecol")},
+							},
+						)
+						pV2 = data.NewStore[migPersonV2](db, "mig_people")
+					}})
+					cSwapSecond.App.Stop(ctx)
 
 					// Call 22:55 & Round 3 Call 3 (Boundary: stop after DDL commits and before steps_done update, for a rename, a drop, an edited in-flight step, and an ambiguous state):
 					// 1) Rename boundary + Drop boundary:
