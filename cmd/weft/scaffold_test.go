@@ -822,6 +822,58 @@ func TestScaffoldRelationPagesUsePermAndDates(t *testing.T) {
 	}
 }
 
+// A user:belongs_to is named by the user's name or, when it is empty, their
+// email, in the table and on the record's page; the dialog's field is a Select
+// of the users when the session may read them, and the user, read-only,
+// otherwise, with the visitor as the new record's user.
+func TestScaffoldUserBelongsToPages(t *testing.T) {
+	s, err := parseScaffold([]string{"note", "title", "user:belongs_to:nullable"})
+	if err != nil {
+		t.Fatal(err.msg)
+	}
+	r := newResource(s)
+	r.Auth = true
+	table, view := r.tableVue(), r.viewVue()
+	for _, want := range []string{
+		"import { computed, onMounted, ref } from 'vue'",
+		"import { requireSession, sessionEnded, useSession, type EntityFieldConfig, type TableColumn } from '@weft/ui'",
+		"  const visitor = await requireSession({ perm: 'notes:read' })\n  if (!visitor) return\n",
+		"  canReadUsers.value = useSession().can('users:read')\n",
+		"  usersOptions.value = canReadUsers.value ? await allUsers() : [{ label: visitor.name || visitor.email, value: visitor.id }]\n",
+		"const l = await api.auth.users({ page, per_page: 100, sort: 'email' })",
+		"for (const u of l.items) out.push({ label: u.name || u.email, value: u.id })",
+		"{ key: 'user_id', label: 'User', sortable: true, format: (_, row) => userLabel(row.user_id, row.user?.name) },",
+		"  { name: 'user_id', label: 'User' },\n",
+		"const userDefaults = () => ({ user_id: me.value ?? undefined })",
+		":defaults=\"userDefaults\"",
+		`<template #user_id-field="{ state, record }">
+      <Select v-if="canReadUsers" v-model="state.user_id" :items="usersOptions" placeholder="User" />
+      <Input v-else :model-value="userLabel(state.user_id, record?.user?.name)" readonly />
+    </template>`,
+	} {
+		if !strings.Contains(unindented(table), unindented(want)) {
+			t.Errorf("NotesTable.vue lacks %q:\n%s", want, table)
+		}
+	}
+	for _, gone := range []string{"InputNumber", "step: 1", "row.user?.name ?? ''"} {
+		if strings.Contains(table, gone) {
+			t.Errorf("NotesTable.vue has %q:\n%s", gone, table)
+		}
+	}
+	for _, want := range []string{
+		"import { entityProblem, requireSession, useParams, useSession, type SessionUser } from '@weft/ui'",
+		"    const visitor = await requireSession({ perm: 'notes:read' })\n    if (!visitor) return\n",
+		"      userName.value = await userNameOf(record.value.user_id, record.value.user?.name, visitor)\n",
+		"  if (id === visitor.id) return visitor.email\n",
+		"  if (useSession().can('users:read')) {\n",
+		"<span>User: {{ userName }}</span>",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("NoteView.vue lacks %q:\n%s", want, view)
+		}
+	}
+}
+
 // unindented is text with each line's leading spaces taken away.
 func unindented(text string) string {
 	lines := strings.Split(text, "\n")
@@ -1103,7 +1155,7 @@ func TestScaffoldedPagesInBrowser(t *testing.T) {
 	if code, out, errs := scaffold(t, "tag", "name:string:required:unique"); code != 0 {
 		t.Fatalf("weft scaffold tag: exit %d: %s%s", code, out, errs)
 	}
-	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required", "tags:many_to_many", "launch_on:date", "ends_at:datetime"); code != 0 {
+	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required", "tags:many_to_many", "launch_on:date", "ends_at:datetime", "user:belongs_to:nullable"); code != 0 {
 		t.Fatalf("weft scaffold product: exit %d: %s%s", code, out, errs)
 	}
 	if out, err := exec.Command("pnpm", "typecheck").CombinedOutput(); err != nil {

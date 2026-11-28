@@ -1,7 +1,7 @@
 // Drives an app weft create made, with a products resource weft scaffold
 // wrote (weft scaffold product name:string:required:unique price:float:min=0
 // sale:float:nullable status:enum=draft,live:required tags:many_to_many
-// launch_on:date ends_at:datetime), in a real browser (headless Chrome or
+// launch_on:date ends_at:datetime user:belongs_to:nullable), in a real browser (headless Chrome or
 // Chromium, over the DevTools protocol, in America/New_York), as a person
 // would: the setup link, the table, New product, the record's page, Edit, a
 // datetime's edit undone and a cancelled one, and Delete. It fails on the
@@ -188,7 +188,11 @@ await go(`${base}/products`)
 await waitFor('the table', `__t.live('ProductsTable') && __t.text().includes('No products')`)
 await shot('products-empty')
 
-step('New product: Lamp, 30, live, with tag Lighting')
+// The owner has no name after setup: a user is shown by email then.
+const ownerEmail = await evaluate(`fetch('/api/auth/me').then((r) => r.json()).then((u) => u.name === '' && u.email)`)
+if (!ownerEmail) await fail('the owner has a name, or /api/auth/me did not answer')
+
+step('New product: Lamp, 30, live, with tag Lighting, the owner its user')
 await click(`__t.button('New product')`)
 await waitFor('the dialog', `__t.dialog() && __t.byLabel('Name', __t.dialog())`)
 await sleep(200)
@@ -199,8 +203,11 @@ await click(`__t.byLabel('Tags', __t.dialog())`)
 await waitFor('the tags list', `document.querySelector('[role=option]')?.textContent.includes('Lighting')`)
 await click(`[...document.querySelectorAll('[role=option]')].find((o) => o.textContent.includes('Lighting'))`)
 await click(`__t.byLabel('Tags', __t.dialog())`)
+await click(`__t.byLabel('User', __t.dialog())`)
+await waitFor('the users list', `[...document.querySelectorAll('[role=option]')].some((o) => o.textContent.includes('${ownerEmail}'))`)
+await click(`[...document.querySelectorAll('[role=option]')].find((o) => o.textContent.includes('${ownerEmail}'))`)
 await click(submitIn)
-await waitFor('Lamp in the table', `!__t.dialog() && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp')`)
+await waitFor('Lamp in the table, its user by email', `!__t.dialog() && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp') && __t.text().includes('${ownerEmail}')`)
 await shot('products-lamp')
 
 step('a second Lamp is refused on the name field')
@@ -283,7 +290,7 @@ if (!sameInstant(afterCancel)) await fail(`ends_at read back as ${afterCancel} a
 
 step("Lamp's page")
 await click(`[...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Lamp')`)
-await waitFor('the record page with its tag', `/^\\/products\\/[1-9][0-9]*$/.test(location.pathname) && __t.live('ProductView') && __t.text().includes('Price: 43') && __t.text().includes('Tags: Lighting')`)
+await waitFor('the record page with its tag', `/^\\/products\\/[1-9][0-9]*$/.test(location.pathname) && __t.live('ProductView') && __t.text().includes('Price: 43') && __t.text().includes('Tags: Lighting') && __t.text().includes('User: ${ownerEmail}')`)
 await shot('product-lamp')
 await go(`${base}/products/0x2a`)
 await waitFor('no record for an id that only looks like one', `__t.text().includes('No product has that id.')`)

@@ -333,6 +333,14 @@ func (r *resource) tableVue() string {
 	hasM2M := false
 	used := map[string]bool{}
 	times := false // a column is a date or a datetime, written with wireTimeText
+	// A belongs_to warp/auth's users, named by name or email, which the
+	// session may or may not read.
+	var userField *scaffoldField
+	for i, f := range r.Fields {
+		if r.Auth && f.Type == "belongs_to" && f.targetTable() == "users" {
+			userField = &r.Fields[i]
+		}
+	}
 	if label == "id" {
 		columns = append(columns, "{ key: 'id', label: 'Id', sortable: true, rowHeader: true },")
 	}
@@ -365,9 +373,7 @@ func (r *resource) tableVue() string {
 			cfg += ", step: 1"
 		case "belongs_to":
 			target := f.targetTable()
-			if target == "users" {
-				cfg += ", step: 1"
-			} else {
+			if target != "users" {
 				cfg += ", control: 'select', items: " + camel(target) + "Options.value"
 			}
 		}
@@ -381,7 +387,11 @@ func (r *resource) tableVue() string {
 			col += ", align: 'end', format: number"
 			used["number"] = true
 		case "belongs_to":
-			col += ", format: (_, row) => row." + f.Name + "?.name ?? ''"
+			if userField != nil && f.Name == userField.Name {
+				col += ", format: (_, row) => userLabel(row." + f.jsonName() + ", row." + f.Name + "?.name)"
+			} else {
+				col += ", format: (_, row) => row." + f.Name + "?.name ?? ''"
+			}
 		case "date", "datetime":
 			col += ", format: (v) => wireTimeText(v, '" + f.Type + "')"
 			times = true
@@ -405,7 +415,8 @@ func (r *resource) tableVue() string {
 	var b strings.Builder
 	b.WriteString("<script setup vapor lang=\"ts\">\n")
 	b.WriteString(wrap("// ", fmt.Sprintf("An island on /%s: the %s from the server, searched, sorted, filtered and paged there, through DataTable, which makes, changes and deletes them in its dialog with the rules the server has. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural))))
-	if len(relTargets) > 0 {
+	mounts := len(relTargets) > 0 || userField != nil // asks the server once mounted
+	if mounts {
 		b.WriteString("import { computed, onMounted, ref } from 'vue'\n")
 	}
 	imports := "TableColumn"
@@ -415,7 +426,7 @@ func (r *resource) tableVue() string {
 		imports = "EntityFieldConfig, TableColumn"
 	}
 	var values []string
-	if r.Auth && len(relTargets) > 0 {
+	if r.Auth && mounts {
 		values = append(values, "requireSession")
 	}
 	if r.Auth {
@@ -423,6 +434,9 @@ func (r *resource) tableVue() string {
 	}
 	if times {
 		values = append(values, "useDateFields")
+	}
+	if userField != nil {
+		values = append(values, "useSession")
 	}
 	if times {
 		values = append(values, "wireTimeText")
@@ -448,13 +462,31 @@ func (r *resource) tableVue() string {
 		for _, target := range relTargets {
 			fmt.Fprintf(&b, "const %sOptions = ref<{ label: string; value: number }[]>([])\n", camel(target))
 		}
+	}
+	if userField != nil {
+		jn := userField.jsonName()
+		b.WriteString("// The users, each by name or, when they have none, email: every user when\n// the session may read users, else the visitor alone. The dialog's field\n// picks one of them, or, without that permission, shows the user read-only;\n// a new record is the visitor's.\n")
+		b.WriteString("const usersOptions = ref<{ label: string; value: number }[]>([])\nconst canReadUsers = ref(false)\nconst me = ref<number | null>(null)\n")
+		b.WriteString("function userLabel(id: number | null | undefined, name?: string) {\n  if (id == null) return ''\n  return name || usersOptions.value.find((o) => o.value === id)?.label || `User ${id}`\n}\n")
+		b.WriteString("async function allUsers() {\n  const out: { label: string; value: number }[] = []\n  for (let page = 1; ; page++) {\n    const l = await api.auth.users({ page, per_page: 100, sort: 'email' })\n    for (const u of l.items) out.push({ label: u.name || u.email, value: u.id })\n    if (l.items.length === 0 || out.length >= l.total) return out\n  }\n}\n")
+		fmt.Fprintf(&b, "const userDefaults = () => ({ %s: me.value ?? undefined })\n", jn)
+	}
+	if mounts {
 		b.WriteString("onMounted(async () => {\n")
 		if r.Auth {
-			fmt.Fprintf(&b, "  // Asked only once the visitor is known to read the %s.\n  if (!(await requireSession({ perm: '%s:read' }))) return\n", human(r.Plural), r.Plural)
+			fmt.Fprintf(&b, "  // Asked only once the visitor is known to read the %s.\n", human(r.Plural))
+			if userField != nil {
+				fmt.Fprintf(&b, "  const visitor = await requireSession({ perm: '%s:read' })\n  if (!visitor) return\n", r.Plural)
+			} else {
+				fmt.Fprintf(&b, "  if (!(await requireSession({ perm: '%s:read' }))) return\n", r.Plural)
+			}
 		}
 		for _, target := range relTargets {
 			tAPI := camel(target)
 			fmt.Fprintf(&b, "  %sOptions.value = (await api.%s.all()).map((r) => ({ label: r.name, value: r.id }))\n", tAPI, tAPI)
+		}
+		if userField != nil {
+			b.WriteString("  me.value = visitor.id\n  canReadUsers.value = useSession().can('users:read')\n  usersOptions.value = canReadUsers.value ? await allUsers() : [{ label: visitor.name || visitor.email, value: visitor.id }]\n")
 		}
 		b.WriteString("})\n\n")
 	}
@@ -523,6 +555,9 @@ func (r *resource) tableVue() string {
 		t.WriteString("    :filter-defs=\"filterDefs\"\n")
 	}
 	t.WriteString("    :fields=\"fields\"\n")
+	if userField != nil {
+		t.WriteString("    :defaults=\"userDefaults\"\n")
+	}
 	fmt.Fprintf(&t, "    name=%q\n", human(r.Name))
 	if label != "name" {
 		fmt.Fprintf(&t, "    label-key=%q\n", label)
@@ -539,6 +574,10 @@ func (r *resource) tableVue() string {
 			jn := f.jsonName()
 			fmt.Fprintf(&t, "    <template #%s-field=\"{ state, record }\">\n      <Select v-if=\"bindRecord(record)\" v-model=\"state.%s\" :items=\"%sOptions\" multiple placeholder=%q />\n    </template>\n", jn, jn, camel(f.targetTable()), capital(human(f.Name)))
 		}
+	}
+	if userField != nil {
+		jn := userField.jsonName()
+		fmt.Fprintf(&t, "    <template #%s-field=\"{ state, record }\">\n      <Select v-if=\"canReadUsers\" v-model=\"state.%s\" :items=\"usersOptions\" placeholder=%q />\n      <Input v-else :model-value=\"userLabel(state.%s, record?.%s?.name)\" readonly />\n    </template>\n", jn, jn, capital(human(userField.Name)), jn, userField.Name)
 	}
 	fmt.Fprintf(&t, "    <template #%s-cell=\"{ row }\">\n      <Link :to=\"`/%s/${row.id}`\">{{ row.%s }}</Link>\n    </template>\n", label, r.Plural, label)
 	for _, f := range r.Fields {
@@ -564,9 +603,18 @@ func (r *resource) viewVue() string {
 	var b strings.Builder
 	b.WriteString("<script setup vapor lang=\"ts\">\n")
 	b.WriteString(wrap("// ", fmt.Sprintf("An island on the run-time page /%s/[id]: reads the id from the address, asks api.%s.show, and shows the %s, or that there is none with that id. weft scaffold wrote it; it is yours to change.", r.Plural, r.API, human(r.Name))))
+	var userField *scaffoldField
+	for i, f := range r.Fields {
+		if r.Auth && f.Type == "belongs_to" && f.targetTable() == "users" {
+			userField = &r.Fields[i]
+		}
+	}
 	ui := "entityProblem, useParams"
 	if r.Auth {
 		ui = "entityProblem, requireSession, useParams"
+	}
+	if userField != nil {
+		ui += ", useSession"
 	}
 	for _, f := range r.Fields {
 		if f.isTime() {
@@ -574,15 +622,29 @@ func (r *resource) viewVue() string {
 			break
 		}
 	}
+	if userField != nil {
+		ui += ", type SessionUser"
+	}
 	b.WriteString("import { onMounted, ref } from 'vue'\nimport { " + ui + " } from '@weft/ui'\n")
 	fmt.Fprintf(&b, "import { api, ApiError, type %s } from '../.weft-types/api.ts'\n", r.Type)
 	fmt.Fprintf(&b, "\nconst record = ref<%s | null>(null)\nconst missing = ref(false)\nconst problem = ref('')\nconst loading = ref(true)\n\n", r.Type)
 	b.WriteString("// Only an id as the server writes one: digits with no leading zero, so\n// /" + r.Plural + "/0x2a is not record 42.\nfunction idOf(raw: string | undefined): number | null {\n  if (!raw || !/^[1-9][0-9]*$/.test(raw)) return null\n  const id = Number(raw)\n  return Number.isSafeInteger(id) ? id : null\n}\n\n")
+	if userField != nil {
+		b.WriteString("// The user's name or, when they have none, their email: the visitor's from\n// the session, another's from /api/auth/users when the session may read\n// users, else \"User <id>\".\nconst userName = ref('')\n")
+		b.WriteString("async function userNameOf(id: number | null | undefined, name: string | undefined, visitor: SessionUser) {\n  if (id == null) return ''\n  if (name) return name\n  if (id === visitor.id) return visitor.email\n  if (useSession().can('users:read')) {\n    for (let page = 1; ; page++) {\n      const l = await api.auth.users({ page, per_page: 100 })\n      const u = l.items.find((x) => x.id === id)\n      if (u) return u.name || u.email\n      if (l.items.length === 0 || page * 100 >= l.total) break\n    }\n  }\n  return `User ${id}`\n}\n\n")
+	}
 	b.WriteString("onMounted(async () => {\n  try {\n")
-	if r.Auth {
+	switch {
+	case userField != nil:
+		fmt.Fprintf(&b, "    const visitor = await requireSession({ perm: '%s:read' })\n    if (!visitor) return\n", r.Plural)
+	case r.Auth:
 		fmt.Fprintf(&b, "    if (!(await requireSession({ perm: '%s:read' }))) return\n", r.Plural)
 	}
-	fmt.Fprintf(&b, "    const id = idOf(useParams('/%s/:id').id)\n    if (id === null) missing.value = true\n    else record.value = await api.%s.show(id)\n", r.Plural, r.API)
+	if userField != nil {
+		fmt.Fprintf(&b, "    const id = idOf(useParams('/%s/:id').id)\n    if (id === null) missing.value = true\n    else {\n      record.value = await api.%s.show(id)\n      userName.value = await userNameOf(record.value.%s, record.value.%s?.name, visitor)\n    }\n", r.Plural, r.API, userField.jsonName(), userField.Name)
+	} else {
+		fmt.Fprintf(&b, "    const id = idOf(useParams('/%s/:id').id)\n    if (id === null) missing.value = true\n    else record.value = await api.%s.show(id)\n", r.Plural, r.API)
+	}
 	b.WriteString("  } catch (e) {\n    if (e instanceof ApiError && e.status === 404) missing.value = true\n")
 	b.WriteString("    // Said as the components say it: no answer, a non-Warp answer, or a bug.\n    else problem.value = entityProblem(e, new Set()).message\n")
 	b.WriteString("  } finally {\n    loading.value = false\n  }\n})\n\n")
@@ -604,6 +666,9 @@ func (r *resource) viewVue() string {
 		switch f.Type {
 		case "belongs_to":
 			show = "record." + f.Name + "?.name ?? ''"
+			if userField != nil && f.Name == userField.Name {
+				show = "userName"
+			}
 		case "many_to_many":
 			show = "record." + pluralOf(singularOf(f.Name)) + ".map((r) => r.name).join(', ')"
 		case "int", "float":
