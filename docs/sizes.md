@@ -35,7 +35,7 @@ component uses. Neither is counted in the rows below.
 | Accordion | 2.79 | — | 0.76 | 3.55 |
 | Alert | 2.85 | 0.70 | 1.72 | 4.57 |
 | AppShell | 18.57 | 0.70 | 3.79 | 22.36 |
-| AreaChart | 4.04 | — | 0.98 | 5.02 |
+| AreaChart | 4.04 | — | 1.09 | 5.13 |
 | Avatar | 1.33 | — | 0.52 | 1.85 |
 | AvatarGroup | 1.35 | — | 0.40 | 1.74 |
 | Badge | 0.86 | — | 0.80 | 1.66 |
@@ -83,7 +83,7 @@ component uses. Neither is counted in the rows below.
 | InputTime | 6.42 | — | 0.95 | 7.37 |
 | Island | 0.77 | — | 0.25 | 1.03 |
 | Kbd | 0.59 | — | 0.27 | 0.86 |
-| LineChart | 3.91 | — | 0.98 | 4.90 |
+| LineChart | 3.91 | — | 1.09 | 5.00 |
 | Link | 0.87 | — | 0.32 | 1.20 |
 | Listbox | 8.67 | — | 1.54 | 10.21 |
 | NavigationMenu | 16.78 | 0.70 | 3.04 | 19.82 |
@@ -102,7 +102,7 @@ component uses. Neither is counted in the rows below.
 | Sheet | 6.60 | 0.70 | 2.27 | 8.87 |
 | Skeleton | 0.53 | — | 0.45 | 0.97 |
 | Slider | 3.38 | — | 1.02 | 4.39 |
-| Sparkline | 2.53 | — | 1.03 | 3.56 |
+| Sparkline | 2.53 | — | 1.15 | 3.67 |
 | Spinner | 0.51 | — | 0.53 | 1.04 |
 | Stack | 0.35 | — | 0.27 | 0.62 |
 | StatCard | 2.83 | — | 1.06 | 3.88 |

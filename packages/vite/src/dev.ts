@@ -166,7 +166,7 @@ export async function devSite(opts: DevOptions): Promise<DevServer> {
       ...(opts.api ? { proxy: { '^/api(?:/|\\?|$)': { target: opts.api, ws: true } } } : {}),
     },
     ssr: { noExternal: ['@weft/ui'] },
-  })
+  }, theme)
   server = await createServer(config)
 
   // One page at a time, as the build renders them.

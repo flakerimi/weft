@@ -14,7 +14,7 @@ import { lisa, type LisaTokens } from '../src/lisa.ts'
 import { neutral } from '../src/neutral.ts'
 import { sandstorm } from '../src/sandstorm.ts'
 import { synthwave } from '../src/synthwave.ts'
-import { themeToCss } from '../src/to-css.ts'
+import { chartToCss, themeToCss } from '../src/to-css.ts'
 import type { Theme } from '../src/tokens.ts'
 import { weft } from '../src/weft.ts'
 import tokens from '../src/lisa/tokens.json' with { type: 'json' }
@@ -67,24 +67,29 @@ describe.each(themes.map((t) => [t.name, t] as const))('%s', (_, theme) => {
   }
 })
 
-// In each scheme's block, as every colour of the theme is, so an override on
-// [data-weft-scheme="dark"] changes the dark one alone.
-it.each(themes.map((t) => [t.name, t] as const))('%s emits --weft-chart-1 to -6 in the light and the dark blocks', (_, theme) => {
-  const css = themeToCss(theme)
+// Not in the theme, which every page inlines: a stylesheet of their own,
+// <name>-chart.css, that chart.css imports, so a page has them exactly when it
+// draws a chart. Under the theme's own selectors, in each scheme's block, so an
+// override on [data-weft-scheme="dark"] changes the dark one alone.
+it.each(themes.map((t) => [t.name, t] as const))('%s keeps its chart colours out of the theme, in a stylesheet of their own', (_, theme) => {
+  expect(themeToCss(theme)).not.toContain('--weft-chart-')
+  const css = chartToCss(theme)
   const light = /:where\(:root, \[data-weft-scheme="light"\]\) \{[^}]*\}/.exec(css)![0]
   const dark = /:where\(\[data-weft-scheme="dark"\]\) \{[^}]*\}/.exec(css)![0]
-  const media = /@media \(prefers-color-scheme: dark\) \{[^}]*\}/.exec(css)![0]
+  const media = /@media \(prefers-color-scheme: dark\) \{\s*:where\(:root:not\(\[data-weft-scheme="light"\]\)\) \{[^}]*\}/.exec(css)![0]
   theme.chart.light.forEach((c, i) => expect(light).toContain(`--weft-chart-${i + 1}: ${c};`))
   theme.chart.dark.forEach((c, i) => {
     expect(dark).toContain(`--weft-chart-${i + 1}: ${c};`)
     expect(media).toContain(`--weft-chart-${i + 1}: ${c};`)
   })
+  // Nothing but the chart colours.
+  expect(css.replace(/\/\*[\s\S]*?\*\//g, '').match(/--[a-z0-9-]+:/g)!.every((d) => d.startsWith('--weft-chart-'))).toBe(true)
 })
 
 it('refuses a chart colour that cannot be seen on the page, in one sentence', () => {
   const pale = structuredClone(neutral)
   pale.chart.light[2] = '#F4F4F5'
-  expect(() => themeToCss(pale)).toThrow(
+  expect(() => chartToCss(pale)).toThrow(
     'theme "neutral": light chart colour 3 (#F4F4F5) is under 3:1 on light.bg (#FAFAFA); pick a deeper colour so a line drawn in it can be seen.',
   )
 })
@@ -92,5 +97,5 @@ it('refuses a chart colour that cannot be seen on the page, in one sentence', ()
 it('refuses a theme with fewer than six chart colours', () => {
   const short = structuredClone(neutral)
   short.chart.dark = short.chart.dark.slice(0, 5) as Theme['chart']['dark']
-  expect(() => themeToCss(short)).toThrow('theme "neutral" is missing chart.dark.6')
+  expect(() => chartToCss(short)).toThrow('theme "neutral" is missing chart.dark.6')
 })

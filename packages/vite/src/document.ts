@@ -56,18 +56,6 @@ export async function readStyles(
   return { css: `${themeCss}\n${base}`, files: [themeFile, baseFile], bundles }
 }
 
-const chartColour = /--weft-chart-\d+\s*:[^;}]*;?/g
-
-/**
- * A page's CSS without the theme's chart colours (`--weft-chart-1` to `-6`,
- * declared in each scheme's block) when neither its CSS nor its markup reads
- * one: only a chart draws with them, and the theme is inlined on every page.
- */
-export function dropUnreadChartColours(css: string, html: string): string {
-  const reads = /var\(\s*--weft-chart-/
-  return reads.test(css.replace(chartColour, '')) || reads.test(html) ? css : css.replace(chartColour, '')
-}
-
 export const escapeHTML = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 

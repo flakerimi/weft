@@ -9,6 +9,9 @@ import { computed } from 'vue'
 import { useWeft } from '../adaptive/context.ts'
 import ChartFrame from './parts/ChartFrame.vue'
 import { areaPath, cartesian, linePath, seriesColor, type ChartLabels, type ChartSeries, type ChartX } from './chart.ts'
+// The chart colours, --weft-chart-1 to -6, which the theme every page inlines
+// leaves out: the page build and the dev server read this as the site's theme's.
+import '@weft/themes/chart.css'
 import '../styles/base.css'
 import '../styles/chart.css'
 

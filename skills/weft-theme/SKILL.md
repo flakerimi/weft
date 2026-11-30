@@ -59,7 +59,7 @@ The tokens:
 | `--weft-color-text`, `-text-muted` | text |
 | `--weft-color-primary`, `-danger`, `-warning`, `-success`, `-info`, `-focus` | tones and the focus ring |
 | `--weft-color-primary-soft` | a pale ground of the primary, under selected table rows and tree items |
-| `--weft-chart-1` to `-6` | a chart's series colours, in order, each at 3:1 on the page |
+| `--weft-chart-1` to `-6` | a chart's series colours, each at 3:1 on the page; they come with a chart, so CSS that reads them imports `@weft/themes/chart.css` |
 | `--weft-color-<tone>-fg`, `-text`, `-hover`, `-active` | derived per tone, worked out at theme build |
 | `--weft-space-1`, `-2`, `-3`, `-4`, `-6`, `-8` (no 5 or 7), `--weft-radius-control`, `-card`, `-panel` | spacing and corners |
 | `--weft-control-sm`, `-md`, `-lg` | drawn control heights |

@@ -6,11 +6,18 @@
   "exports": {
     ".": "./src/index.ts",
     "./neutral.css": "./dist/neutral.css",
+    "./neutral-chart.css": "./dist/neutral-chart.css",
     "./lisa.css": "./dist/lisa.css",
+    "./lisa-chart.css": "./dist/lisa-chart.css",
     "./weft.css": "./dist/weft.css",
+    "./weft-chart.css": "./dist/weft-chart.css",
     "./synthwave.css": "./dist/synthwave.css",
+    "./synthwave-chart.css": "./dist/synthwave-chart.css",
     "./editor.css": "./dist/editor.css",
+    "./editor-chart.css": "./dist/editor-chart.css",
     "./sandstorm.css": "./dist/sandstorm.css",
+    "./sandstorm-chart.css": "./dist/sandstorm-chart.css",
+    "./chart.css": "./dist/chart.css",
     "./tailwind.css": "./tailwind.css"
   },
   "scripts": {

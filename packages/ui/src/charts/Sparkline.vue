@@ -10,6 +10,9 @@ import { computed, useTemplateRef } from 'vue'
 import { useWeft } from '../adaptive/context.ts'
 import { useWidth } from '../adaptive/useWidth.ts'
 import { areaPath, CHART_LABELS, linePath, useChartCursor, yText, type ChartLabels } from './chart.ts'
+// The chart colours, --weft-chart-1 to -6, which the theme every page inlines
+// leaves out: the page build and the dev server read this as the site's theme's.
+import '@weft/themes/chart.css'
 import '../styles/base.css'
 import '../styles/chart.css'
 import '../styles/sparkline.css'

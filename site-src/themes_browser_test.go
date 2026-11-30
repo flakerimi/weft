@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -286,4 +289,85 @@ func TestThemeMenuSwitchesTheSite(t *testing.T) {
 	}
 
 	check()
+}
+
+// chartColours is a theme's six chart colours in a scheme, as @weft/themes
+// built them (<name>-chart.css), upper case.
+func chartColours(t *testing.T, theme, scheme string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "packages", "themes", "dist", theme+"-chart.css"))
+	if err != nil {
+		t.Fatalf("%v (run pnpm --filter @weft/themes build)", err)
+	}
+	selector := `:where(:root, [data-weft-scheme="light"]) {`
+	if scheme == "dark" {
+		selector = `:where([data-weft-scheme="dark"]) {`
+	}
+	_, block, ok := strings.Cut(string(data), selector)
+	block, _, _ = strings.Cut(block, "}")
+	colours := regexp.MustCompile(`--weft-chart-\d: (#[0-9A-F]{6});`).FindAllStringSubmatch(block, -1)
+	if !ok || len(colours) != 6 {
+		t.Fatalf("%s-chart.css has no six %s chart colours", theme, scheme)
+	}
+	var out []string
+	for _, c := range colours {
+		out = append(out, c[1])
+	}
+	return out
+}
+
+// A chart draws in its theme's colours: the site's own (weft), which chart.css
+// brings with the chart, and each theme the menu picks, which brings its own,
+// light and dark. The theme every page inlines has none.
+func TestChartsDrawInTheirThemesColours(t *testing.T) {
+	dist(t)
+	b := startBrowser(t)
+	srv := httptest.NewServer(siteHandler(t, stagedReleases(t)))
+	defer srv.Close()
+	b.doing, b.deadline = "emulating 1280 px", time.Now().Add(pageTimeout)
+	b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false})
+	// The six colours on the stage's chart, and the stroke its first line is drawn with.
+	read := func() (colours []string, stroke string) {
+		var got struct {
+			Colours []string
+			Stroke  string
+		}
+		b.eval(`(() => {
+			const svg = document.querySelector('.gallery-example .weft-chart svg')
+			const style = getComputedStyle(svg)
+			return {
+				colours: [1, 2, 3, 4, 5, 6].map((n) => style.getPropertyValue('--weft-chart-' + n).trim().toUpperCase()),
+				stroke: getComputedStyle(svg.querySelector('path[data-series="1"]')).stroke,
+			}
+		})()`, &got)
+		return got.Colours, got.Stroke
+	}
+	rgb := func(hex string) string {
+		var r, g, bl int
+		fmt.Sscanf(hex, "#%02X%02X%02X", &r, &g, &bl)
+		return fmt.Sprintf("rgb(%d, %d, %d)", r, g, bl)
+	}
+	for _, scheme := range []string{"light", "dark"} {
+		b.call(b.session, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}}})
+		b.open(srv.URL + "/components/line-chart")
+		for _, theme := range []string{"weft", "neutral", "lisa", "synthwave", "editor", "sandstorm", "weft"} {
+			b.pick(theme)
+			want := chartColours(t, theme, scheme)
+			b.until(`getComputedStyle(document.querySelector('.gallery-example .weft-chart svg')).getPropertyValue('--weft-chart-1').trim().toUpperCase() === ` + jsString(want[0]))
+			colours, stroke := read()
+			if strings.Join(colours, " ") != strings.Join(want, " ") {
+				t.Errorf("%s, %s: the chart's colours are %v, want %v", theme, scheme, colours, want)
+			}
+			if stroke != rgb(want[0]) {
+				t.Errorf("%s, %s: the first line is drawn in %s, want %s", theme, scheme, stroke, rgb(want[0]))
+			}
+		}
+	}
+	// A page with no chart has none of them.
+	b.open(srv.URL + "/components/button")
+	var none string
+	b.eval(`getComputedStyle(document.documentElement).getPropertyValue('--weft-chart-1')`, &none)
+	if none != "" {
+		t.Errorf("/components/button has a chart colour, %q, with no chart on it", none)
+	}
 }

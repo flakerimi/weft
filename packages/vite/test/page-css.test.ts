@@ -11,7 +11,7 @@ import { buildSite } from '../src/build.ts'
 import { createRenderServer, renderPage } from '../src/render.ts'
 
 const root = fileURLToPath(new URL('./fixtures/css-site', import.meta.url))
-const pages = ['button', 'field', 'island', 'barrel-island', 'barrel-button-island', 'dialog-island', 'on-demand-island', 'link', 'nav', 'plain', 'chart-colour', 'chart-inline']
+const pages = ['button', 'field', 'island', 'barrel-island', 'barrel-button-island', 'dialog-island', 'on-demand-island', 'link', 'nav', 'plain', 'chart', 'late-chart-island', 'chart-colour', 'chart-inline', 'chart-quoted', 'chart-comment']
 let parent: string
 let out: string
 /** Each page's CSS before minifying, which could merge a rule given twice: the theme, base.css, then the render's. */
@@ -113,7 +113,7 @@ describe('per-page CSS', () => {
       expect(theme, page).toBeGreaterThanOrEqual(0)
       expect(base, page).toBeGreaterThan(theme)
       const component = css.search(/\.weft-(?!visually-hidden|provider)[a-z]/)
-      if (!['plain', 'chart-colour', 'chart-inline'].includes(page)) expect(component, page).toBeGreaterThan(base)
+      if (!['plain', 'chart-colour', 'chart-inline', 'chart-quoted', 'chart-comment'].includes(page)) expect(component, page).toBeGreaterThan(base)
     }
   })
 
@@ -123,18 +123,69 @@ describe('per-page CSS', () => {
     expect(css).not.toMatch(/\.weft-(button|input|badge|stack|card|icon)\b/)
   })
 
-  // The theme is inlined on every page; its six chart colours, in light and
-  // dark, are read only by a chart, so a page with none does not carry them.
-  it("drops the theme's chart colours from a page that reads none, and keeps them where one is read", () => {
-    for (const page of ['plain', 'button', 'island', 'dialog-island']) {
+  // The theme, inlined on every page, has no chart colours: chart.css imports
+  // them (@weft/themes/chart.css, the build's theme's), so a page has them
+  // exactly when its module graph holds a chart. Nothing is looked for in the
+  // page's CSS or markup, and nothing is taken out of it.
+  const chartColours = () => {
+    const file = createRequire(createRequire(join(root, 'package.json')).resolve('@weft/ui/styles/base.css')).resolve('@weft/themes/neutral-chart.css')
+    return [...readFileSync(file, 'utf8').matchAll(/(--weft-chart-\d): (#[0-9A-F]{6});/g)].map((m) => [m[1]!, m[2]!.toLowerCase()] as const)
+  }
+  const hasChartColours = (page: string) => {
+    const css = styleOf(page).toLowerCase()
+    // Six, in the light block, the dark one and the dark one under the system's setting.
+    expect(chartColours(), page).toHaveLength(18)
+    for (const [name, value] of chartColours()) expect(css, `${page}: ${name}: ${value}`).toMatch(new RegExp(`${name}:\\s*${value}`))
+    for (const n of [1, 2, 3, 4, 5, 6]) expect(css.match(new RegExp(`--weft-chart-${n}:`, 'g')), `${page} ${n}`).toHaveLength(3)
+  }
+
+  it("gives a page that draws a chart the build theme's chart colours, light and dark", () => {
+    hasChartColours('chart')
+  })
+
+  it('gives them to an island that draws a chart only once mounted', () => {
+    const html = readFileSync(join(out, 'pages', 'late-chart-island', 'index.html'), 'utf8').replace(/<style>[\s\S]*?<\/style>/, '')
+    expect(html).toContain('class="late-chart"')
+    expect(html).not.toContain('weft-sparkline')
+    hasChartColours('late-chart-island')
+  })
+
+  it('gives them to CSS of its own that imports them, read with VAR( in capitals', () => {
+    hasChartColours('chart-colour')
+    expect(styleOf('chart-colour')).toMatch(/\.swatch\{color:var\(--weft-chart-3,\s*canvastext\)/i)
+  })
+
+  it('gives none to a page that draws no chart, whatever it reads', () => {
+    for (const page of ['plain', 'button', 'island', 'dialog-island', 'chart-inline', 'chart-quoted', 'chart-comment']) {
       const css = styleOf(page)
       expect(css, page).toContain('--weft-color-bg:')
-      expect(css, page).not.toContain('--weft-chart-')
+      expect(css.replace(/"[^"]*"/g, ''), page).not.toMatch(/--weft-chart-\d:/)
     }
-    for (const page of ['chart-colour', 'chart-inline']) {
-      const css = styleOf(page)
-      for (const n of [1, 2, 3, 4, 5, 6]) expect(css.match(new RegExp(`--weft-chart-${n}:`, 'g')), `${page} ${n}`).toHaveLength(3)
+  })
+
+  // The dev server takes the same config (siteConfig, with the site's theme): what a
+  // page renders there brings that theme's chart colours, as the build does.
+  it("gives a chart the site theme's colours in development too", async () => {
+    const server = await createRenderServer(root, 'development', [], 'synthwave')
+    try {
+      const { css } = await renderPage({ root, page: 'pages/chart.vue', server })
+      const file = createRequire(createRequire(join(root, 'package.json')).resolve('@weft/ui/styles/base.css')).resolve('@weft/themes/synthwave-chart.css')
+      const want = [...readFileSync(file, 'utf8').matchAll(/--weft-chart-\d: #[0-9A-F]{6};/g)].map((m) => m[0])
+      expect(want).toHaveLength(18)
+      for (const d of want) expect(css, d).toContain(d)
+    } finally {
+      await server.close()
     }
+  })
+
+  it("keeps a page's own CSS that names a chart colour in a string or a comment, whole", () => {
+    expect(styleOf('chart-quoted')).toContain('content:"--weft-chart-1: sample; and more"')
+    expect(styleOf('chart-quoted')).toMatch(/\.after-quoted\{color:(blue|#00f)\}/)
+    const css = styleOf('chart-comment')
+    expect(css).toMatch(/\.c\{color:(green|#008000)\}/)
+    expect(css).toMatch(/\.d\{color:purple\}/)
+    // The view transitions, which come after the page's CSS.
+    expect(css).toContain('@view-transition')
   })
 
   it('has no rule twice, before minifying', () => {
