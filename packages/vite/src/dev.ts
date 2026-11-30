@@ -6,12 +6,12 @@
 // that hydrates the page's islands from Vite's own modules, not a client
 // build.
 import { realpathSync, statSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createServer, isCSSRequest, normalizePath, type Plugin, type ViteDevServer } from 'vite'
+import { createServer, isCSSRequest, normalizePath, type DevEnvironment, type Plugin, type ViteDevServer } from 'vite'
 import { contentType, CSS_MODULE, dropStaticComments, URL_QUERY } from './build.ts'
 import { siteConfig } from './config.ts'
 import { escapeHTML, iconTags, pageHTML, readStyles, THEMES, VIEW_TRANSITION, type Theme } from './document.ts'
@@ -93,6 +93,53 @@ export async function devSite(opts: DevOptions): Promise<DevServer> {
   let reload: ReturnType<typeof setTimeout> | undefined
   /** When the first change the pending reload holds came. */
   let pendingSince: number | undefined
+  /**
+   * Each file's change time when it was last seen, by device and inode: when
+   * the server started, or when the watcher last reported it. The watcher
+   * can report a change that is not one: macOS's FSEvents, behind a busy
+   * fseventsd, reports a write made just before the watcher started (as a
+   * site copied, created or checked out and served at once) up to seconds
+   * later, and can report one write twice. Such a report would reload the
+   * browser for nothing, as a page loads or after the reload it already had.
+   */
+  const seen = new Map<string, bigint>()
+  /** The files the pending reload holds. */
+  const pending = new Set<string>()
+  /**
+   * Whether `file` was written since it was last seen, and whether its file
+   * system keeps whole seconds (HFS+, FAT), where two writes in one second
+   * can have one time; null for a file gone. It is seen now.
+   */
+  function look(file: string): { written: boolean; coarse: boolean } | null {
+    const now = statSync(file, { bigint: true, throwIfNoEntry: false })
+    if (!now) return null
+    const key = `${now.dev}:${now.ino}`
+    const written = seen.get(key) !== now.ctimeNs
+    seen.set(key, now.ctimeNs)
+    return { written, coarse: now.ctimeNs % 1_000_000_000n === 0n }
+  }
+  /**
+   * One reload for one save: a file emptied and then written (as an editor
+   * saves it, or any write on a busy machine) is two changes to the watcher,
+   * so the reload waits until changes stop for RELOAD_QUIET ms, but never
+   * more than RELOAD_MAX_WAIT ms after the first change it holds (a watch
+   * build writing into the root).
+   */
+  function schedule(hot: DevEnvironment['hot']) {
+    const now = Date.now()
+    pendingSince ??= now
+    clearTimeout(reload)
+    reload = setTimeout(() => {
+      // A file written again since the watcher reported it: the watcher can
+      // report that write after the quiet period (FSEvents on a busy machine
+      // does), so the reload waits for it as for one reported.
+      const again = [...pending].map(look).some((l) => l?.written)
+      if (again && Date.now() < pendingSince! + RELOAD_MAX_WAIT) return schedule(hot)
+      pending.clear()
+      pendingSince = undefined
+      hot.send({ type: 'full-reload', path: '*' })
+    }, Math.max(0, Math.min(RELOAD_QUIET, pendingSince + RELOAD_MAX_WAIT - now)))
+  }
   const plugin: Plugin = {
     name: 'weft:dev',
     enforce: 'pre',
@@ -124,21 +171,12 @@ export async function devSite(opts: DevOptions): Promise<DevServer> {
         // A declaration file, such as the one weftAutoImport() writes when it starts, changes no page.
         if (this.environment.name !== 'client' || file.endsWith('.d.ts')) return []
         const used = (name: 'client' | 'ssr') => (server.environments[name].moduleGraph.getModulesByFile(file)?.size ?? 0) > 0
-        if (roots.some((r) => inside(r, file)) || used('client') || used('ssr')) {
-          // One reload for one save: a file emptied and then written (as an
-          // editor saves it, or any write on a busy machine) is two changes
-          // to the watcher, so the reload waits until changes stop for
-          // RELOAD_QUIET ms, but never more than RELOAD_MAX_WAIT ms after
-          // the first change it holds (a watch build writing into the root).
-          const hot = this.environment.hot
-          const now = Date.now()
-          pendingSince ??= now
-          clearTimeout(reload)
-          reload = setTimeout(() => {
-            pendingSince = undefined
-            hot.send({ type: 'full-reload', path: '*' })
-          }, Math.max(0, Math.min(RELOAD_QUIET, pendingSince + RELOAD_MAX_WAIT - now)))
-        }
+        if (!roots.some((r) => inside(r, file)) && !used('client') && !used('ssr')) return []
+        // A file gone is a change; one whose change time is as last seen is none.
+        const looked = look(file)
+        if (looked && !looked.written && !looked.coarse) return []
+        pending.add(file)
+        schedule(this.environment.hot)
         return []
       },
     },
@@ -167,6 +205,8 @@ export async function devSite(opts: DevOptions): Promise<DevServer> {
     },
     ssr: { noExternal: ['@weft/ui'] },
   })
+  // As the files are before the watcher starts: what it reports of them later is no change.
+  await see(root, seen)
   server = await createServer(config)
 
   // One page at a time, as the build renders them.
@@ -356,6 +396,22 @@ function asServed(req: IncomingMessage, res: ServerResponse, api: string | undef
 }
 
 const inside = (dir: string, file: string) => resolve(file).startsWith(dir.endsWith(sep) ? dir : dir + sep)
+
+/** Records the change time of each file under `dir`, by device and inode, but for what Vite's watcher ignores (node_modules, .git). */
+async function see(dir: string, seen: Map<string, bigint>): Promise<void> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  await Promise.all(
+    entries.map(async (entry) => {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && entry.name !== '.git') await see(path, seen)
+        return
+      }
+      const s = await stat(path, { bigint: true }).catch(() => null)
+      if (s?.isFile()) seen.set(`${s.dev}:${s.ino}`, s.ctimeNs)
+    }),
+  )
+}
 
 /** The module script of a page with islands: it starts them from their own `.vue` files. */
 function islandsModule(id: string, known: Set<string>): string {

@@ -7,6 +7,10 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 0.0.12 have no GitHub Release: they were published at weft.base.al, and
 `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+- `weft dev` reloads the browser only for a file that changed: not for a write made just before it started, or one the watcher reports twice (macOS's FSEvents does both on a busy machine), and once for a save whose second step the watcher reports late.
+
 ## 0.0.26
 
 - `warp/data` supports PostgreSQL 18 (`DB_DRIVER=postgres` with `github.com/jackc/pgx/v5/stdlib`) and MySQL 8.4 (`DB_DRIVER=mysql` with `github.com/go-sql-driver/mysql`) alongside SQLite behind the same `Store[T]`, `Resource`, and `Tx` API, answering 503 (`warp.Unavailable`) on database lock contention or deadlocks and masking any password in `DB_URL` as `xxxxx` in errors and log lines.
