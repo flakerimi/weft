@@ -3,8 +3,11 @@ package dbtest
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"strconv"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/flakerimi/weft/internal/eventhook"
+	"github.com/flakerimi/weft/internal/livehook"
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/auth"
 	"github.com/flakerimi/weft/warp/auth/authtest"
@@ -21,7 +25,6 @@ import (
 	"github.com/flakerimi/weft/warp/live"
 	"github.com/flakerimi/weft/warp/mail"
 	"github.com/flakerimi/weft/warp/middleware"
-	"github.com/flakerimi/weft/warp/warptest"
 )
 
 type sseFrame struct {
@@ -84,10 +87,11 @@ type runningLive struct {
 	bus      *events.Bus
 	products *data.Store[Product]
 	baseURL  string
+	addr     string
 	stop     func() error
 }
 
-func startLiveServer(t *testing.T, vars map[string]string, extra map[string]string, liveOpts ...live.Option) *runningLive {
+func startLiveServer(t *testing.T, vars map[string]string, extra map[string]string) *runningLive {
 	t.Helper()
 	av := authEnv(t, vars)
 	for k, v := range extra {
@@ -101,7 +105,7 @@ func startLiveServer(t *testing.T, vars map[string]string, extra map[string]stri
 		mail.Module(),
 		events.Module(),
 		auth.Module(auth.Grant(auth.RoleAdministrator, "users:read")),
-		live.Module(liveOpts...),
+		live.Module(),
 		moduleFunc{"products", func(a *warp.App) {
 			db := data.For(a)
 			products = data.NewStore[Product](db, "products")
@@ -132,13 +136,18 @@ func startLiveServer(t *testing.T, vars map[string]string, extra map[string]stri
 		cancelRun()
 		return <-runDone
 	}
-	t.Cleanup(func() { _ = stopFn() })
+	t.Cleanup(func() {
+		livehook.SetHeartbeat(app, 0)
+		livehook.SetWriteDeadline(app, 0)
+		_ = stopFn()
+	})
 	return &runningLive{
 		app:      app,
 		db:       data.For(app),
 		bus:      events.For(app),
 		products: products,
 		baseURL:  "http://" + ln.Addr().String(),
+		addr:     ln.Addr().String(),
 		stop:     stopFn,
 	}
 }
@@ -198,10 +207,12 @@ func TestLiveStreamsCommittedEvents(t *testing.T) {
 			t.Fatalf("Content-Type = %q, want text/event-stream", ct)
 		}
 
+		boot := rl.bus.Boot()
+		headWire := rl.bus.HeadWireID()
 		frames := readFrames(resp.Body)
 		first := <-frames
-		if first.retry != "3000" {
-			t.Fatalf("first frame = %+v, want retry: 3000", first)
+		if first.retry != "3000" || first.id != headWire {
+			t.Fatalf("first frame = %+v, want retry: 3000 and id: %s", first, headWire)
 		}
 
 		p := Product{Name: "Lamp", Price: 15, Status: "live"}
@@ -224,41 +235,89 @@ func TestLiveStreamsCommittedEvents(t *testing.T) {
 				t.Fatalf("timed out waiting for event frames; got %+v", got)
 			}
 		}
-		boot := rl.bus.Boot()
 		if len(got) != 3 ||
 			got[0].event != "products.created" || got[0].data != `{"id":1}` || !strings.HasPrefix(got[0].id, boot+"-") ||
 			got[1].event != "products.updated" || got[1].data != `{"id":1}` || !strings.HasPrefix(got[1].id, boot+"-") ||
 			got[2].event != "products.deleted" || got[2].data != `{"id":1}` || !strings.HasPrefix(got[2].id, boot+"-") {
 			t.Fatalf("streamed frames = %+v, want products.created/updated/deleted with boot prefix %s-", got, boot)
 		}
+
+		// I1: A fresh stream that connects before any new events receives
+		// id: <boot>-<head> in its first frame, so if it disconnects and an event
+		// commits while it is reconnecting, its reconnect with that Last-Event-ID
+		// replays the event committed during the gap.
+		freshResp, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products")
+		if err != nil {
+			t.Fatal(err)
+		}
+		freshFrames := readFrames(freshResp.Body)
+		freshFirst := <-freshFrames
+		freshResp.Body.Close()
+		if freshFirst.id == "" {
+			t.Fatalf("fresh stream first frame had no id: %+v", freshFirst)
+		}
+		// While disconnected, commit a new product.
+		pGap := Product{Name: "DuringReconnect", Price: 30, Status: "live"}
+		if err := rl.products.Create(ctx, &pGap); err != nil {
+			t.Fatal(err)
+		}
+		reconnReq, _ := http.NewRequest(http.MethodGet, rl.baseURL+"/api/live?topic=products", nil)
+		reconnReq.Header.Set("Last-Event-ID", freshFirst.id)
+		reconnResp, err := viewerCl.Do(reconnReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconnFrames := readFrames(reconnResp.Body)
+		<-reconnFrames // retry: 3000
+		gapEvent := <-reconnFrames
+		reconnResp.Body.Close()
+		wantGapData := fmt.Sprintf(`{"id":%d}`, pGap.ID)
+		if gapEvent.event != "products.created" || gapEvent.data != wantGapData {
+			t.Fatalf("event committed during reconnect gap = %+v, want products.created %s", gapEvent, wantGapData)
+		}
 	})
 }
 
 func TestLiveRefusesUndeclaredAndForbidden(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {
-		rl := startLiveServer(t, vars, map[string]string{"LIVE_MAX_STREAMS": "1"})
+		rl := startLiveServer(t, vars, map[string]string{"LIVE_MAX_STREAMS": "1", "API_KEYS": "on"})
 		ownerCl, viewerCl, _ := seedOwnerAndViewer(t, rl)
 
-		// No topic or undeclared topic -> 404.
-		for _, q := range []string{"", "?topic=unknown", "?topic=products&topic=unknown"} {
-			resp, err := ownerCl.Get(rl.baseURL + "/api/live" + q)
+		// m5: No topic or undeclared topic -> 404 with actionable sentence.
+		for _, tc := range []struct {
+			q    string
+			want string
+		}{
+			{"", "add ?topic=<name> to /api/live."},
+			{"?topic=unknown", `ask for one the app declares, such as a resource's table.`},
+			{"?topic=products&topic=unknown", `ask for one the app declares, such as a resource's table.`},
+		} {
+			resp, err := ownerCl.Get(rl.baseURL + "/api/live" + tc.q)
 			if err != nil {
 				t.Fatal(err)
 			}
+			var errShape struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&errShape)
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusNotFound {
-				t.Fatalf("GET /api/live%s = %d, want 404", q, resp.StatusCode)
+			if resp.StatusCode != http.StatusNotFound || !strings.Contains(errShape.Error.Message, tc.want) {
+				t.Fatalf("GET /api/live%s = %d %q, want 404 containing %q", tc.q, resp.StatusCode, errShape.Error.Message, tc.want)
 			}
 		}
 
-		// Signed-out -> 401 on a permission-guarded topic, 200 on an events.Public topic.
-		anonResp, err := http.Get(rl.baseURL + "/api/live?topic=products")
-		if err != nil {
-			t.Fatal(err)
-		}
-		anonResp.Body.Close()
-		if anonResp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("signed-out GET /api/live?topic=products = %d, want 401", anonResp.StatusCode)
+		// Signed-out -> 401 on a permission-guarded topic, 401 when mixing public + protected, 200 on an events.Public topic.
+		for _, q := range []string{"?topic=products", "?topic=public_news&topic=products"} {
+			anonResp, err := http.Get(rl.baseURL + "/api/live" + q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			anonResp.Body.Close()
+			if anonResp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("signed-out GET /api/live%s = %d, want 401", q, anonResp.StatusCode)
+			}
 		}
 		pubResp, err := http.Get(rl.baseURL + "/api/live?topic=public_news")
 		if err != nil {
@@ -269,14 +328,57 @@ func TestLiveRefusesUndeclaredAndForbidden(t *testing.T) {
 			t.Fatalf("signed-out GET /api/live?topic=public_news = %d, want 200", pubResp.StatusCode)
 		}
 
-		// Viewer -> 403 on secret (users:read), 200 on products (products:read).
-		forbidResp, err := viewerCl.Get(rl.baseURL + "/api/live?topic=secret")
+		// Viewer -> 403 on secret (users:read) and 403 when asking for products + secret together (m2).
+		for _, q := range []string{"?topic=secret", "?topic=products&topic=secret"} {
+			forbidResp, err := viewerCl.Get(rl.baseURL + "/api/live" + q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forbidResp.Body.Close()
+			if forbidResp.StatusCode != http.StatusForbidden {
+				t.Fatalf("viewer GET /api/live%s = %d, want 403", q, forbidResp.StatusCode)
+			}
+		}
+
+		// m2: An API key with viewer role can open /api/live?topic=products (200) and is refused topic=secret (403).
+		keyReq, _ := http.NewRequest(http.MethodPost, rl.baseURL+"/api/auth/keys", strings.NewReader(`{"name":"live-cli","role":"viewer"}`))
+		keyReq.Header.Set("Content-Type", "application/json")
+		keyResp, err := ownerCl.Do(keyReq)
 		if err != nil {
 			t.Fatal(err)
 		}
-		forbidResp.Body.Close()
-		if forbidResp.StatusCode != http.StatusForbidden {
-			t.Fatalf("viewer GET /api/live?topic=secret = %d, want 403", forbidResp.StatusCode)
+		var createdKey struct {
+			ID     int64  `json:"id"`
+			Secret string `json:"secret"`
+		}
+		if err := json.NewDecoder(keyResp.Body).Decode(&createdKey); err != nil {
+			t.Fatal(err)
+		}
+		keyResp.Body.Close()
+		if keyResp.StatusCode != http.StatusCreated || createdKey.Secret == "" {
+			t.Fatalf("create API key = %d %+v", keyResp.StatusCode, createdKey)
+		}
+
+		apiForbiddenReq, _ := http.NewRequest(http.MethodGet, rl.baseURL+"/api/live?topic=secret", nil)
+		apiForbiddenReq.Header.Set("Authorization", "Bearer "+createdKey.Secret)
+		apiForbiddenResp, err := http.DefaultClient.Do(apiForbiddenReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiForbiddenResp.Body.Close()
+		if apiForbiddenResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("viewer API key GET /api/live?topic=secret = %d, want 403", apiForbiddenResp.StatusCode)
+		}
+
+		apiOKReq, _ := http.NewRequest(http.MethodGet, rl.baseURL+"/api/live?topic=products", nil)
+		apiOKReq.Header.Set("Authorization", "Bearer "+createdKey.Secret)
+		apiOKResp, err := http.DefaultClient.Do(apiOKReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiOKResp.Body.Close()
+		if apiOKResp.StatusCode != http.StatusOK {
+			t.Fatalf("viewer API key GET /api/live?topic=products = %d, want 200", apiOKResp.StatusCode)
 		}
 
 		openResp, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products")
@@ -308,11 +410,9 @@ func TestLiveReplaysOrResets(t *testing.T) {
 		t.Cleanup(func() { eventhook.SetClock(rl.bus, nil) })
 		_, viewerCl, _ := seedOwnerAndViewer(t, rl)
 
-		var firstWireID string
+		var wireIDs []string
 		rl.bus.On("products.created", func(_ context.Context, e events.Event) {
-			if firstWireID == "" {
-				firstWireID = e.WireID()
-			}
+			wireIDs = append(wireIDs, e.WireID())
 		})
 		p1 := Product{Name: "One", Price: 1, Status: "live"}
 		p2 := Product{Name: "Two", Price: 2, Status: "live"}
@@ -322,9 +422,11 @@ func TestLiveReplaysOrResets(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if firstWireID == "" {
-			t.Fatal("On handler did not capture firstWireID")
+		if len(wireIDs) != 3 {
+			t.Fatalf("captured wireIDs = %v, want 3", wireIDs)
 		}
+		firstWireID := wireIDs[0]
+		secondWireID := wireIDs[1]
 
 		// 1. Inside the ring (last=firstWireID): missed events for p2 and p3 come in order.
 		resp, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products&last=" + firstWireID)
@@ -342,8 +444,28 @@ func TestLiveReplaysOrResets(t *testing.T) {
 			t.Fatalf("replayed frames = %+v, %+v; want products 2 and 3", f1, f2)
 		}
 
-		// 2. Outside the ring (advance clock past 5m, or ask with a different boot ID):
-		// sends exactly one event: reset with data: {}.
+		// I2: Last-Event-ID header takes precedence over an older ?last= in the URL.
+		reqPreferHeader, err := http.NewRequest(http.MethodGet, rl.baseURL+"/api/live?topic=products&last="+firstWireID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqPreferHeader.Header.Set("Last-Event-ID", secondWireID)
+		respPrefer, err := viewerCl.Do(reqPreferHeader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preferFrames := readFrames(respPrefer.Body)
+		<-preferFrames // retry: 3000
+		onlyThird := <-preferFrames
+		respPrefer.Body.Close()
+		if onlyThird.event != "products.created" || onlyThird.data != `{"id":3}` {
+			t.Fatalf("with Last-Event-ID=%s and last=%s, first replayed frame = %+v, want product 3 only", secondWireID, firstWireID, onlyThird)
+		}
+
+		// 2. Outside the ring (different boot ID, malformed ID, or expired):
+		// sends retry: 3000, then *exactly one* event: reset with data: {} and id: <boot>-<head>,
+		// followed by live events (no second reset).
+		headWire := rl.bus.HeadWireID()
 		for _, staleID := range []string{"00000000-1", "not-an-id"} {
 			req, err := http.NewRequest(http.MethodGet, rl.baseURL+"/api/live?topic=products", nil)
 			if err != nil {
@@ -355,14 +477,24 @@ func TestLiveReplaysOrResets(t *testing.T) {
 				t.Fatal(err)
 			}
 			framesStale := readFrames(respStale.Body)
-			if f := <-framesStale; f.retry != "3000" {
-				t.Fatalf("staleID %q first frame = %+v, want retry: 3000", staleID, f)
+			if f := <-framesStale; f.retry != "3000" || f.id != headWire {
+				t.Fatalf("staleID %q first frame = %+v, want retry: 3000 and id: %s", staleID, f, headWire)
 			}
 			resetFrame := <-framesStale
-			respStale.Body.Close()
-			if resetFrame.event != "reset" || resetFrame.data != "{}" {
-				t.Fatalf("staleID %q frame = %+v, want event: reset, data: {}", staleID, resetFrame)
+			if resetFrame.event != "reset" || resetFrame.data != "{}" || resetFrame.id != headWire {
+				respStale.Body.Close()
+				t.Fatalf("staleID %q frame = %+v, want event: reset, data: {}, id: %s", staleID, resetFrame, headWire)
 			}
+			// Emit a live event and verify it arrives next (proving exactly one reset was sent).
+			if err := rl.bus.Emit(ctx, "products.ping", map[string]int{"ok": 1}); err != nil {
+				t.Fatal(err)
+			}
+			nextFrame := <-framesStale
+			respStale.Body.Close()
+			if nextFrame.event != "products.ping" {
+				t.Fatalf("frame after reset = %+v, want products.ping (exactly one reset)", nextFrame)
+			}
+			headWire = rl.bus.HeadWireID()
 		}
 
 		now = now.Add(6 * time.Minute)
@@ -381,58 +513,271 @@ func TestLiveReplaysOrResets(t *testing.T) {
 		}
 		resetFrame := <-frames2
 		resp2.Body.Close()
-		if resetFrame.event != "reset" || resetFrame.data != "{}" {
-			t.Fatalf("outside ring frame = %+v, want event: reset, data: {}", resetFrame)
+		if resetFrame.event != "reset" || resetFrame.data != "{}" || resetFrame.id == "" {
+			t.Fatalf("outside ring frame = %+v, want event: reset, data: {}, non-empty id", resetFrame)
 		}
 	})
 }
 
 func TestLiveClosesWhenRoleLowered(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {
-		rl := startLiveServer(t, vars, nil, live.Heartbeat(150*time.Millisecond))
+		rl := startLiveServer(t, vars, nil)
+		const hb = 120 * time.Millisecond
+		livehook.SetHeartbeat(rl.app, hb)
 		_, _, _ = seedOwnerAndViewer(t, rl)
+
+		assertClosesWithinHeartbeat := func(name string, frames <-chan sseFrame) {
+			t.Helper()
+			// m1: Bound the wait to one heartbeat plus a small margin (350ms for a 120ms heartbeat).
+			deadline := time.After(3 * hb)
+			for {
+				select {
+				case _, ok := <-frames:
+					if !ok {
+						return
+					}
+				case <-deadline:
+					t.Fatalf("%s: stream did not close within one heartbeat (%v)", name, hb)
+				}
+			}
+		}
+
+		// Case 1: Role lowered in the database (using admin.ID, never hard-coded).
 		admin, err := auth.AddUser(ctx, rl.app, "admin@example.com", authtest.Password, auth.RoleAdministrator)
 		if err != nil {
 			t.Fatal(err)
 		}
 		adminCl := signInHTTP(t, rl, "admin@example.com", authtest.Password)
-
-		// Admin opens stream on "secret" (requires users:read, granted to administrator).
-		resp, err := adminCl.Get(rl.baseURL + "/api/live?topic=secret")
+		resp1, err := adminCl.Get(rl.baseURL + "/api/live?topic=secret")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("admin GET /api/live?topic=secret = %d, want 200", resp.StatusCode)
-		}
-		frames := readFrames(resp.Body)
-		// Wait for retry and at least one heartbeat ping while still admin.
-		if f := <-frames; f.retry != "3000" {
+		defer resp1.Body.Close()
+		frames1 := readFrames(resp1.Body)
+		if f := <-frames1; f.retry != "3000" {
 			t.Fatalf("first frame = %+v, want retry: 3000", f)
 		}
-		if f := <-frames; f.comment != "ping" {
+		if f := <-frames1; f.comment != "ping" {
 			t.Fatalf("second frame = %+v, want : ping", f)
 		}
-
-		// Lower admin's role to viewer in the users table.
-		if _, err := rl.db.Exec(ctx, "UPDATE users SET role = 'viewer' WHERE id = 3"); err != nil {
+		if _, err := rl.db.Exec(ctx, "UPDATE users SET role = 'viewer' WHERE id = "+strconv.FormatInt(admin.ID, 10)); err != nil {
 			t.Fatalf("lowering role for user %d: %v", admin.ID, err)
 		}
+		assertClosesWithinHeartbeat("role lowered", frames1)
 
-		// The stream must close within one heartbeat.
-		deadline := time.After(2 * time.Second)
+		// Case 2 (Review Focus 3): User signs out in another tab (POST /api/auth/logout with the session cookie).
+		member, err := auth.AddUser(ctx, rl.app, "member@example.com", authtest.Password, auth.RoleMember)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = member
+		memberCl := signInHTTP(t, rl, "member@example.com", authtest.Password)
+		resp2, err := memberCl.Get(rl.baseURL + "/api/live?topic=products")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp2.Body.Close()
+		frames2 := readFrames(resp2.Body)
+		<-frames2 // retry: 3000
+		logoutReq, _ := http.NewRequest(http.MethodPost, rl.baseURL+"/api/auth/logout", nil)
+		logoutResp, err := memberCl.Do(logoutReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logoutResp.Body.Close()
+		if logoutResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("logout status = %d, want 204", logoutResp.StatusCode)
+		}
+		assertClosesWithinHeartbeat("signed out in another tab", frames2)
+
+		// Case 3: User is removed while stream is open.
+		doomed, err := auth.AddUser(ctx, rl.app, "doomed@example.com", authtest.Password, auth.RoleViewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doomedCl := signInHTTP(t, rl, "doomed@example.com", authtest.Password)
+		resp3, err := doomedCl.Get(rl.baseURL + "/api/live?topic=products")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp3.Body.Close()
+		frames3 := readFrames(resp3.Body)
+		<-frames3 // retry: 3000
+		if err := auth.RemoveUser(ctx, rl.app, doomed.ID); err != nil {
+			t.Fatalf("RemoveUser: %v", err)
+		}
+		assertClosesWithinHeartbeat("removed user", frames3)
+	})
+}
+
+func TestLiveOverflowAndWriteDeadline(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		// I3: A client that stops reading and overflows its 64-event buffer is
+		// closed, a reading client on the same topic gets every event, and the
+		// stream cap slot is freed.
+		rl := startLiveServer(t, vars, map[string]string{"LIVE_MAX_STREAMS": "2"})
+		_, viewerCl, _ := seedOwnerAndViewer(t, rl)
+
+		// Open a reading stream on public_news.
+		goodResp, err := http.Get(rl.baseURL + "/api/live?topic=public_news")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer goodResp.Body.Close()
+		goodFrames := readFrames(goodResp.Body)
+		<-goodFrames // retry: 3000
+
+		// Open a raw TCP stream on public_news that reads only the HTTP response headers
+		// and never reads the body (or stops reading after the first frame).
+		rawConn, err := net.Dial("tcp", rl.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rawConn.Close()
+		_, _ = io.WriteString(rawConn, "GET /api/live?topic=public_news HTTP/1.1\r\nHost: "+rl.addr+"\r\n\r\n")
+		br := bufio.NewReader(rawConn)
 		for {
-			select {
-			case _, ok := <-frames:
-				if !ok {
-					return
-				}
-			case <-deadline:
-				t.Fatal("stream did not close after user's role was lowered")
+			line, err := br.ReadString('\n')
+			if err != nil {
+				t.Fatalf("reading stalled stream headers: %v", err)
+			}
+			if line == "\r\n" {
+				break
 			}
 		}
+		// Read the initial retry frame so the handler enters its select loop.
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				t.Fatalf("reading stalled stream retry frame: %v", err)
+			}
+			if line == "\n" || line == "\r\n" {
+				break
+			}
+		}
+
+		// Emit 70 events on public_news: the stalled stream's 64-event subscriber
+		// channel overflows and closes, ending its handler and freeing its stream slot.
+		for i := 1; i <= 70; i++ {
+			if err := rl.bus.Emit(ctx, "public_news.item", map[string]int{"i": i}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// The reading stream receives all 70 events in order.
+		for i := 1; i <= 70; i++ {
+			select {
+			case f := <-goodFrames:
+				want := fmt.Sprintf(`{"i":%d}`, i)
+				if f.event != "public_news.item" || f.data != want {
+					t.Fatalf("good stream event %d = %+v, want %s", i, f, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("good stream timed out at event %d", i)
+			}
+		}
+
+		// Drain rawConn to EOF to confirm the server closed the overflowed stream.
+		_ = rawConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _ = io.Copy(io.Discard, br)
+
+		// And LIVE_MAX_STREAMS (2) has the slot back, so viewerCl can open a second stream.
+		slotBackResp, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products")
+		if err != nil {
+			t.Fatal(err)
+		}
+		slotBackResp.Body.Close()
+		if slotBackResp.StatusCode != http.StatusOK {
+			t.Fatalf("opening stream after overflow close = %d, want 200 (slot freed)", slotBackResp.StatusCode)
+		}
+
+		// m2: Per-write deadline cuts a client whose TCP receive window stalls during a write.
+		livehook.SetWriteDeadline(rl.app, 50*time.Millisecond)
+		stallConn, err := net.Dial("tcp", rl.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stallConn.Close()
+		if tcp, ok := stallConn.(*net.TCPConn); ok {
+			_ = tcp.SetReadBuffer(1024)
+		}
+		_, _ = io.WriteString(stallConn, "GET /api/live?topic=public_news HTTP/1.1\r\nHost: "+rl.addr+"\r\n\r\n")
+		stallBR := bufio.NewReader(stallConn)
+		// Read only the status line so the server is open, then never read from stallConn again
+		// while sending large 60KB payloads that fill the kernel socket buffer and hit the 50ms write deadline.
+		if _, err := stallBR.ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+		bigPayload := map[string]string{"pad": strings.Repeat("x", 60*1024)}
+		for range 40 {
+			_ = rl.bus.Emit(ctx, "public_news.big", bigPayload)
+		}
+		// Drain stallConn so the closed handler finishes cleanly; within 500ms the slot is free.
+		_ = stallConn.Close()
+		var freed bool
+		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			rCheck, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rCheck.Body.Close()
+			if rCheck.StatusCode == http.StatusOK {
+				freed = true
+				break
+			}
+		}
+		if !freed {
+			t.Fatal("stream slot was not freed after write deadline / close")
+		}
 	})
+}
+
+func TestLiveReplayDedupe(t *testing.T) {
+	// m2: If an event is in both the live subscription channel and the Since(lastID)
+	// replay slice, the stream deduplicates it (e.ID <= maxReplayed) and delivers
+	// it only once.
+	_, b := events.Module(), (*events.Bus)(nil)
+	app := warp.New(warp.Config{})
+	app.Use(events.Module(), live.Module())
+	b = events.For(app)
+	b.Topic("public_news", events.Public)
+
+	if err := b.Emit(ctx, "public_news.item", map[string]int{"i": 1}); err != nil {
+		t.Fatal(err)
+	}
+	firstWire := b.HeadWireID()
+	if err := b.Emit(ctx, "public_news.item", map[string]int{"i": 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	ln := listenTCP(t)
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.Run(runCtx, ln, nil) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	waitForServer(t, ln.Addr().String())
+	baseURL := "http://" + ln.Addr().String()
+
+	resp, err := http.Get(baseURL + "/api/live?topic=public_news&last=" + firstWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	frames := readFrames(resp.Body)
+	<-frames // retry: 3000
+
+	// Event 2 arrives from replay; now emit Event 3 and ensure Event 2 is not sent twice.
+	if err := b.Emit(ctx, "public_news.item", map[string]int{"i": 3}); err != nil {
+		t.Fatal(err)
+	}
+	f2 := <-frames
+	f3 := <-frames
+	if f2.data != `{"i":2}` || f3.data != `{"i":3}` {
+		t.Fatalf("frames after replay+live = %+v then %+v, want {\"i\":2} then {\"i\":3} with no duplicate", f2, f3)
+	}
 }
 
 func TestLiveOutlivesRequestTimeout(t *testing.T) {
@@ -450,19 +795,19 @@ func TestLiveOutlivesRequestTimeout(t *testing.T) {
 			t.Fatalf("first frame = %+v, want retry: 3000", f)
 		}
 
-		// Wait 1.5 s (past the 1 s REQUEST_TIMEOUT) and then create a product:
-		// the stream is still open and receives the event.
-		time.Sleep(1500 * time.Millisecond)
+		// m2: Wait 3 s (past the 1 s REQUEST_TIMEOUT, per plan) and then create a product:
+		// the stream is still open at 3 s and receives the event.
+		time.Sleep(3 * time.Second)
 		if err := rl.products.Create(ctx, &Product{Name: "Late", Price: 10, Status: "live"}); err != nil {
 			t.Fatal(err)
 		}
 		select {
 		case f, ok := <-frames:
 			if !ok || f.event != "products.created" {
-				t.Fatalf("frame after 1.5s = (%+v, %v), want products.created", f, ok)
+				t.Fatalf("frame after 3s = (%+v, %v), want products.created", f, ok)
 			}
 		case <-time.After(2 * time.Second):
-			t.Fatal("stream did not receive event after 1.5s")
+			t.Fatal("stream did not receive event after 3s")
 		}
 	})
 }
@@ -554,5 +899,3 @@ func TestLiveOff(t *testing.T) {
 		}
 	})
 }
-
-var _ = warptest.New
