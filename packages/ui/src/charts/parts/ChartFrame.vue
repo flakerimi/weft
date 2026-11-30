@@ -10,9 +10,9 @@
 // markup is the browser's at any width; useWidth gives the box its width
 // class, and only CSS changes between widths (the plot's height, half the x
 // labels when narrow).
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { useWidth } from '../../adaptive/useWidth.ts'
-import { CHART_LABELS, nearest, seriesColor as colour, type Cartesian, type ChartLabels } from '../chart.ts'
+import { CHART_LABELS, seriesColor as colour, useChartCursor, type Cartesian, type ChartLabels } from '../chart.ts'
 
 const props = defineProps<{
   label: string
@@ -33,13 +33,8 @@ const grid = computed(() => props.model.yTicks.map((tick) => `M0 ${Math.round(ti
 const drawn = computed(() => props.marks.filter((m) => m.d))
 const yLabels = computed(() => props.model.yTicks.map((tick) => tick.text).reverse())
 
-/** The x the tooltip is at, by its place in the model's keys; null when none is. */
-const active = ref<number | null>(null)
-const count = computed(() => props.model.keys.length)
-// Data that shrinks keeps the tooltip on a point that is still there.
-watch(count, (n) => {
-  if (active.value !== null && active.value >= n) active.value = n ? n - 1 : null
-})
+/** The x the tooltip is at, by its place in the model's keys, and what moves it. */
+const { active, point, leave, onKey, clear } = useChartCursor(() => props.model.at)
 
 const tip = computed(() => {
   const k = active.value
@@ -53,45 +48,6 @@ const tip = computed(() => {
 })
 const said = computed(() => (tip.value ? `${tip.value.x}: ${tip.value.items.map((i) => `${i.name} ${i.value}`).join(', ')}` : ''))
 
-function point(e: PointerEvent) {
-  const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  if (!box.width) return
-  const k = nearest(props.model.at, ((e.clientX - box.left) / box.width) * 100)
-  active.value = k < 0 ? null : k
-}
-// A mouse that leaves takes the tooltip with it; a finger lifting leaves it where it pressed.
-function leave(e: PointerEvent) {
-  if (e.pointerType !== 'touch') active.value = null
-}
-
-function onKey(e: KeyboardEvent) {
-  const n = count.value
-  if (!n) return
-  const k = active.value
-  let next: number | null
-  switch (e.key) {
-    case 'ArrowRight':
-      next = k === null ? 0 : Math.min(n - 1, k + 1)
-      break
-    case 'ArrowLeft':
-      next = k === null ? n - 1 : Math.max(0, k - 1)
-      break
-    case 'Home':
-      next = 0
-      break
-    case 'End':
-      next = n - 1
-      break
-    case 'Escape':
-      if (k === null) return
-      next = null
-      break
-    default:
-      return
-  }
-  e.preventDefault()
-  active.value = next
-}
 </script>
 
 <template>
@@ -103,7 +59,7 @@ function onKey(e: KeyboardEvent) {
       <div class="weft-chart__y" aria-hidden="true">
         <span v-for="(text, i) in yLabels" :key="i">{{ text }}</span>
       </div>
-      <div class="weft-chart__plot" @pointermove="point" @pointerdown="point" @pointerleave="leave" @pointercancel="active = null">
+      <div class="weft-chart__plot" @pointermove="point" @pointerdown="point" @pointerleave="leave" @pointercancel="clear">
         <svg
           class="weft-chart__svg"
           role="img"
@@ -112,7 +68,7 @@ function onKey(e: KeyboardEvent) {
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
           @keydown="onKey"
-          @blur="active = null"
+          @blur="clear"
         >
           <path v-if="!model.empty" class="weft-chart__grid" :d="grid" />
           <path v-for="m in drawn" :key="m.key" :class="`weft-chart__${m.kind}`" :data-series="m.series" :d="m.d" />

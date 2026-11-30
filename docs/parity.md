@@ -41,7 +41,7 @@ Every Weft component adapts to touch, pointer, landing and app inside itself, wh
 | Carousel | — | planned (phase 7) | Landing blocks. |
 | ChangelogVersion | — | planned (phase 6b) | Content collections. |
 | ChangelogVersions | — | planned (phase 6b) | Content collections. |
-| Chart | `LineChart`, `AreaChart` | partial: no bar, donut or sparkline yet (W6) | Drawn by hand in SVG, with no chart library: a hidden table of the data, a tooltip on hover, a press or the arrow keys, and data that redraws in place. |
+| Chart | `LineChart`, `AreaChart`, `Sparkline` | partial: no bar or donut yet (W6) | Drawn by hand in SVG, with no chart library: a hidden table of the data, a tooltip on hover, a press or the arrow keys, and data that redraws in place. |
 | ChatAttachment | — | not planned | The AI chat family belongs to a later block plan; it needs a streaming chat model on the Go side first. |
 | ChatMessage | — | not planned | The AI chat family belongs to a later block plan; it needs a streaming chat model on the Go side first. |
 | ChatMessages | — | not planned | The AI chat family belongs to a later block plan; it needs a streaming chat model on the Go side first. |

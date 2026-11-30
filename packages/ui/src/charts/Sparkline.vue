@@ -1,0 +1,72 @@
+<script setup vapor lang="ts">
+// A small chart of how one figure went, with no axes: its values left to
+// right, the lowest at the bottom and the highest at the top, as a line in
+// the first chart colour (--weft-chart-1), filled under with `area`. An svg
+// image named by `label`, which takes focus: the arrow keys, a pointer or a
+// press on touch show a value ("3 of 12: 18", said too); a hidden table
+// carries the values. It fills its container, 40 px tall unless sized, and
+// redraws in place as its values change.
+import { computed, useTemplateRef } from 'vue'
+import { useWeft } from '../adaptive/context.ts'
+import { useWidth } from '../adaptive/useWidth.ts'
+import { areaPath, CHART_LABELS, linePath, useChartCursor, yText, type ChartLabels } from './chart.ts'
+import '../styles/base.css'
+import '../styles/chart.css'
+import '../styles/sparkline.css'
+
+const props = defineProps<{
+  /** The figure's values, oldest first. */
+  values: number[]
+  /** What the values are, said as its name and the caption of its table: "Sign-ups this week". */
+  label: string
+  /** Fill under the line. */
+  area?: boolean
+  /** The words it says; give some or all to translate them. */
+  labels?: Partial<ChartLabels>
+}>()
+
+const root = useTemplateRef<HTMLElement>('root')
+const width = useWidth(root)
+const widthId = width.id
+const weft = useWeft()
+const t = computed<ChartLabels>(() => ({ ...CHART_LABELS, ...props.labels }))
+const pct = (n: number) => `${Math.round(n * 100) / 100}%`
+
+const at = computed(() => props.values.map((_, i, all) => (all.length === 1 ? 50 : (i / (all.length - 1)) * 100)))
+const tops = computed(() => {
+  const lo = Math.min(...props.values)
+  const hi = Math.max(...props.values)
+  return props.values.map((v) => (hi === lo ? 50 : 100 - ((v - lo) / (hi - lo)) * 100))
+})
+const line = computed(() => linePath(at.value, tops.value))
+const fill = computed(() => (props.area && at.value.length ? areaPath(at.value, tops.value, at.value.map(() => 100)) : ''))
+// A fixed fallback locale, so the server and the browser format alike.
+const texts = computed(() => props.values.map((v) => yText(v, weft.locale.value ?? 'en-US')))
+
+const { active, point, leave, onKey, clear } = useChartCursor(() => at.value)
+const tip = computed(() => (active.value === null ? null : { k: active.value, at: at.value[active.value]!, top: tops.value[active.value]! }))
+const said = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, props.values.length)}: ${texts.value[tip.value.k]}` : ''))
+</script>
+
+<template>
+  <div ref="root" class="weft-chart weft-sparkline" :data-width="width" :data-weft-w="widthId">
+    <div class="weft-chart__plot" @pointermove="point" @pointerdown="point" @pointerleave="leave" @pointercancel="clear">
+      <svg class="weft-chart__svg" role="img" :aria-label="label" tabindex="0" viewBox="0 0 100 100" preserveAspectRatio="none" @keydown="onKey" @blur="clear">
+        <path v-if="fill" class="weft-chart__area" data-series="1" :d="fill" />
+        <path v-if="line" class="weft-chart__line" data-series="1" :d="line" />
+      </svg>
+      <p v-if="!values.length" class="weft-chart__empty">{{ t.empty }}</p>
+      <template v-if="tip">
+        <span class="weft-chart__dot" data-series="1" :style="{ left: pct(tip.at), top: pct(tip.top) }" />
+        <div class="weft-chart__tip" :data-side="tip.at > 50 ? 'start' : 'end'" :style="{ left: pct(tip.at) }" aria-hidden="true"><b>{{ texts[tip.k] }}</b></div>
+      </template>
+    </div>
+    <table v-if="values.length" class="weft-visually-hidden">
+      <caption>{{ label }}</caption>
+      <tbody>
+        <tr v-for="(text, k) in texts" :key="k"><th scope="row">{{ k + 1 }}</th><td>{{ text }}</td></tr>
+      </tbody>
+    </table>
+    <p class="weft-chart__said weft-visually-hidden" aria-live="polite">{{ said }}</p>
+  </div>
+</template>

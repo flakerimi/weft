@@ -382,7 +382,7 @@
       "file": "packages/ui/src/charts/AreaChart.vue",
       "purpose": "Amounts over time filled to zero, overlapping or stacked into a total.",
       "use": "For a volume over time (traffic, storage, revenue), and with `stacked` for how its parts make up the total (accounts by plan, requests by status).",
-      "avoid": "For a trend to compare without filling, or series that cross, use LineChart; for a single figure, StatCard; for exact values to read off, Table.",
+      "avoid": "For a trend to compare without filling, or series that cross, use LineChart; for one figure's recent shape, Sparkline; for exact values to read off, Table.",
       "adapts": {
         "input": "On touch a press shows the values at the nearest x and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
         "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
@@ -6494,7 +6494,7 @@
       "file": "packages/ui/src/charts/LineChart.vue",
       "purpose": "Values over time or an ordered x, a line per series, with a tooltip.",
       "use": "For a trend a person follows (orders per day, response time, sign-ups by month), one series or a few to compare, from an array or live data.",
-      "avoid": "For volumes, or parts that make up a total, use AreaChart (stacked); for a single figure, StatCard; for exact values to read off, Table.",
+      "avoid": "For volumes, or parts that make up a total, use AreaChart (stacked); for one figure's recent shape, Sparkline; for exact values to read off, Table.",
       "adapts": {
         "input": "On touch a press shows the values at the nearest x and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
         "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
@@ -8701,6 +8701,66 @@
           "title": "Range",
           "file": "packages/ui/examples/Slider/range.vue",
           "source": "<script setup vapor lang=\"ts\">\nimport { ref } from 'vue'\nimport { FormField, Slider } from '@weft/ui'\n\nconst price = ref<number | number[]>([20, 80])\n</script>\n\n<template>\n  <FormField label=\"Price\" :hint=\"Array.isArray(price) ? `€${price[0]} to €${price[1]}` : ''\">\n    <Slider v-model=\"price\" :min=\"0\" :max=\"200\" :step=\"5\" :min-steps-between-thumbs=\"2\" />\n  </FormField>\n</template>\n"
+        }
+      ]
+    },
+    {
+      "name": "Sparkline",
+      "group": "charts",
+      "file": "packages/ui/src/charts/Sparkline.vue",
+      "purpose": "A small line of how one figure went, with no axes, beside the figure.",
+      "use": "Next to a key figure (sign-ups this week, a server's load, a price), where the shape of its recent values matters more than any one of them.",
+      "avoid": "For values to read off or compare, use LineChart, with axes and a legend; for the figure itself, StatCard.",
+      "adapts": {
+        "input": "On touch a press shows the nearest value and a scroll takes it away; with a pointer it follows and goes when the pointer leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
+        "surface": "Nothing changes in behaviour; its tooltip follows the surface's type scale.",
+        "width": "It fills its container's width, 40 px tall unless the container sizes it; nothing else changes, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "values",
+          "type": "number[]",
+          "required": true,
+          "default": null,
+          "description": "The figure's values, oldest first."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the values are, said as its name and the caption of its table: \"Sign-ups this week\"."
+        },
+        {
+          "name": "area",
+          "type": "boolean",
+          "required": false,
+          "default": null,
+          "description": "Fill under the line."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "`values` are the figure's values, oldest first, drawn left to right with\nthe lowest at the bottom and the highest at the top (no zero line: it\nshows the shape, not the size), in the theme's first chart colour,\n`--weft-chart-1`. Equal values draw a level line across the middle.\n`area` fills under the line.\n\n`label` says what the values are: it is the svg's accessible name\n(`role=\"img\"`) and the caption of a visually hidden table of the values,\nnumbered from 1. The chart takes focus: **Arrow Left** and **Right** move\na tooltip of the value from point to point, **Home** and **End** go to the\nfirst and the last, **Escape** closes it, and a live region says where it\nis (\"3 of 12: 18\"; translate with `labels.point`). A pointer, or a press\non touch, shows the nearest value. Values are written for the locale (a\nWeftProvider's, else `en-US`).\n\nGive it the array a timer or a live stream grows and it redraws in place.\n`useLiveSeries` is not in `@weft/ui` yet (it comes with live data, phase\nW6: see Coming next); the live example adds a value on a timer instead.\nNothing is animated but the tooltip's move, which stands still under\nreduced motion. With no values it says \"No data\" (`labels.empty`).",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/Sparkline/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { Sparkline } from '@weft/ui'\n\nconst signups = [32, 41, 38, 45, 52, 49, 61, 58, 66, 72, 69, 80]\n</script>\n\n<template>\n  <Sparkline :values=\"signups\" label=\"Sign-ups, the last 12 days\" />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/Sparkline/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// A reading a second. useLiveSeries('load', pick) will give these as points\n// from /api/live; until it is in @weft/ui, a timer stands in.\nimport { onMounted, onUnmounted, ref } from 'vue'\nimport { Sparkline } from '@weft/ui'\n\nconst load = ref([42, 47, 44, 51, 58, 55, 49, 53])\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const last = load.value.at(-1)!\n    load.value = [...load.value, Math.min(100, Math.max(0, last + Math.round(Math.random() * 12 - 6)))].slice(-40)\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\n</script>\n\n<template>\n  <Sparkline :values=\"load\" label=\"Server load, percent\" area />\n</template>\n"
         }
       ]
     },

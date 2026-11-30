@@ -1,3 +1,5 @@
+import { ref, watch, type Ref } from 'vue'
+
 // What every chart shares: the data's shape, round ticks, where each x
 // falls, the paths, and the table of the data each chart carries for
 // assistive technology. Plain functions, so the charts draw the same on the
@@ -22,9 +24,11 @@ export interface ChartSeries {
 export interface ChartLabels {
   /** Drawn in place of the chart when it has no points. */
   empty: string
+  /** A Sparkline's value by its place, said before it: "3 of 12". */
+  point: (place: number, count: number) => string
 }
 
-export const CHART_LABELS: ChartLabels = { empty: 'No data' }
+export const CHART_LABELS: ChartLabels = { empty: 'No data', point: (place, count) => `${place} of ${count}` }
 
 /** The colours a chart draws its series in, --weft-chart-1 to -6; a seventh series takes the first again. */
 export const seriesColor = (i: number) => (i % 6) + 1
@@ -202,4 +206,49 @@ export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartes
     rows: values.map((row, k) => ({ x: xs[k]!, values: row.map((v) => (v === undefined ? '' : yText(v, opts.locale, opts.yFormat))) })),
     empty: n === 0,
   }
+}
+
+/** Where a chart's tooltip is, and the handlers that move it. */
+export interface ChartCursor {
+  /** The point the tooltip is at, by its place; null when it is closed. */
+  active: Ref<number | null>
+  /** pointermove and pointerdown on the plot: the point nearest the pointer. */
+  point: (e: PointerEvent) => void
+  /** pointerleave: a mouse that leaves takes the tooltip with it; a finger lifting leaves it where it pressed. */
+  leave: (e: PointerEvent) => void
+  /** keydown on the focused chart: the arrows step, Home and End jump, Escape closes. */
+  onKey: (e: KeyboardEvent) => void
+  /** pointercancel (a scroll took the touch) and blur: close it. */
+  clear: () => void
+}
+
+/** The tooltip's place among the points at `at()` (percent from the left), moved by a pointer, a press or the keys. */
+export function useChartCursor(at: () => number[]): ChartCursor {
+  const active = ref<number | null>(null)
+  // Data that shrinks keeps the tooltip on a point that is still there.
+  watch(
+    () => at().length,
+    (n) => {
+      if (active.value !== null && active.value >= n) active.value = n ? n - 1 : null
+    },
+  )
+  const point = (e: PointerEvent) => {
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    if (!box.width) return
+    const k = nearest(at(), ((e.clientX - box.left) / box.width) * 100)
+    active.value = k < 0 ? null : k
+  }
+  const leave = (e: PointerEvent) => {
+    if (e.pointerType !== 'touch') active.value = null
+  }
+  const onKey = (e: KeyboardEvent) => {
+    const n = at().length
+    const k = active.value
+    if (!n || (e.key === 'Escape' && k === null)) return
+    const next = ({ ArrowRight: k === null ? 0 : Math.min(n - 1, k + 1), ArrowLeft: k === null ? n - 1 : Math.max(0, k - 1), Home: 0, End: n - 1, Escape: null } as Record<string, number | null>)[e.key]
+    if (next === undefined) return
+    e.preventDefault()
+    active.value = next
+  }
+  return { active, point, leave, onKey, clear: () => (active.value = null) }
 }

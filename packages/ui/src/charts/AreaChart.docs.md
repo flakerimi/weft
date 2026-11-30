@@ -2,7 +2,7 @@
 group: charts
 purpose: Amounts over time filled to zero, overlapping or stacked into a total.
 use: For a volume over time (traffic, storage, revenue), and with `stacked` for how its parts make up the total (accounts by plan, requests by status).
-avoid: For a trend to compare without filling, or series that cross, use LineChart; for a single figure, StatCard; for exact values to read off, Table.
+avoid: For a trend to compare without filling, or series that cross, use LineChart; for one figure's recent shape, Sparkline; for exact values to read off, Table.
 adapts:
   input: On touch a press shows the values at the nearest x and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).
   surface: Nothing changes in behaviour; its labels follow the surface's type scale.

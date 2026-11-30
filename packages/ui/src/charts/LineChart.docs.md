@@ -2,7 +2,7 @@
 group: charts
 purpose: Values over time or an ordered x, a line per series, with a tooltip.
 use: For a trend a person follows (orders per day, response time, sign-ups by month), one series or a few to compare, from an array or live data.
-avoid: For volumes, or parts that make up a total, use AreaChart (stacked); for a single figure, StatCard; for exact values to read off, Table.
+avoid: For volumes, or parts that make up a total, use AreaChart (stacked); for one figure's recent shape, Sparkline; for exact values to read off, Table.
 adapts:
   input: On touch a press shows the values at the nearest x and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).
   surface: Nothing changes in behaviour; its labels follow the surface's type scale.

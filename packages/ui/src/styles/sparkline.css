@@ -1,0 +1,6 @@
+/* Sparkline: a chart's plot alone, 40px tall unless its container sizes it,
+   with no axes and no margin. Its tooltip, the value alone, sits above the
+   line, beside its point. */
+.weft-sparkline { display: block; block-size: 40px; }
+.weft-sparkline .weft-chart__plot { block-size: 100%; margin: 0; }
+.weft-sparkline .weft-chart__tip { inset-block: auto calc(100% + var(--weft-space-1, 4px)); min-inline-size: 0; padding: var(--weft-space-1, 4px) var(--weft-space-2, 8px); }
