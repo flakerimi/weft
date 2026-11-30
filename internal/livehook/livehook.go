@@ -9,9 +9,10 @@ import (
 )
 
 var (
-	mu             sync.Mutex
-	heartbeats     = map[any]time.Duration{}
-	writeDeadlines = map[any]time.Duration{}
+	mu              sync.Mutex
+	heartbeats      = map[any]time.Duration{}
+	writeDeadlines  = map[any]time.Duration{}
+	afterSubscribes = map[any]func(){}
 )
 
 // SetHeartbeat replaces the heartbeat interval on app (a *warp.App); values <= 0
@@ -50,4 +51,27 @@ func WriteDeadline(app any) time.Duration {
 	mu.Lock()
 	defer mu.Unlock()
 	return writeDeadlines[app]
+}
+
+// SetAfterSubscribe registers a test hook on app (a *warp.App) that runs once
+// right after a stream subscribes to the event bus and before it reads Since.
+func SetAfterSubscribe(app any, fn func()) {
+	mu.Lock()
+	defer mu.Unlock()
+	if fn == nil {
+		delete(afterSubscribes, app)
+		return
+	}
+	afterSubscribes[app] = fn
+}
+
+// RunAfterSubscribe runs and clears the hook SetAfterSubscribe registered for app.
+func RunAfterSubscribe(app any) {
+	mu.Lock()
+	fn := afterSubscribes[app]
+	delete(afterSubscribes, app)
+	mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }

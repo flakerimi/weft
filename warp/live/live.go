@@ -48,7 +48,9 @@ type module struct {
 //     which takes precedence over last=). It answers 404 when no topic is asked for
 //     or a topic is undeclared, 401 or 403 when auth.Check refuses any topic, and
 //     503 past LIVE_MAX_STREAMS. Otherwise it streams text/event-stream:
-//     "retry: 3000\nid: <boot>-<head>\n\n" first, missed events in order or one
+//     "retry: 3000\nid: <boot>-<cursor>\n\n" first (where <cursor> is the client's
+//     own last id when replaying from inside the ring, or the current head id
+//     otherwise), missed events in order or one
 //     "id: <boot>-<head>\nevent: reset\ndata: {}\n\n" when the last ID is from
 //     another boot or outside the ring, live events as "id: <boot>-<id>\nevent: <name>\ndata: <json>\n\n",
 //     and ": ping\n\n" every 25 seconds. A stream closes when a heartbeat's
@@ -163,8 +165,10 @@ func (m *module) serve(w http.ResponseWriter, r *http.Request) {
 
 	ch, unsub := m.bus.Subscribe(topics)
 	defer unsub()
+	livehook.RunAfterSubscribe(m.app)
 
 	headWire := m.bus.HeadWireID()
+	firstWire := headWire
 	lastID, hasLast, validLast := m.parseLastID(r)
 	var replayed []events.Event
 	sendReset := false
@@ -177,6 +181,9 @@ func (m *module) serve(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				sendReset = true
 			} else {
+				if boot := m.bus.Boot(); boot != "" {
+					firstWire = boot + "-" + strconv.FormatUint(lastID, 10)
+				}
 				topicSet := make(map[string]bool, len(topics))
 				for _, t := range topics {
 					topicSet[t] = true
@@ -217,8 +224,8 @@ func (m *module) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	firstFrame := "retry: 3000\n"
-	if headWire != "" {
-		firstFrame += "id: " + headWire + "\n"
+	if firstWire != "" {
+		firstFrame += "id: " + firstWire + "\n"
 	}
 	firstFrame += "\n"
 	if !writeChunk(firstFrame) {

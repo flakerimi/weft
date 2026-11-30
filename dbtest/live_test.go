@@ -41,6 +41,7 @@ func readFrames(r io.Reader) <-chan sseFrame {
 	go func() {
 		defer close(ch)
 		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 64*1024), 256*1024)
 		var cur sseFrame
 		hasFields := false
 		for sc.Scan() {
@@ -428,20 +429,50 @@ func TestLiveReplaysOrResets(t *testing.T) {
 		firstWireID := wireIDs[0]
 		secondWireID := wireIDs[1]
 
-		// 1. Inside the ring (last=firstWireID): missed events for p2 and p3 come in order.
-		resp, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products&last=" + firstWireID)
+		// 1. Inside the ring (last=firstWireID): the first frame carries the client's
+		// own cursor (firstWireID), so if the connection is cut right after the first
+		// frame before the replayed events arrive, reconnecting with that id still
+		// replays p2 and p3 in order.
+		cutResp, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products&last=" + firstWireID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cutFrames := readFrames(cutResp.Body)
+		cutFirst := <-cutFrames
+		cutResp.Body.Close()
+		if cutFirst.retry != "3000" || cutFirst.id != firstWireID {
+			t.Fatalf("first frame when replaying from %s = %+v, want retry: 3000 and id: %s", firstWireID, cutFirst, firstWireID)
+		}
+
+		// Reconnect using the id from that cut first frame (cutFirst.id == firstWireID):
+		// both missed events (p2 and p3) arrive in order.
+		reconnCutReq, err := http.NewRequest(http.MethodGet, rl.baseURL+"/api/live?topic=products&last="+firstWireID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconnCutReq.Header.Set("Last-Event-ID", cutFirst.id)
+		resp, err := viewerCl.Do(reconnCutReq)
 		if err != nil {
 			t.Fatal(err)
 		}
 		frames := readFrames(resp.Body)
-		if f := <-frames; f.retry != "3000" {
-			t.Fatalf("first frame = %+v, want retry: 3000", f)
+		if f := <-frames; f.retry != "3000" || f.id != firstWireID {
+			t.Fatalf("first frame = %+v, want retry: 3000 and id: %s", f, firstWireID)
 		}
 		f1 := <-frames
 		f2 := <-frames
-		resp.Body.Close()
 		if f1.event != "products.created" || f1.data != `{"id":2}` || f2.event != "products.created" || f2.data != `{"id":3}` {
+			resp.Body.Close()
 			t.Fatalf("replayed frames = %+v, %+v; want products 2 and 3", f1, f2)
+		}
+		// Emit a new event and assert it is the very next frame on the stream (proving p2 and p3 arrived once each).
+		if err := rl.bus.Emit(ctx, "products.after_replay", map[string]int{"n": 4}); err != nil {
+			t.Fatal(err)
+		}
+		f3 := <-frames
+		resp.Body.Close()
+		if f3.event != "products.after_replay" || f3.data != `{"n":4}` {
+			t.Fatalf("frame after replayed p2 and p3 = %+v, want products.after_replay {\"n\":4} (no duplicate replay)", f3)
 		}
 
 		// I2: Last-Event-ID header takes precedence over an older ?last= in the URL.
@@ -612,9 +643,11 @@ func TestLiveClosesWhenRoleLowered(t *testing.T) {
 
 func TestLiveOverflowAndWriteDeadline(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {
-		// I3: A client that stops reading and overflows its 64-event buffer is
-		// closed, a reading client on the same topic gets every event, and the
-		// stream cap slot is freed.
+		// R2-I1 (overflow half): Leave the write deadline at its 10 s default.
+		// A client that never reads while events are emitted overflows its 64-event
+		// buffer and is closed by the server (response ended with chunked terminator
+		// or EOF and fewer events than were emitted), while a reading client on the
+		// same topic receives every event, and the stream cap slot is freed.
 		rl := startLiveServer(t, vars, map[string]string{"LIVE_MAX_STREAMS": "2"})
 		_, viewerCl, _ := seedOwnerAndViewer(t, rl)
 
@@ -627,8 +660,8 @@ func TestLiveOverflowAndWriteDeadline(t *testing.T) {
 		goodFrames := readFrames(goodResp.Body)
 		<-goodFrames // retry: 3000
 
-		// Open a raw TCP stream on public_news that reads only the HTTP response headers
-		// and never reads the body (or stops reading after the first frame).
+		// Open a raw TCP stream on public_news that reads the HTTP response headers
+		// and initial retry frame, then stops reading until all 300 events have been emitted.
 		rawConn, err := net.Dial("tcp", rl.addr)
 		if err != nil {
 			t.Fatal(err)
@@ -645,7 +678,6 @@ func TestLiveOverflowAndWriteDeadline(t *testing.T) {
 				break
 			}
 		}
-		// Read the initial retry frame so the handler enters its select loop.
 		for {
 			line, err := br.ReadString('\n')
 			if err != nil {
@@ -656,64 +688,118 @@ func TestLiveOverflowAndWriteDeadline(t *testing.T) {
 			}
 		}
 
-		// Emit 70 events on public_news: the stalled stream's 64-event subscriber
-		// channel overflows and closes, ending its handler and freeing its stream slot.
-		for i := 1; i <= 70; i++ {
-			if err := rl.bus.Emit(ctx, "public_news.item", map[string]int{"i": i}); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		// The reading stream receives all 70 events in order.
-		for i := 1; i <= 70; i++ {
-			select {
-			case f := <-goodFrames:
-				want := fmt.Sprintf(`{"i":%d}`, i)
-				if f.event != "public_news.item" || f.data != want {
-					t.Fatalf("good stream event %d = %+v, want %s", i, f, want)
+		const totalEvents = 300
+		bigPad := strings.Repeat("x", 60*1024)
+		emitDone := make(chan struct{})
+		go func() {
+			defer close(emitDone)
+			for i := 1; i <= totalEvents; i++ {
+				if err := rl.bus.Emit(ctx, "public_news.item", map[string]any{"i": i, "pad": bigPad}); err != nil {
+					t.Errorf("Emit %d: %v", i, err)
+					return
 				}
-			case <-time.After(3 * time.Second):
+				if i%16 == 0 {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+		}()
+
+		// The reading stream receives all 300 events in order.
+		for i := 1; i <= totalEvents; i++ {
+			select {
+			case f, ok := <-goodFrames:
+				if !ok {
+					t.Fatalf("good stream closed early at event %d", i)
+				}
+				var got struct {
+					I int `json:"i"`
+				}
+				if err := json.Unmarshal([]byte(f.data), &got); err != nil || f.event != "public_news.item" || got.I != i {
+					t.Fatalf("good stream event %d = %+v, want i=%d", i, f, i)
+				}
+			case <-time.After(10 * time.Second):
 				t.Fatalf("good stream timed out at event %d", i)
 			}
 		}
+		<-emitDone
 
-		// Drain rawConn to EOF to confirm the server closed the overflowed stream.
+		// Now let the stalled client read what was buffered: because the overflow
+		// closed its subscriber channel and the handler returned, the server has
+		// ended the HTTP response (chunked terminator 0\r\n\r\n or EOF) well before
+		// the 10 s write deadline, with fewer than totalEvents events.
 		_ = rawConn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		_, _ = io.Copy(io.Discard, br)
+		stalledEvents := 0
+		responseEnded := false
+		for {
+			line, err := br.ReadString('\n')
+			if strings.HasPrefix(line, "event: public_news.item") {
+				stalledEvents++
+			}
+			if line == "0\r\n" {
+				_, _ = br.ReadString('\n')
+				responseEnded = true
+				break
+			}
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					responseEnded = true
+				}
+				break
+			}
+		}
+		if !responseEnded {
+			t.Fatalf("overflowed stream response did not end within 2s (stalledEvents=%d)", stalledEvents)
+		}
+		if stalledEvents >= totalEvents {
+			t.Fatalf("overflowed stream received %d events, want fewer than %d", stalledEvents, totalEvents)
+		}
 
-		// And LIVE_MAX_STREAMS (2) has the slot back, so viewerCl can open a second stream.
+		// And while rawConn is still open, LIVE_MAX_STREAMS (2) has the slot back!
 		slotBackResp, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products")
 		if err != nil {
 			t.Fatal(err)
 		}
 		slotBackResp.Body.Close()
 		if slotBackResp.StatusCode != http.StatusOK {
-			t.Fatalf("opening stream after overflow close = %d, want 200 (slot freed)", slotBackResp.StatusCode)
+			t.Fatalf("opening stream after overflow close got %d, want 200 (slot not freed)", slotBackResp.StatusCode)
 		}
+		_ = rawConn.Close()
 
-		// m2: Per-write deadline cuts a client whose TCP receive window stalls during a write.
+		// R2-I1 (write-deadline half): Only the per-write deadline can free the slot
+		// when fewer than 64 events are emitted (so the 64-event subscriber buffer
+		// never overflows), and stallConn is kept open without reading.
 		livehook.SetWriteDeadline(rl.app, 50*time.Millisecond)
+		defer livehook.SetWriteDeadline(rl.app, 0)
 		stallConn, err := net.Dial("tcp", rl.addr)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stallConn.Close()
 		if tcp, ok := stallConn.(*net.TCPConn); ok {
-			_ = tcp.SetReadBuffer(1024)
+			_ = tcp.SetReadBuffer(4096)
 		}
 		_, _ = io.WriteString(stallConn, "GET /api/live?topic=public_news HTTP/1.1\r\nHost: "+rl.addr+"\r\n\r\n")
 		stallBR := bufio.NewReader(stallConn)
-		// Read only the status line so the server is open, then never read from stallConn again
-		// while sending large 60KB payloads that fill the kernel socket buffer and hit the 50ms write deadline.
 		if _, err := stallBR.ReadString('\n'); err != nil {
 			t.Fatal(err)
 		}
+		// Emit 45 events of 60 KB (under the 64-event channel capacity so overflow
+		// never triggers, but ~2.7 MB is enough to fill the socket buffer so writeChunk
+		// blocks and hits the 50 ms write deadline).
 		bigPayload := map[string]string{"pad": strings.Repeat("x", 60*1024)}
-		for range 40 {
+		for range 45 {
 			_ = rl.bus.Emit(ctx, "public_news.big", bigPayload)
 		}
-		// Drain stallConn so the closed handler finishes cleanly; within 500ms the slot is free.
-		_ = stallConn.Close()
+		// Drain the reading stream's 45 events so it stays healthy.
+		for range 45 {
+			select {
+			case <-goodFrames:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out draining goodFrames in write-deadline check")
+			}
+		}
+		// Keep stallConn open and never read from it; poll up to 1 s for the 50 ms
+		// write deadline to abort the stalled handler and free the second stream slot.
 		var freed bool
 		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 			rCheck, err := viewerCl.Get(rl.baseURL + "/api/live?topic=products")
@@ -727,28 +813,30 @@ func TestLiveOverflowAndWriteDeadline(t *testing.T) {
 			}
 		}
 		if !freed {
-			t.Fatal("stream slot was not freed after write deadline / close")
+			t.Fatal("stream slot was not freed by the per-write deadline while stallConn stayed open")
 		}
 	})
 }
 
 func TestLiveReplayDedupe(t *testing.T) {
-	// m2: If an event is in both the live subscription channel and the Since(lastID)
-	// replay slice, the stream deduplicates it (e.ID <= maxReplayed) and delivers
-	// it only once.
-	_, b := events.Module(), (*events.Bus)(nil)
+	// R2-m1: Emit an event right after Subscribe and before Since(lastID) via
+	// livehook.SetAfterSubscribe so the event is present in BOTH the replay slice
+	// and the subscriber channel, and verify e.ID <= maxReplayed delivers it once.
 	app := warp.New(warp.Config{})
 	app.Use(events.Module(), live.Module())
-	b = events.For(app)
+	b := events.For(app)
 	b.Topic("public_news", events.Public)
 
 	if err := b.Emit(ctx, "public_news.item", map[string]int{"i": 1}); err != nil {
 		t.Fatal(err)
 	}
 	firstWire := b.HeadWireID()
-	if err := b.Emit(ctx, "public_news.item", map[string]int{"i": 2}); err != nil {
-		t.Fatal(err)
-	}
+
+	livehook.SetAfterSubscribe(app, func() {
+		if err := b.Emit(ctx, "public_news.item", map[string]int{"i": 2}); err != nil {
+			t.Errorf("Emit in AfterSubscribe: %v", err)
+		}
+	})
 
 	ln := listenTCP(t)
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -769,14 +857,15 @@ func TestLiveReplayDedupe(t *testing.T) {
 	frames := readFrames(resp.Body)
 	<-frames // retry: 3000
 
-	// Event 2 arrives from replay; now emit Event 3 and ensure Event 2 is not sent twice.
+	// Event 2 was emitted between Subscribe and Since, so it is in both replayed
+	// and ch; then emit Event 3 and assert Event 2 arrives once followed by Event 3.
 	if err := b.Emit(ctx, "public_news.item", map[string]int{"i": 3}); err != nil {
 		t.Fatal(err)
 	}
 	f2 := <-frames
 	f3 := <-frames
 	if f2.data != `{"i":2}` || f3.data != `{"i":3}` {
-		t.Fatalf("frames after replay+live = %+v then %+v, want {\"i\":2} then {\"i\":3} with no duplicate", f2, f3)
+		t.Fatalf("frames after replay+live overlap = %+v then %+v, want {\"i\":2} then {\"i\":3} with no duplicate", f2, f3)
 	}
 }
 

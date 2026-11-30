@@ -36,8 +36,8 @@ if [ "$phase" = build ]; then
 	go test -count=1 -timeout 30m $(go list ./... | grep -v '/cmd/weft$')
 	go test -count=1 -short -timeout 15m ./cmd/weft
 	cd dbtest
-	go vet ./...
-	go test -c -o /w/dbtest.test .
+	GOGC=50 go vet -p 1 ./...
+	GOGC=50 go test -p 1 -c -o /w/dbtest.test .
 	exit 0
 fi
 

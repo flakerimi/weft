@@ -521,13 +521,17 @@ type countPayload struct {
 
 func (s *Store[T]) emitID(ctx context.Context, action string, id int64) {
 	if s.db != nil {
-		_ = events.For(s.db.app).EmitFor(ctx, s.db, s.name+"."+action, idPayload{ID: id})
+		if bus := events.For(s.db.app); bus != nil {
+			_ = bus.EmitFor(ctx, s.db, s.name+"."+action, idPayload{ID: id})
+		}
 	}
 }
 
 func (s *Store[T]) emitCount(ctx context.Context, count int) {
 	if count > 0 && s.db != nil {
-		_ = events.For(s.db.app).EmitFor(ctx, s.db, s.name+".changed", countPayload{Count: count})
+		if bus := events.For(s.db.app); bus != nil {
+			_ = bus.EmitFor(ctx, s.db, s.name+".changed", countPayload{Count: count})
+		}
 	}
 }
 
