@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/events"
 )
@@ -66,7 +67,7 @@ func NewStore[T any](db *DB, table string) *Store[T] {
 			recordTableFileMeta(reflect.TypeFor[T](), table, db.app)
 			for _, c := range t.cols {
 				if c.file.isFile {
-					db.app.RequireModule("storage", fmt.Sprintf("%s: %s has a *data.File field and the app has no storage module; list storage.Module() in app/modules.go.", table, c.field))
+					datahook.RequireModule(db.app, "storage", fmt.Sprintf("%s: %s has a *data.File field and the app has no storage module; list storage.Module() in app/modules.go.", table, c.field))
 					break
 				}
 			}

@@ -187,8 +187,10 @@ func (db *DB) add(t *table) bool {
 	// set of names in SQLite, so a table may not be named like an index
 	// either, nor an index like a table.
 	var clashes []string
-	if t.name == migrationsTable || t.name == filesTable {
-		clashes = append(clashes, fmt.Sprintf("%s: the table is reserved by warp/data; give the store of %s another table.", t.name, t.model))
+	if t.name == migrationsTable {
+		clashes = append(clashes, fmt.Sprintf("%s: the table is reserved by warp/data, which keeps its migration history in it; give the store of %s another table.", t.name, t.model))
+	} else if t.name == filesTable {
+		clashes = append(clashes, fmt.Sprintf("%s: the table is reserved by warp/data, which keeps uploaded files' records in it; give the store of %s another table.", t.name, t.model))
 	}
 	if other := db.indexes[t.name]; other != nil {
 		clashes = append(clashes, fmt.Sprintf("%s: the table would be named like the unique index for %s of the %s store; rename the table.",

@@ -15,9 +15,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/auth"
 	"github.com/flakerimi/weft/warp/auth/authtest"
@@ -52,6 +54,13 @@ type FileProduct struct {
 	Badge  *data.File `json:"badge" data:"image,max=1KB,public"`
 	Manual *data.File `json:"manual" data:"file,accept=application/pdf,max=2MB"`
 	Note   *data.File `json:"note" data:"file,accept=text/plain,max=1MB"`
+	Raw    *data.File `json:"raw" data:"file"`
+}
+
+type OpenFileSubmission struct {
+	data.Record
+	Title string     `json:"title" warp:"required"`
+	Photo *data.File `json:"photo" data:"image,max=5MB"`
 }
 
 type SoftFileProduct struct {
@@ -101,10 +110,12 @@ func startFilesApp(t *testing.T, vars map[string]string, storageOpts ...storage.
 			soft = data.NewStore[SoftFileProduct](db, "soft_file_products")
 			docs = data.NewStore[OtherFileDoc](db, "other_file_docs")
 			restricted = data.NewStore[OtherFileDoc](db, "restricted_file_docs")
+			openSubs := data.NewStore[OpenFileSubmission](db, "open_file_subs")
 			data.Resource(app, "/file_products", products, data.PerAction(auth.Per("products")))
 			data.Resource(app, "/soft_file_products", soft, data.PerAction(auth.Per("products")))
 			data.Resource(app, "/other_file_docs", docs, data.PerAction(auth.Per("products")))
 			data.Resource(app, "/restricted_file_docs", restricted, data.Each(auth.Can("users:read")))
+			data.Resource(app, "/open_file_subs", openSubs)
 		}},
 	)
 	return &runningFilesApp{
@@ -230,6 +241,9 @@ func TestUploadAttachServe(t *testing.T) {
 		if got := getRes.Header.Get("ETag"); got != wantETag {
 			t.Fatalf("ETag = %q, want %q", got, wantETag)
 		}
+		if got := getRes.Header.Get("Cache-Control"); got != "private, no-cache" {
+			t.Fatalf("Cache-Control = %q, want private, no-cache", got)
+		}
 		if got := getRes.Header.Get("X-Content-Type-Options"); got != "nosniff" {
 			t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 		}
@@ -346,6 +360,15 @@ func TestFileReadFollowsTheRecord(t *testing.T) {
 	})
 }
 
+func countFileRows(t *testing.T, db *data.DB) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(ctx, "SELECT COUNT(*) FROM _warp_files").Scan(&n); err != nil {
+		t.Fatalf("counting _warp_files rows: %v", err)
+	}
+	return n
+}
+
 func TestUploadRefusals(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {
 		fa := startFilesApp(t, vars)
@@ -366,15 +389,69 @@ func TestUploadRefusals(t *testing.T) {
 			t.Fatalf("SVG on image field status = %d, want 422 on type (%s)", resSVG.Status, resSVG.Body)
 		}
 
-		// 3. A file 1 byte over max (badge has max=1KB = 1024 bytes) is refused with 413 in one sentence, and leaves no bytes on disk.
+		// 3. A file 1 byte over max (badge has max=1KB = 1024 bytes) is refused with 413 in one sentence, and leaves no bytes on disk or rows in _warp_files.
 		tooBig := make([]byte, 1025)
 		copy(tooBig, validPNG)
 		resBig := uploadMultipart(t, owner, "/api/files/file_products/badge", "big.png", "image/png", tooBig)
-		if resBig.Status != http.StatusRequestEntityTooLarge {
-			t.Fatalf("1 byte over max status = %d, want 413 (%s)", resBig.Status, resBig.Body)
+		if resBig.Status != http.StatusRequestEntityTooLarge || resBig.Error().Message != "The file is larger than 1 KB; choose a smaller file." {
+			t.Fatalf("1 byte over max status = %d, msg = %q, want 413 one sentence (%s)", resBig.Status, resBig.Error().Message, resBig.Body)
 		}
+
+		// 4. A file 1 byte over STORAGE_MAX_MB (10 MB on the raw field with no max=) is refused with 413 in one sentence.
+		tooBigDefault := make([]byte, (10<<20)+1)
+		copy(tooBigDefault, validPNG)
+		resBigDefault := uploadMultipart(t, owner, "/api/files/file_products/raw", "huge.bin", "application/octet-stream", tooBigDefault)
+		if resBigDefault.Status != http.StatusRequestEntityTooLarge || resBigDefault.Error().Message != "The file is larger than 10 MB; choose a smaller file." {
+			t.Fatalf("1 byte over STORAGE_MAX_MB status = %d, msg = %q", resBigDefault.Status, resBigDefault.Error().Message)
+		}
+
+		// 5. A truncated multipart body (dropped upload) is answered 400 ("The upload ended before the file did; send it again."), not 500.
+		truncReq := httptest.NewRequest(http.MethodPost, "http://warptest.local/api/files/file_products/cover",
+			strings.NewReader("--bnd\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cut.png\"\r\nContent-Type: image/png\r\n\r\n"+string(validPNG[:20])))
+		truncReq.Header.Set("Origin", "http://warptest.local")
+		truncReq.Header.Set("Content-Type", "multipart/form-data; boundary=bnd")
+		resTrunc := owner.Do(truncReq)
+		if resTrunc.Status != http.StatusBadRequest || resTrunc.Error().Message != "The upload ended before the file did; send it again." {
+			t.Fatalf("truncated upload = %d (%s), want 400 'The upload ended before the file did; send it again.'", resTrunc.Status, resTrunc.Body)
+		}
+
 		if n := countDiskFiles(t, fa.storageDir); n != 0 {
 			t.Fatalf("disk files after refused uploads = %d, want 0", n)
+		}
+		if rows := countFileRows(t, fa.db); rows != 0 {
+			t.Fatalf("_warp_files rows after refused uploads = %d, want 0", rows)
+		}
+
+		// 6. Hostile filenames: NUL bytes (PostgreSQL rejects NUL in TEXT), bidi override U+202E, and a 70 KB filename with .png extension.
+		var rawNul bytes.Buffer
+		mwNul := multipart.NewWriter(&rawNul)
+		partHNul := make(textproto.MIMEHeader)
+		partHNul.Set("Content-Disposition", `form-data; name="file"; filename*=UTF-8''a%00b%E2%80%AE.png`)
+		partHNul.Set("Content-Type", "image/png")
+		pwNul, _ := mwNul.CreatePart(partHNul)
+		_, _ = pwNul.Write(validPNG)
+		_ = mwNul.Close()
+		fnReqNul := httptest.NewRequest(http.MethodPost, "http://warptest.local/api/files/file_products/cover", &rawNul)
+		fnReqNul.Header.Set("Origin", "http://warptest.local")
+		fnReqNul.Header.Set("Content-Type", mwNul.FormDataContentType())
+		fnResNul := owner.Do(fnReqNul)
+		if fnResNul.Status != http.StatusCreated {
+			t.Fatalf("upload with NUL+bidi filename = %d (%s), want 201", fnResNul.Status, fnResNul.Body)
+		}
+		var cleanedNul data.File
+		fnResNul.JSON(&cleanedNul)
+		if cleanedNul.Name != "ab.png" || strings.ContainsRune(cleanedNul.Name, 0) || strings.ContainsRune(cleanedNul.Name, '\u202e') {
+			t.Fatalf("sanitized NUL+bidi filename = %q, want ab.png", cleanedNul.Name)
+		}
+
+		fnResLong := uploadMultipart(t, owner, "/api/files/file_products/cover", "long_"+strings.Repeat("x", 70000)+".png", "image/png", validPNG)
+		if fnResLong.Status != http.StatusCreated {
+			t.Fatalf("upload with 70KB filename = %d (%s), want 201", fnResLong.Status, fnResLong.Body)
+		}
+		var cleanedLong data.File
+		fnResLong.JSON(&cleanedLong)
+		if len(cleanedLong.Name) != 255 || !strings.HasSuffix(cleanedLong.Name, ".png") {
+			t.Fatalf("sanitized 70KB filename = %.30q (len=%d), want len=255 ending in .png", cleanedLong.Name, len(cleanedLong.Name))
 		}
 	})
 }
@@ -456,6 +533,94 @@ func TestAttachRefusals(t *testing.T) {
 		if resAttached.Status != http.StatusUnprocessableEntity || resAttached.Error().Fields["cover"] == "" {
 			t.Fatalf("reattach already-attached file = %d (%s), want 422 on cover", resAttached.Status, resAttached.Body)
 		}
+
+		// 8. Deviation 2: Malformed file values (5, "5", {"id":"5"}, {"id":5,"x":1})
+		// return 422 field error "Upload the file again.", not 400.
+		for _, badVal := range []any{5, "5", map[string]any{"id": "5"}, map[string]any{"id": 5, "x": 1}} {
+			resBad := member.Post("/api/file_products", map[string]any{
+				"name":  "Malformed File",
+				"cover": badVal,
+			})
+			if resBad.Status != http.StatusUnprocessableEntity || resBad.Error().Fields["cover"] != "Upload the file again." {
+				t.Fatalf("malformed file value %#v = %d (%s), want 422 'Upload the file again.'", badVal, resBad.Status, resBad.Body)
+			}
+		}
+
+		// 9. I1: On an unguarded resource (/open_file_subs), a signed-in user's upload
+		// records their user ID from the raw request: an anonymous attacker or another
+		// user cannot attach it (422), and the signed-in user can attach it (201).
+		// And a file uploaded by nobody (signed out) can be attached only by a request
+		// with no user, and is refused for a signed-in user.
+		anon := fa.c.Fork()
+		upOpenMember := uploadMultipart(t, member, "/api/files/open_file_subs/photo", "m_open.png", "image/png", validPNG)
+		if upOpenMember.Status != http.StatusCreated {
+			t.Fatalf("member upload to open resource = %d (%s)", upOpenMember.Status, upOpenMember.Body)
+		}
+		var openMemberFile data.File
+		upOpenMember.JSON(&openMemberFile)
+
+		// Anonymous attacker tries to attach member's pending file on open resource -> 422.
+		resAnonSteal := anon.Post("/api/open_file_subs", map[string]any{
+			"title": "Anon Steal",
+			"photo": map[string]any{"id": openMemberFile.ID},
+		})
+		if resAnonSteal.Status != http.StatusUnprocessableEntity || resAnonSteal.Error().Fields["photo"] == "" {
+			t.Fatalf("anon attaching signed-in user's upload on open resource = %d (%s), want 422", resAnonSteal.Status, resAnonSteal.Body)
+		}
+		// Another signed-in user (owner) tries to attach member's pending file -> 422.
+		resOwnerSteal := owner.Post("/api/open_file_subs", map[string]any{
+			"title": "Owner Steal",
+			"photo": map[string]any{"id": openMemberFile.ID},
+		})
+		if resOwnerSteal.Status != http.StatusUnprocessableEntity || resOwnerSteal.Error().Fields["photo"] == "" {
+			t.Fatalf("owner attaching member's upload on open resource = %d (%s), want 422", resOwnerSteal.Status, resOwnerSteal.Body)
+		}
+		// Member attaches their own pending file on open resource -> 201.
+		resMemberOpenOK := member.Post("/api/open_file_subs", map[string]any{
+			"title": "Member Legit",
+			"photo": map[string]any{"id": openMemberFile.ID},
+		})
+		if resMemberOpenOK.Status != http.StatusCreated {
+			t.Fatalf("member attaching own upload on open resource = %d (%s), want 201", resMemberOpenOK.Status, resMemberOpenOK.Body)
+		}
+
+		// File uploaded by nobody (anon) on open resource: signed-in user cannot attach it (422), anon can (201).
+		upOpenAnon := uploadMultipart(t, anon, "/api/files/open_file_subs/photo", "anon.png", "image/png", validPNG)
+		if upOpenAnon.Status != http.StatusCreated {
+			t.Fatalf("anon upload to open resource = %d (%s)", upOpenAnon.Status, upOpenAnon.Body)
+		}
+		var openAnonFile data.File
+		upOpenAnon.JSON(&openAnonFile)
+		if res := member.Post("/api/open_file_subs", map[string]any{"title": "Member Takes Anon", "photo": map[string]any{"id": openAnonFile.ID}}); res.Status != http.StatusUnprocessableEntity {
+			t.Fatalf("member attaching anon upload = %d (%s), want 422", res.Status, res.Body)
+		}
+		if res := anon.Post("/api/open_file_subs", map[string]any{"title": "Anon Legit", "photo": map[string]any{"id": openAnonFile.ID}}); res.Status != http.StatusCreated {
+			t.Fatalf("anon attaching own anon upload = %d (%s), want 201", res.Status, res.Body)
+		}
+
+		// 10. Concurrent attach race: two concurrent creates trying to attach the same
+		// pending file -> exactly one wins (201) and the other gets 422.
+		upRace := uploadMultipart(t, member, "/api/files/file_products/cover", "race.png", "image/png", validPNG)
+		var raceFile data.File
+		upRace.JSON(&raceFile)
+		var wg sync.WaitGroup
+		statuses := make([]int, 2)
+		for idx := range 2 {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				r := member.Post("/api/file_products", map[string]any{
+					"name":  fmt.Sprintf("Racer %d", i),
+					"cover": map[string]any{"id": raceFile.ID},
+				})
+				statuses[i] = r.Status
+			}(idx)
+		}
+		wg.Wait()
+		if !((statuses[0] == http.StatusCreated && statuses[1] == http.StatusUnprocessableEntity) ||
+			(statuses[1] == http.StatusCreated && statuses[0] == http.StatusUnprocessableEntity)) {
+			t.Fatalf("concurrent attach race statuses = %v, want one 201 and one 422", statuses)
+		}
 	})
 }
 
@@ -480,14 +645,31 @@ func TestReplaceClearDelete(t *testing.T) {
 		f1 := uploadCover("one.png")
 		var prod FileProduct
 		owner.Post("/api/file_products", map[string]any{"name": "Item", "cover": map[string]any{"id": f1.ID}}).JSON(&prod)
-		if countDiskFiles(t, fa.storageDir) != 1 {
-			t.Fatalf("disk files after create = %d, want 1", countDiskFiles(t, fa.storageDir))
+		if countDiskFiles(t, fa.storageDir) != 1 || countFileRows(t, fa.db) != 1 {
+			t.Fatalf("disk files/rows after create = %d/%d, want 1/1", countDiskFiles(t, fa.storageDir), countFileRows(t, fa.db))
+		}
+
+		// M7: Sending back the record's own attached file unchanged (either as {"id": f1.ID}
+		// or as the full File object returned by GET, or via Store.Update in Go) succeeds (200).
+		unchangedRes := owner.Patch(fmt.Sprintf("/api/file_products/%d", prod.ID), map[string]any{
+			"name":  "Item Renamed",
+			"cover": prod.Cover,
+		})
+		if unchangedRes.Status != http.StatusOK {
+			t.Fatalf("PATCH with unchanged full File object = %d (%s), want 200", unchangedRes.Status, unchangedRes.Body)
+		}
+		loadedProd, err := fa.products.Get(ctx, prod.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fa.products.Update(ctx, prod.ID, &loadedProd, []string{"name", "cover"}); err != nil {
+			t.Fatalf("Store.Update with loaded record's unchanged Cover = %v, want nil", err)
 		}
 
 		// 2. Replace with file 2: f1's row and bytes are deleted after commit; f2 is served.
 		f2 := uploadCover("two.png")
-		if countDiskFiles(t, fa.storageDir) != 2 {
-			t.Fatalf("disk files before replace = %d, want 2", countDiskFiles(t, fa.storageDir))
+		if countDiskFiles(t, fa.storageDir) != 2 || countFileRows(t, fa.db) != 2 {
+			t.Fatalf("disk files/rows before replace = %d/%d, want 2/2", countDiskFiles(t, fa.storageDir), countFileRows(t, fa.db))
 		}
 		patchRes := owner.Patch(fmt.Sprintf("/api/file_products/%d", prod.ID), map[string]any{
 			"cover": map[string]any{"id": f2.ID},
@@ -499,14 +681,14 @@ func TestReplaceClearDelete(t *testing.T) {
 		if prod.Cover == nil || prod.Cover.ID != f2.ID || prod.Cover.Name != "two.png" {
 			t.Fatalf("after replace prod.Cover = %+v", prod.Cover)
 		}
-		if countDiskFiles(t, fa.storageDir) != 1 {
-			t.Fatalf("disk files after replace = %d, want 1 (f1 removed)", countDiskFiles(t, fa.storageDir))
+		if countDiskFiles(t, fa.storageDir) != 1 || countFileRows(t, fa.db) != 1 {
+			t.Fatalf("disk files/rows after replace = %d/%d, want 1/1 (f1 removed)", countDiskFiles(t, fa.storageDir), countFileRows(t, fa.db))
 		}
 
 		// 3. Rolled-back update keeps the old file (f2) and its bytes on disk.
 		f3 := uploadCover("three.png")
 		boom := errors.New("rollback replace")
-		err := fa.db.Tx(ctx, func(txCtx context.Context) error {
+		err = fa.db.Tx(ctx, func(txCtx context.Context) error {
 			_, err := fa.products.Update(txCtx, prod.ID, &FileProduct{Cover: &data.File{ID: f3.ID}}, []string{"cover"})
 			if err != nil {
 				return err
@@ -596,13 +778,31 @@ func TestPendingSweep(t *testing.T) {
 			t.Fatalf("disk files before sweep = %d, want 2", countDiskFiles(t, fa.storageDir))
 		}
 
+		// M5: Write an orphan key file and a stale .tmp file in storageDir whose mtimes
+		// are 25 hours before the sweep time, with no row in _warp_files.
+		orphanSub := filepath.Join(fa.storageDir, "aa")
+		if err := os.MkdirAll(orphanSub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		orphanKeyPath := filepath.Join(orphanSub, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		orphanTmpPath := filepath.Join(orphanSub, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tmp")
+		for _, p := range []string{orphanKeyPath, orphanTmpPath} {
+			if err := os.WriteFile(p, []byte("orphan"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Chtimes(p, now, now)
+		}
+		if countDiskFiles(t, fa.storageDir) != 4 {
+			t.Fatalf("disk files with orphans before sweep = %d, want 4", countDiskFiles(t, fa.storageDir))
+		}
+
 		// Advance clock 25 hours and run Sweep.
 		now = now.Add(25 * time.Hour)
 		if err := storage.Sweep(ctx, fa.app); err != nil {
 			t.Fatalf("storage.Sweep = %v", err)
 		}
 
-		// Pending file is gone from disk and cannot be attached; attached file remains and serves 200.
+		// Pending file AND both orphan disk files are gone from disk; attached file remains and serves 200.
 		if countDiskFiles(t, fa.storageDir) != 1 {
 			t.Fatalf("disk files after 25h sweep = %d, want 1", countDiskFiles(t, fa.storageDir))
 		}
@@ -632,5 +832,128 @@ func TestStorageNeeded(t *testing.T) {
 	err := app.Err()
 	if err == nil || !strings.Contains(err.Error(), "list storage.Module() in app/modules.go") {
 		t.Fatalf("app.Err() without storage.Module() = %v, want sentence with 'list storage.Module() in app/modules.go'", err)
+	}
+}
+
+func TestUploadStreamingAndDeadline(t *testing.T) {
+	// M9: Verify that the upload route is marked Streaming() (so it outlives a 1 s
+	// REQUEST_TIMEOUT on a real listener) and enforces its own per-upload deadline
+	// (answering 408 and cleaning up any .tmp file when a trickle exceeds it).
+	storageDir := filepath.Join(t.TempDir(), "storage")
+	vars := map[string]string{
+		"DB_DRIVER":       "sqlite",
+		"DB_URL":          "file:" + filepath.Join(t.TempDir(), "upload_timeout.db"),
+		"STORAGE":         "local",
+		"STORAGE_DIR":     storageDir,
+		"STORAGE_MAX_MB":  "10",
+		"REQUEST_TIMEOUT": "1s",
+		"TRUSTED_ORIGINS": "http://127.0.0.1",
+	}
+	app := warp.New(warp.ConfigFrom(vars))
+	app.Use(
+		middleware.Module(middleware.LogTo(io.Discard)),
+		data.Module(),
+		storage.Module(),
+		moduleFunc{"open", func(a *warp.App) {
+			db := data.For(a)
+			s := data.NewStore[OpenFileSubmission](db, "open_file_subs")
+			data.Resource(a, "/open_file_subs", s)
+		}},
+	)
+	ln := listenTCP(t)
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.Run(runCtx, ln, nil) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	waitForServer(t, ln.Addr().String())
+	baseURL := "http://" + ln.Addr().String()
+
+	// Build a valid multipart payload for a PNG.
+	var fullBody bytes.Buffer
+	mw := multipart.NewWriter(&fullBody)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="file"; filename="slow.png"`)
+	h.Set("Content-Type", "image/png")
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(validPNG)
+	_ = mw.Close()
+	payload := fullBody.Bytes()
+	contentType := mw.FormDataContentType()
+
+	// 1. Upload slower than REQUEST_TIMEOUT (1.3s > 1s): succeeds with 201 because
+	// the upload route is marked with warp.Streaming().
+	pr1, pw1 := io.Pipe()
+	go func() {
+		half := len(payload) / 2
+		_, _ = pw1.Write(payload[:half])
+		time.Sleep(1300 * time.Millisecond)
+		_, _ = pw1.Write(payload[half:])
+		_ = pw1.Close()
+	}()
+	req1, err := http.NewRequest(http.MethodPost, baseURL+"/api/files/open_file_subs/photo", pr1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req1.Header.Set("Origin", baseURL)
+	req1.Header.Set("Content-Type", contentType)
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatalf("slow upload past REQUEST_TIMEOUT failed: %v", err)
+	}
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusCreated {
+		t.Fatalf("slow upload past REQUEST_TIMEOUT status = %d, want 201", resp1.StatusCode)
+	}
+	if countDiskFiles(t, storageDir) != 1 {
+		t.Fatalf("disk files after slow upload = %d, want 1", countDiskFiles(t, storageDir))
+	}
+
+	// 2. Upload slower than the per-upload deadline (200ms override): cut at ~200ms
+	// with 408 and leaves no .tmp or new file on disk.
+	datahook.SetUploadTimeout(app, 200*time.Millisecond)
+	defer datahook.SetUploadTimeout(app, 0)
+	pr2, pw2 := io.Pipe()
+	go func() {
+		// Trickle 64 bytes every 20ms so http.Client's body writer notices as soon
+		// as the server answers 408 and closes the connection at ~200ms.
+		half := len(payload) - 10
+		_, _ = pw2.Write(payload[:half])
+		pad := bytes.Repeat([]byte{'a'}, 64)
+		for range 80 {
+			time.Sleep(20 * time.Millisecond)
+			if _, wErr := pw2.Write(pad); wErr != nil {
+				return
+			}
+		}
+		_ = pw2.Close()
+	}()
+	req2, err := http.NewRequest(http.MethodPost, baseURL+"/api/files/open_file_subs/photo", pr2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req2.Header.Set("Origin", baseURL)
+	req2.Header.Set("Content-Type", contentType)
+	began := time.Now()
+	resp2, err := http.DefaultClient.Do(req2)
+	took := time.Since(began)
+	_ = pw2.Close()
+	if err == nil {
+		bodyBytes, _ := io.ReadAll(resp2.Body)
+		resp2.Body.Close()
+		if resp2.StatusCode != http.StatusRequestTimeout {
+			t.Fatalf("timed-out upload status = %d (%s), want 408", resp2.StatusCode, string(bodyBytes))
+		}
+	}
+	if took > 1*time.Second {
+		t.Fatalf("timed-out upload took %v, want cut at ~200ms deadline", took)
+	}
+	if countDiskFiles(t, storageDir) != 1 {
+		t.Fatalf("disk files after timed-out upload = %d, want 1 (no .tmp or second file left)", countDiskFiles(t, storageDir))
 	}
 }

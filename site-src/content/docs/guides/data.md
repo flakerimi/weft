@@ -248,7 +248,13 @@ type SoftRecord struct {
 	DeletedAt *time.Time `json:"deleted_at,omitempty" warp:"readonly"`
 }
 type Ref struct{ ID int64 `json:"id"`; Name string `json:"name"` }
-type File struct{ ID int64 `json:"id"`; Name, Type string; Size int64; URL string `json:"url,omitempty"` }
+type File struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Size int64  `json:"size"`
+	URL  string `json:"url,omitempty"`
+}
 type AllQuery struct{ Q string `query:"q"` }
 type ID struct{ ID int64 `path:"id"` }
 type Query struct {

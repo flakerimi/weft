@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/flakerimi/weft/internal/datahook"
 )
 
 // Description is what an app says of itself: every route, and every struct
@@ -104,18 +106,6 @@ type FieldInfo struct {
 	Upload   string     `json:"upload,omitempty"`
 }
 
-// FileFieldDescriber inspects a struct field and reports its format ("image" or
-// "file"), accept, max size in bytes, and upload path when it is a file field.
-type FileFieldDescriber func(owner reflect.Type, f reflect.StructField) (format, accept string, maxBytes int64, upload string, ok bool)
-
-var fileDescriber FileFieldDescriber
-
-// RegisterFileDescriber registers the callback Describe uses to populate
-// Format, Accept, Max and Upload on data.File fields.
-func RegisterFileDescriber(fn FileFieldDescriber) {
-	fileDescriber = fn
-}
-
 // RuleInfo is one rule of a warp tag: its name and what follows its =, as
 // written ("max" and "120"; "enum" and "draft|live"; "required" and "").
 type RuleInfo struct {
@@ -138,7 +128,7 @@ func (a *App) Describe() (Description, error) {
 	registered := slices.Clone(a.mistakes)
 	a.mu.Unlock()
 
-	d := &describer{fields: map[reflect.Type][]descField{}, read: map[reflect.Type]bool{}, half: map[reflect.Type]bool{}, registered: registered}
+	d := &describer{app: a, fields: map[reflect.Type][]descField{}, read: map[reflect.Type]bool{}, half: map[reflect.Type]bool{}, registered: registered}
 	for _, p := range plans {
 		if p != nil && p.bodyType != nil {
 			d.markRead(p.bodyType)
@@ -234,6 +224,7 @@ func (a *App) Describe() (Description, error) {
 
 // describer collects the struct types a description reaches, each once.
 type describer struct {
+	app      *App
 	types    []reflect.Type // in order of first use
 	fields   map[reflect.Type][]descField
 	read     map[reflect.Type]bool // the types a body is read into, at any depth
@@ -281,7 +272,7 @@ func (d *describer) markRead(t reflect.Type) {
 		return
 	}
 	d.read[t] = true
-	for _, f := range readFields(t) {
+	for _, f := range readFields(d.app, t) {
 		if !f.readonly {
 			d.markRead(f.typ)
 		}
@@ -329,9 +320,9 @@ func (d *describer) use(t reflect.Type, route, where, fix string) {
 		}
 		var fields []descField
 		if d.read[t] {
-			fields = readFields(t)
+			fields = readFields(d.app, t)
 		} else {
-			fields = jsonFields(t)
+			fields = jsonFields(d.app, t)
 		}
 		d.fields[t] = fields
 		d.types = append(d.types, t)
@@ -401,7 +392,7 @@ func (d *describer) unaddressed(t reflect.Type, addr bool, held reflect.Type, wh
 		if t == timeType {
 			return
 		}
-		for _, f := range jsonFields(t) {
+		for _, f := range jsonFields(d.app, t) {
 			d.unaddressed(f.typ, addr, held, where, seen)
 		}
 	}
@@ -647,7 +638,7 @@ func indexKey(index []int) string { return fmt.Sprint(index) }
 // have a json name the binder takes, readonly ones included. Registration
 // has refused any other field of such a type, so these are what the plan's
 // view holds, with the readonly fields beside them.
-func readFields(t reflect.Type) []descField {
+func readFields(app *App, t reflect.Type) []descField {
 	inner, _ := inputFields(t, nil)
 	rules := rulesOf(t)
 	fields := []descField{}
@@ -661,10 +652,8 @@ func readFields(t reflect.Type) []descField {
 			omits: hasJSONOption(opts, "omitempty") || hasJSONOption(opts, "omitzero"), quoted: hasJSONOption(opts, "string"),
 			rules: rulesFor(rules, f.index),
 		}
-		if fileDescriber != nil {
-			if format, accept, maxB, upload, isFile := fileDescriber(t, f.StructField); isFile {
-				df.format, df.accept, df.maxBytes, df.upload = format, accept, maxB, upload
-			}
+		if format, accept, maxB, upload, isFile := datahook.DescribeFileField(app, t, f.StructField); isFile {
+			df.format, df.accept, df.maxBytes, df.upload = format, accept, maxB, upload
 		}
 		fields = append(fields, df)
 	}
@@ -689,7 +678,7 @@ func rulesFor(rules map[string][]RuleInfo, index []int) []RuleInfo {
 // what a readonly field holds. Nothing checked such a type at registration,
 // so its fields are found as encoding/json finds them; a type a body is read
 // into has its fields from readFields, the binder's own list.
-func jsonFields(t reflect.Type) []descField {
+func jsonFields(app *App, t reflect.Type) []descField {
 	type candidate struct {
 		descField
 		depth  int
@@ -740,10 +729,8 @@ func jsonFields(t reflect.Type) []descField {
 				key: key, goName: f.Name, typ: f.Type, index: index, readonly: isReadonly(f),
 				omits: viaPointer || hasJSONOption(opts, "omitempty") || hasJSONOption(opts, "omitzero"), quoted: hasJSONOption(opts, "string"),
 			}
-			if fileDescriber != nil {
-				if format, accept, maxB, upload, isFile := fileDescriber(t, f); isFile {
-					df.format, df.accept, df.maxBytes, df.upload = format, accept, maxB, upload
-				}
+			if format, accept, maxB, upload, isFile := datahook.DescribeFileField(app, t, f); isFile {
+				df.format, df.accept, df.maxBytes, df.upload = format, accept, maxB, upload
 			}
 			all = append(all, candidate{df, depth, tagged})
 		}

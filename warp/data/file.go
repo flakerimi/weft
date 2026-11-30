@@ -7,15 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
+	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
@@ -39,9 +43,14 @@ type File struct {
 	URL  string `json:"url,omitempty"`
 }
 
+type appFileMeta struct {
+	tables     map[reflect.Type]string
+	defaultMax int64
+}
+
 // fileFieldDescribe describes a *data.File field's format ("image" or "file"),
 // accepted MIME types, max size in bytes, and upload path, for warp.Describe.
-func fileFieldDescribe(owner reflect.Type, sf reflect.StructField) (format, accept string, maxBytes int64, upload string, ok bool) {
+func fileFieldDescribe(appAny any, owner reflect.Type, sf reflect.StructField) (format, accept string, maxBytes int64, upload string, ok bool) {
 	if sf.Type != filePtrType && sf.Type != fileValType {
 		return "", "", 0, "", false
 	}
@@ -50,10 +59,16 @@ func fileFieldDescribe(owner reflect.Type, sf reflect.StructField) (format, acce
 		return "", "", 0, "", false
 	}
 	jsonKey, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
-	fileInfoMu.Lock()
-	tableName := fileTableByModel[owner]
-	defaultMax := fileDefaultMax
-	fileInfoMu.Unlock()
+	var tableName string
+	defaultMax := defaultMaxFileSize
+	if app, _ := appAny.(*warp.App); app != nil {
+		if meta, has := warp.Lookup[*appFileMeta](app); has && meta != nil {
+			tableName = meta.tables[owner]
+			if meta.defaultMax > 0 {
+				defaultMax = meta.defaultMax
+			}
+		}
+	}
 	if spec.kind == "image" {
 		format = "image"
 		accept = strings.Join(imageMimeTypes, ",")
@@ -72,7 +87,9 @@ func fileFieldDescribe(owner reflect.Type, sf reflect.StructField) (format, acce
 }
 
 func init() {
-	warp.RegisterFileDescriber(fileFieldDescribe)
+	datahook.SetFileDescriber(fileFieldDescribe, func(t reflect.Type) bool {
+		return t == filePtrType || t == fileValType
+	})
 	datahook.SetPendingSweeper(func(ctx context.Context, dbAny, fsAny any, maxAge time.Duration) error {
 		db, _ := dbAny.(*DB)
 		fs, _ := fsAny.(datahook.FileStore)
@@ -84,6 +101,12 @@ func init() {
 // the configured STORAGE_MAX_MB limit in bytes.
 type fileMaxSizer interface {
 	MaxBytes() int64
+}
+
+// oldKeyLister is an optional interface a FileStore can implement to list disk
+// keys whose files are older than cutoff (and clean up expired *.tmp files).
+type oldKeyLister interface {
+	ListOldKeys(cutoff time.Time) ([]string, error)
 }
 
 var (
@@ -329,6 +352,47 @@ func sweepPendingFiles(ctx context.Context, db *DB, fs datahook.FileStore, maxAg
 			_ = fs.Remove(df.key)
 		}
 	}
+
+	// M5: Also remove orphan disk files older than maxAge (and stale *.tmp files)
+	// that have no row in _warp_files.
+	if lister, ok := fs.(oldKeyLister); ok {
+		oldKeys, err := lister.ListOldKeys(db.Now().Add(-maxAge))
+		if err == nil && len(oldKeys) > 0 {
+			const batchSize = 100
+			for start := 0; start < len(oldKeys); start += batchSize {
+				batch := oldKeys[start:min(start+batchSize, len(oldKeys))]
+				marks := make([]string, len(batch))
+				args := make([]any, len(batch))
+				for i, k := range batch {
+					marks[i] = d.placeholder(i + 1)
+					args[i] = k
+				}
+				qSQL := "SELECT " + d.quote("key") + " FROM " + d.quote(filesTable) +
+					" WHERE " + d.quote("key") + " IN (" + strings.Join(marks, ", ") + ")"
+				kRows, err := conn.QueryContext(ctx, qSQL, args...)
+				if err != nil {
+					continue
+				}
+				known := make(map[string]bool, len(batch))
+				for kRows.Next() {
+					var k string
+					if err := kRows.Scan(&k); err == nil {
+						known[k] = true
+					}
+				}
+				queryOK := kRows.Err() == nil
+				kRows.Close()
+				if !queryOK {
+					continue
+				}
+				for _, k := range batch {
+					if !known[k] {
+						_ = fs.Remove(k)
+					}
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -411,7 +475,7 @@ func (t *table) loadFiles(ctx context.Context, q querier, d dialect, items []ref
 // auth is active on the request). It locks the _warp_files row FOR UPDATE when
 // inTx is true.
 func (t *table) validatePendingFiles(ctx context.Context, db *DB, q querier, d dialect, rv reflect.Value, cols []*column, update bool, existingFileIDs map[string]int64) error {
-	authListed := db.app != nil && db.app.HasModule("auth")
+	authListed := db.app != nil && datahook.HasModule(db.app, "auth")
 	reqUserID, hasReqUser := datahook.UserID(ctx)
 	hasHTTPReq := warp.Request(ctx) != nil
 
@@ -427,12 +491,14 @@ func (t *table) validatePendingFiles(ctx context.Context, db *DB, q querier, d d
 			continue
 		}
 		f := fv.Interface().(*File)
+		// M7: If this is an update and the field still holds the record's own attached
+		// file ID, allow it unchanged before checking extra fields (so a Go caller or
+		// PATCH sending back the loaded File object is accepted as unchanged).
+		if update && f.ID > 0 && existingFileIDs[c.name] == f.ID {
+			continue
+		}
 		if f.ID <= 0 || f.Name != "" || f.Type != "" || f.Size != 0 || f.URL != "" {
 			return warp.Invalid(map[string]string{c.name: "Upload the file again."})
-		}
-		// If this is an update and the field still holds the record's own attached file ID, allow it unchanged.
-		if update && existingFileIDs[c.name] == f.ID {
-			continue
 		}
 		sqlText := "SELECT " + d.quote("status") + ", " + d.quote("owner_table") + ", " + d.quote("owner_field") + ", " + d.quote("created_by") +
 			" FROM " + d.quote(filesTable) +
@@ -652,16 +718,101 @@ func formatSizeLimit(limit int64) string {
 	return fmt.Sprintf("%d bytes", limit)
 }
 
+func sanitizeFilename(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || r == 0 || unicode.IsControl(r) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+			return -1
+		}
+		return r
+	}, raw)
+	if idx := strings.LastIndexAny(cleaned, `/\`); idx >= 0 {
+		cleaned = cleaned[idx+1:]
+	}
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return "file"
+	}
+	const maxLen = 255
+	if len(cleaned) > maxLen {
+		ext := filepath.Ext(cleaned)
+		if len(ext) > 32 {
+			ext = ""
+		}
+		stem := cleaned[:len(cleaned)-len(ext)]
+		budget := maxLen - len(ext)
+		if budget < 1 {
+			budget = maxLen
+			ext = ""
+		}
+		for budget > 0 && !utf8.RuneStart(stem[budget]) {
+			budget--
+		}
+		cleaned = strings.TrimSpace(stem[:budget]) + ext
+		if cleaned == "" || cleaned == "." || cleaned == ".." {
+			return "file"
+		}
+	}
+	return cleaned
+}
+
+func isUploadStreamErr(err error) (timeout bool, cut bool) {
+	if err == nil {
+		return false, false
+	}
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	if errors.As(err, &pathErr) || errors.As(err, &linkErr) {
+		return false, false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true, false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true, false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) || errors.As(err, &netErr) {
+		return false, true
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "multipart:") || strings.Contains(msg, "unexpected EOF") || strings.Contains(msg, "connection reset") || strings.Contains(msg, "broken pipe") {
+		return false, true
+	}
+	return false, false
+}
+
+func writeUploadStreamError(w http.ResponseWriter, r *http.Request, err error) bool {
+	timeout, cut := isUploadStreamErr(err)
+	if timeout {
+		slog.Info("upload timed out", "method", r.Method, "path", r.URL.Path, "error", err)
+		warp.WriteError(w, r, &warp.Error{
+			Status:  http.StatusRequestTimeout,
+			Code:    "request_timeout",
+			Message: "The upload took too long; send it again.",
+		})
+		return true
+	}
+	if cut {
+		slog.Info("upload ended early", "method", r.Method, "path", r.URL.Path, "error", err)
+		warp.WriteError(w, r, warp.BadRequest("The upload ended before the file did; send it again."))
+		return true
+	}
+	return false
+}
+
 func (s *Store[T]) handleFileUpload(app *warp.App, c *column) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fs, ok := warp.Lookup[datahook.FileStore](app)
 		if !ok || fs == nil {
-			warp.WriteError(w, r, errors.New("storage: no FileStore provided; list storage.Module() in app/modules.go"))
+			warp.WriteError(w, r, errors.New("storage: no FileStore provided; list storage.Module() in app/modules.go."))
 			return
 		}
 		maxBytes := s.fileMaxBytes(app, c)
 		// Call 9: An upload's own deadline is the size limit at 64 KB/s or 2 minutes, whichever is longer.
 		uploadTimeout := max(2*time.Minute, time.Duration((maxBytes+(64<<10)-1)/(64<<10))*time.Second)
+		if testTimeout := datahook.UploadTimeout(app); testTimeout > 0 {
+			uploadTimeout = testTimeout
+		}
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(uploadTimeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(uploadTimeout))
@@ -681,21 +832,24 @@ func (s *Store[T]) handleFileUpload(app *warp.App, c *column) http.Handler {
 			part, err = mr.NextPart()
 		}
 		if err != nil || part == nil {
+			if err != nil && !errors.Is(err, io.EOF) && writeUploadStreamError(w, r, err) {
+				return
+			}
 			warp.WriteError(w, r, warp.Invalid(map[string]string{"file": "Choose a file to upload."}))
 			return
 		}
 		defer part.Close()
 
-		origName := filepath.Base(strings.TrimSpace(part.FileName()))
-		if origName == "" || origName == "." || origName == "/" || origName == "\\" {
-			origName = "file"
-		}
+		origName := sanitizeFilename(part.FileName())
 
 		// Read up to 512 bytes first to sniff content type with http.DetectContentType.
 		var head [512]byte
 		nHead, readErr := io.ReadFull(part, head[:])
 		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-			warp.WriteError(w, r, warp.BadRequest("The uploaded file could not be read; try uploading it again."))
+			if writeUploadStreamError(w, r, readErr) {
+				return
+			}
+			warp.WriteError(w, r, warp.BadRequest("The upload ended before the file did; send it again."))
 			return
 		}
 		if nHead == 0 {
@@ -726,12 +880,17 @@ func (s *Store[T]) handleFileUpload(app *warp.App, c *column) http.Handler {
 				warp.WriteError(w, r, warp.TooLarge(fmt.Sprintf("The file is larger than %s; choose a smaller file.", formatSizeLimit(maxBytes))))
 				return
 			}
+			if writeUploadStreamError(w, r, saveErr) {
+				return
+			}
 			warp.WriteError(w, r, saveErr)
 			return
 		}
 
 		var createdBy any
-		if uid, ok := datahook.UserID(ctx); ok && uid > 0 {
+		if uid, ok := datahook.UserIDFromRequest(r); ok && uid > 0 {
+			createdBy = uid
+		} else if uid, ok := datahook.UserID(ctx); ok && uid > 0 {
 			createdBy = uid
 		}
 
@@ -790,7 +949,7 @@ func (s *Store[T]) handleFileServe(app *warp.App, c *column) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fs, ok := warp.Lookup[datahook.FileStore](app)
 		if !ok || fs == nil {
-			warp.WriteError(w, r, errors.New("storage: no FileStore provided; list storage.Module() in app/modules.go"))
+			warp.WriteError(w, r, errors.New("storage: no FileStore provided; list storage.Module() in app/modules.go."))
 			return
 		}
 		recID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -830,6 +989,7 @@ func (s *Store[T]) handleFileServe(app *warp.App, c *column) http.Handler {
 		defer content.Close()
 
 		h := w.Header()
+		h.Set("Cache-Control", "private, no-cache")
 		h.Set("ETag", `"`+sum+`"`)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Content-Security-Policy", "sandbox")
@@ -847,26 +1007,24 @@ func (s *Store[T]) handleFileServe(app *warp.App, c *column) http.Handler {
 	})
 }
 
-var (
-	fileInfoMu       sync.Mutex
-	fileTableByModel = map[reflect.Type]string{}
-	fileDefaultMax   = defaultMaxFileSize
-)
-
 func recordTableFileMeta(rt reflect.Type, tableName string, app *warp.App) {
+	if app == nil {
+		return
+	}
 	for rt.Kind() == reflect.Pointer {
 		rt = rt.Elem()
 	}
 	maxB := defaultMaxFileSize
-	if app != nil {
-		if v := app.Config().Get("STORAGE_MAX_MB"); v != "" {
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-				maxB = n << 20
-			}
+	if v := app.Config().Get("STORAGE_MAX_MB"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			maxB = n << 20
 		}
 	}
-	fileInfoMu.Lock()
-	fileTableByModel[rt] = tableName
-	fileDefaultMax = maxB
-	fileInfoMu.Unlock()
+	meta, has := warp.Lookup[*appFileMeta](app)
+	if !has || meta == nil {
+		meta = &appFileMeta{tables: map[reflect.Type]string{}, defaultMax: maxB}
+		warp.Provide(app, meta)
+	}
+	meta.tables[rt] = tableName
+	meta.defaultMax = maxB
 }

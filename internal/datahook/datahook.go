@@ -9,13 +9,26 @@ import (
 	"context"
 	"database/sql"
 	"io"
+	"net/http"
+	"reflect"
 	"sync"
 	"time"
 )
 
+// FileFieldDescriber inspects a struct field on app and reports its format
+// ("image" or "file"), accept, max size in bytes, and upload path when it is a
+// file field.
+type FileFieldDescriber func(app any, owner reflect.Type, f reflect.StructField) (format, accept string, maxBytes int64, upload string, ok bool)
+
 var (
-	userIDLookup   func(ctx context.Context) (int64, bool)
-	pendingSweeper func(ctx context.Context, db, fs any, maxAge time.Duration) error
+	userIDLookup         func(ctx context.Context) (int64, bool)
+	requestUserIDLookup  func(r *http.Request) (int64, bool)
+	pendingSweeper       func(ctx context.Context, db, fs any, maxAge time.Duration) error
+	fileDescriber        FileFieldDescriber
+	fileMatcher          func(t reflect.Type) bool
+	moduleRequireHook    func(app any, module, sentence string)
+	moduleHasHook        func(app any, name string) bool
+	uploadTimeoutForTest = map[any]time.Duration{}
 )
 
 // SetUserIDLookup registers the function warp/data calls to read the signed-in
@@ -35,6 +48,108 @@ func UserID(ctx context.Context) (int64, bool) {
 		return 0, false
 	}
 	return fn(ctx)
+}
+
+// SetRequestUserIDLookup registers the function warp/data calls to read the
+// signed-in user's ID directly from an *http.Request (even on an unguarded route).
+func SetRequestUserIDLookup(fn func(r *http.Request) (int64, bool)) {
+	mu.Lock()
+	defer mu.Unlock()
+	requestUserIDLookup = fn
+}
+
+// UserIDFromRequest returns the signed-in user's ID from r when SetRequestUserIDLookup
+// was registered.
+func UserIDFromRequest(r *http.Request) (int64, bool) {
+	mu.Lock()
+	fn := requestUserIDLookup
+	mu.Unlock()
+	if fn == nil || r == nil {
+		return 0, false
+	}
+	return fn(r)
+}
+
+// SetFileDescriber registers the callback warp.Describe uses to populate
+// Format, Accept, Max and Upload on *data.File fields, and the matcher
+// warp's JSON binder uses to map malformed *data.File values to 422.
+func SetFileDescriber(fn FileFieldDescriber, isFileType func(t reflect.Type) bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	fileDescriber = fn
+	fileMatcher = isFileType
+}
+
+// DescribeFileField calls the registered FileFieldDescriber, if any.
+func DescribeFileField(app any, owner reflect.Type, f reflect.StructField) (format, accept string, maxBytes int64, upload string, ok bool) {
+	mu.Lock()
+	fn := fileDescriber
+	mu.Unlock()
+	if fn == nil {
+		return "", "", 0, "", false
+	}
+	return fn(app, owner, f)
+}
+
+// IsFileType reports whether t is data.File or *data.File.
+func IsFileType(t reflect.Type) bool {
+	mu.Lock()
+	fn := fileMatcher
+	mu.Unlock()
+	if fn == nil || t == nil {
+		return false
+	}
+	return fn(t)
+}
+
+// SetAppModuleHooks registers the functions warp provides to require a module
+// with a custom sentence and to check whether a module is listed on an *warp.App.
+func SetAppModuleHooks(requireFn func(app any, module, sentence string), hasFn func(app any, name string) bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	moduleRequireHook = requireFn
+	moduleHasHook = hasFn
+}
+
+// RequireModule records that app must list module, or else report sentence as
+// a registration mistake.
+func RequireModule(app any, module, sentence string) {
+	mu.Lock()
+	fn := moduleRequireHook
+	mu.Unlock()
+	if fn != nil {
+		fn(app, module, sentence)
+	}
+}
+
+// HasModule reports whether app lists a module named name.
+func HasModule(app any, name string) bool {
+	mu.Lock()
+	fn := moduleHasHook
+	mu.Unlock()
+	if fn == nil {
+		return false
+	}
+	return fn(app, name)
+}
+
+// SetUploadTimeout overrides the per-upload deadline on app (a *warp.App) for
+// tests; values <= 0 clear it.
+func SetUploadTimeout(app any, d time.Duration) {
+	mu.Lock()
+	defer mu.Unlock()
+	if d <= 0 {
+		delete(uploadTimeoutForTest, app)
+		return
+	}
+	uploadTimeoutForTest[app] = d
+}
+
+// UploadTimeout returns the test upload deadline set for app, or 0.
+func UploadTimeout(app any) time.Duration {
+	mu.Lock()
+	defer mu.Unlock()
+	return uploadTimeoutForTest[app]
 }
 
 // SetPendingSweeper registers the function warp/storage calls to sweep expired

@@ -92,6 +92,13 @@ func isReservedInternalTable(name string) bool {
 	return name == migrationsTable || name == filesTable
 }
 
+func reservedInternalTableMistake(migName, target string) string {
+	if target == filesTable {
+		return fmt.Sprintf("db.Migrate: migration %q targets %q, which warp/data keeps uploaded files' records in; target an app table instead.", migName, target)
+	}
+	return fmt.Sprintf("db.Migrate: migration %q targets %q, which warp/data keeps its migration history in; target an app table instead.", migName, target)
+}
+
 func isProtectedRecordCol(col string) bool {
 	return col == "id" || col == "created_at" || col == "updated_at"
 }
@@ -215,7 +222,7 @@ func (db *DB) Migrate(migrations ...Migration) {
 						if !isReservedInternalTable(target) {
 							target = st.to
 						}
-						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q targets %q, which warp/data keeps its migration history in; target an app table instead.", m.Name, target))
+						mistakes = append(mistakes, reservedInternalTableMistake(m.Name, target))
 						stepOK = false
 						continue
 					}
@@ -233,7 +240,7 @@ func (db *DB) Migrate(migrations ...Migration) {
 					}
 				case stepDropTable:
 					if isReservedInternalTable(st.table) {
-						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q targets %q, which warp/data keeps its migration history in; target an app table instead.", m.Name, st.table))
+						mistakes = append(mistakes, reservedInternalTableMistake(m.Name, st.table))
 						stepOK = false
 						continue
 					}
@@ -243,7 +250,7 @@ func (db *DB) Migrate(migrations ...Migration) {
 					}
 				case stepRenameColumn:
 					if isReservedInternalTable(st.table) {
-						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q targets %q, which warp/data keeps its migration history in; target an app table instead.", m.Name, st.table))
+						mistakes = append(mistakes, reservedInternalTableMistake(m.Name, st.table))
 						stepOK = false
 						continue
 					}
@@ -273,7 +280,7 @@ func (db *DB) Migrate(migrations ...Migration) {
 					}
 				case stepDropColumn:
 					if isReservedInternalTable(st.table) {
-						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q targets %q, which warp/data keeps its migration history in; target an app table instead.", m.Name, st.table))
+						mistakes = append(mistakes, reservedInternalTableMistake(m.Name, st.table))
 						stepOK = false
 						continue
 					}
@@ -290,7 +297,7 @@ func (db *DB) Migrate(migrations ...Migration) {
 					}
 				case stepAddForeignKey:
 					if isReservedInternalTable(st.table) {
-						mistakes = append(mistakes, fmt.Sprintf("db.Migrate: migration %q targets %q, which warp/data keeps its migration history in; target an app table instead.", m.Name, st.table))
+						mistakes = append(mistakes, reservedInternalTableMistake(m.Name, st.table))
 						stepOK = false
 						continue
 					}

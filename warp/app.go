@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/internal/eventhook"
 )
 
@@ -239,6 +240,19 @@ func init() {
 			return out
 		},
 	)
+	datahook.SetAppModuleHooks(
+		func(app any, module, sentence string) {
+			if a, _ := app.(*App); a != nil {
+				a.requireModule(module, sentence)
+			}
+		},
+		func(app any, name string) bool {
+			if a, _ := app.(*App); a != nil {
+				return a.hasModule(name)
+			}
+			return false
+		},
+	)
 }
 
 // New returns an app configured by cfg, with no modules. A mistake in cfg is
@@ -300,10 +314,10 @@ type routeNeed struct {
 	required
 }
 
-// RequireModule records that the app must list the module named module, or
+// requireModule records that the app must list the module named module, or
 // else report sentence as a registration mistake when Err, Start or Serve is
 // called.
-func (a *App) RequireModule(module, sentence string) {
+func (a *App) requireModule(module, sentence string) {
 	if a == nil {
 		return
 	}
@@ -623,8 +637,8 @@ func (a *App) WrapAll(mw func(http.Handler) http.Handler) {
 	a.wrapsAll = append(a.wrapsAll, mw)
 }
 
-// HasModule reports whether app lists a module named name.
-func (a *App) HasModule(name string) bool {
+// hasModule reports whether app lists a module named name.
+func (a *App) hasModule(name string) bool {
 	if a == nil {
 		return false
 	}

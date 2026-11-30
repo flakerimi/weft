@@ -11,16 +11,27 @@ import (
 )
 
 func init() {
+	resolveFromReq := func(r *http.Request) (int64, bool) {
+		if r == nil {
+			return 0, false
+		}
+		if u, ok := UserOf(r.Context()); ok && u.ID > 0 {
+			return u.ID, true
+		}
+		if m, _ := r.Context().Value(moduleKey{}).(*module); m != nil && m.who != nil {
+			if u, err := m.who(r); err == nil && u.ID > 0 {
+				return u.ID, true
+			}
+		}
+		return 0, false
+	}
+	datahook.SetRequestUserIDLookup(resolveFromReq)
 	datahook.SetUserIDLookup(func(ctx context.Context) (int64, bool) {
 		if u, ok := UserOf(ctx); ok && u.ID > 0 {
 			return u.ID, true
 		}
 		if r := warp.Request(ctx); r != nil {
-			if m, _ := r.Context().Value(moduleKey{}).(*module); m != nil && m.who != nil {
-				if u, err := m.who(r); err == nil && u.ID > 0 {
-					return u.ID, true
-				}
-			}
+			return resolveFromReq(r)
 		}
 		return 0, false
 	})

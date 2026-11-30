@@ -208,18 +208,18 @@ func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, siz
 	}
 	var rawKey [16]byte
 	if _, err := rand.Read(rawKey[:]); err != nil {
-		return "", "", 0, fmt.Errorf("storage: cannot generate random key: %w", err)
+		return "", "", 0, fmt.Errorf("storage: cannot generate random key (%w); check the system random source.", err)
 	}
 	key = hex.EncodeToString(rawKey[:])
 	subDir := filepath.Join(dir, key[:2])
 	if err := os.MkdirAll(subDir, 0o700); err != nil {
-		return "", "", 0, fmt.Errorf("storage: cannot create directory %s: %w", subDir, err)
+		return "", "", 0, fmt.Errorf("storage: cannot create directory %s (%w); check that STORAGE_DIR is writable and has free space.", subDir, err)
 	}
 	tmpPath := filepath.Join(subDir, key+".tmp")
 	finalPath := filepath.Join(subDir, key)
 	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", "", 0, fmt.Errorf("storage: cannot create temporary file: %w", err)
+		return "", "", 0, fmt.Errorf("storage: cannot create temporary file %s (%w); check that STORAGE_DIR is writable and has free space.", tmpPath, err)
 	}
 	cleanupTmp := func() {
 		_ = f.Close()
@@ -236,7 +236,7 @@ func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, siz
 		if n > 0 {
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
 				cleanupTmp()
-				return "", "", 0, fmt.Errorf("storage: cannot write file: %w", wErr)
+				return "", "", 0, fmt.Errorf("storage: cannot write file %s (%w); check that STORAGE_DIR is writable and has free space.", tmpPath, wErr)
 			}
 			_, _ = h.Write(buf[:n])
 			size += int64(n)
@@ -251,14 +251,44 @@ func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, siz
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", "", 0, fmt.Errorf("storage: cannot close file: %w", err)
+		return "", "", 0, fmt.Errorf("storage: cannot close file %s (%w); check that STORAGE_DIR is writable and has free space.", tmpPath, err)
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", "", 0, fmt.Errorf("storage: cannot move file into place: %w", err)
+		return "", "", 0, fmt.Errorf("storage: cannot move file %s into place (%w); check that STORAGE_DIR is writable and has free space.", finalPath, err)
 	}
 	sumHex = hex.EncodeToString(h.Sum(nil))
 	return key, sumHex, size, nil
+}
+
+// ListOldKeys returns the keys of stored files in STORAGE_DIR whose modification
+// time is before cutoff, and removes any *.tmp files whose modification time is
+// before cutoff.
+func (m *module) ListOldKeys(cutoff time.Time) ([]string, error) {
+	dir, err := m.rootDir()
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			return nil
+		}
+		base := d.Name()
+		if strings.HasSuffix(base, ".tmp") {
+			_ = os.Remove(path)
+			return nil
+		}
+		if validKey.MatchString(base) {
+			keys = append(keys, base)
+		}
+		return nil
+	})
+	return keys, nil
 }
 
 // Open opens the file stored at <dir>/<key[0:2]>/<key> for reading and seeking.
