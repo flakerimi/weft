@@ -835,6 +835,21 @@ func foreignKeyRefusal(ctx context.Context, q querier, d dialect, st Step, targe
 	return fmt.Sprintf("table %s has %d %s whose %s has no record in %s (%s); point %s at a record in %s or delete %s, and start again", st.table, n, rowsWord, st.from, target, idsPhrase(ids, n), them, target, them), false, nil
 }
 
+// rebuildRefusal is why the rebuild addForeignKey makes of table cannot
+// run (the rest of the sentence after "because"), or "": what reads the
+// table and would break it.
+func rebuildRefusal(ctx context.Context, q querier, d dialect, table string) (string, error) {
+	blockers, err := d.rebuildBlockers(ctx, q, table)
+	if err != nil || len(blockers) == 0 {
+		return "", err
+	}
+	list, them := blockers[0], "it"
+	if n := len(blockers); n > 1 {
+		list, them = strings.Join(blockers[:n-1], ", ")+" and "+blockers[n-1], "them"
+	}
+	return fmt.Sprintf("table %s is read by %s, which SQLite's rebuild of the table would break; drop %s before this migration, and make %s again after it", table, list, them, them), nil
+}
+
 // stepRefused is a step that cannot run, and says why in a sentence of its own.
 type stepRefused struct{ msg string }
 
@@ -853,6 +868,12 @@ func runStep(ctx context.Context, q querier, d dialect, tables []*table, m Migra
 	reason, done, err := foreignKeyRefusal(ctx, q, d, st, target)
 	if err != nil {
 		return err
+	}
+	if reason == "" && !done {
+		reason, err = rebuildRefusal(ctx, q, d, st.table)
+		if err != nil {
+			return err
+		}
 	}
 	if reason != "" {
 		return stepRefused{fmt.Sprintf("migration %q cannot run step %d (%s) because %s.", m.Name, sIdx+1, st.describe(), reason)}
@@ -1016,9 +1037,14 @@ func preflightPendingMigrations(ctx context.Context, q querier, d dialect, table
 				if touched[st.table] || touched[target] {
 					continue // checked when the step runs, on the rows as the earlier steps leave them
 				}
-				reason, _, err := foreignKeyRefusal(ctx, q, d, st, target)
+				reason, done, err := foreignKeyRefusal(ctx, q, d, st, target)
 				if err != nil {
 					return raw(err)
+				}
+				if reason == "" && !done {
+					if reason, err = rebuildRefusal(ctx, q, d, st.table); err != nil {
+						return raw(err)
+					}
 				}
 				if reason != "" {
 					return fmt.Errorf("migration %q cannot run step %d (%s) because %s.", m.Name, sIdx+1, st.describe(), reason)

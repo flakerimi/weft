@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	neturl "net/url"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -164,6 +165,10 @@ type dialect interface {
 	// joinTableSQL makes the many_to_many join table jt of colA, pointing at
 	// tableA, and colB, at tableB.
 	joinTableSQL(jt, colA, tableA, colB, tableB string) string
+	// rebuildBlockers names what reads table and would break the rebuild
+	// addForeignKey makes of it ("view cheap_products"), in q; none where it
+	// alters the table in place.
+	rebuildBlockers(ctx context.Context, q querier, table string) ([]string, error)
 }
 
 // namedColumn is a column's name and its definition.
@@ -1111,6 +1116,30 @@ func (s sqlite) renameTableSQL(from, to string) string {
 func (sqlite) ddlInTransaction() bool { return true }
 
 func (s sqlite) dropForeignKeyClause(name string) string { return "DROP CONSTRAINT " + s.quote(name) }
+
+// rebuildBlockers: SQLite renames the rebuilt table only once the old one is
+// dropped, and refuses while a view, or a trigger of another table, reads a
+// table by that name. A trigger on the table itself goes with it and is made
+// again. A name is read wherever it stands as a word, quoted or not.
+func (sqlite) rebuildBlockers(ctx context.Context, q querier, table string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT "type", "name", "sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND ("type" = 'view' OR ("type" = 'trigger' AND "tbl_name" <> ?)) ORDER BY "type" DESC, "name"`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	reads := regexp.MustCompile(`(?i)(^|[^a-z0-9_$])["'` + "`" + `\[]?` + regexp.QuoteMeta(table) + `["'` + "`" + `\]]?($|[^a-z0-9_$])`)
+	var out []string
+	for rows.Next() {
+		var kind, name, text string
+		if err := rows.Scan(&kind, &name, &text); err != nil {
+			return nil, err
+		}
+		if reads.MatchString(text) {
+			out = append(out, kind+" "+name)
+		}
+	}
+	return out, rows.Err()
+}
 
 func (sqlite) rowidColumn(info columnInfo, pkCount int) bool {
 	return info.pk && pkCount == 1 && strings.EqualFold(info.typ, "INTEGER")

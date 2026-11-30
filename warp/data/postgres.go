@@ -519,6 +519,9 @@ func (p postgres) setDefaultSQL(table, col, base, _ string, _ columnInfo) (strin
 
 func (postgres) readOnlyTx() bool { return true }
 
+// rebuildBlockers: nothing, since addForeignKey alters the table in place.
+func (postgres) rebuildBlockers(context.Context, querier, string) ([]string, error) { return nil, nil }
+
 func (p postgres) joinTableSQL(jt, colA, tableA, colB, tableB string) string {
 	return referencingJoinTableSQL(p, jt, colA, tableA, colB, tableB)
 }

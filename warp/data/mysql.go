@@ -575,6 +575,9 @@ func mysqlColumnDef(shown string, info columnInfo, tail string) string {
 
 func (mysql) readOnlyTx() bool { return true }
 
+// rebuildBlockers: nothing, since addForeignKey alters the table in place.
+func (mysql) rebuildBlockers(context.Context, querier, string) ([]string, error) { return nil, nil }
+
 func (m mysql) joinTableSQL(jt, colA, tableA, colB, tableB string) string {
 	typ := m.columnType(&column{kind: kindInteger})
 	return "CREATE TABLE IF NOT EXISTS " + m.quote(jt) + " (" +

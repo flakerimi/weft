@@ -292,3 +292,111 @@ func TestAddForeignKeyTargetMissingAllEngines(t *testing.T) {
 		}
 	})
 }
+
+// On SQLite the rebuild drops the table before it renames the new one, and
+// SQLite then refuses the rename while a view, or another table's trigger,
+// reads the table. The preflight finds them first and refuses, changing
+// nothing, naming each to drop and make again after the migration.
+func TestAddForeignKeyRefusesWhatReadsTheTableOnSQLite(t *testing.T) {
+	vars := env(dbFile(t))
+	app1, cats, _, prods, _, err := afkAt[afkProductV1](t, vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := afkCategory{Name: "Lighting"}
+	if err := cats.Create(ctx, &cat); err != nil {
+		t.Fatal(err)
+	}
+	if err := prods.Create(ctx, &afkProductV1{Name: "Lamp", CategoryID: cat.ID}); err != nil {
+		t.Fatal(err)
+	}
+	db1 := data.For(app1)
+	for _, sql := range []string{
+		`CREATE VIEW "afk_cheap" AS SELECT "id", "name" FROM "products"`,
+		`CREATE TRIGGER "afk_reviews_check" BEFORE INSERT ON "afk_reviews" BEGIN SELECT RAISE(ABORT, 'no such product') WHERE NOT EXISTS (SELECT 1 FROM products WHERE id = NEW.product_id); END`,
+	} {
+		if _, err := db1.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app1.Stop(ctx)
+
+	_, _, _, _, _, err = afkAt[afkProductV2](t, vars, addCategoryFK)
+	want := `warp: module "data" could not migrate: migration "2026_11_products_category_id_fkey" cannot run step 1 (AddForeignKey products.category_id) because table products is read by view afk_cheap and trigger afk_reviews_check, which SQLite's rebuild of the table would break; drop them before this migration, and make them again after it.`
+	if err == nil || err.Error() != want {
+		t.Fatalf("start with a view and a trigger reading products = %v\nwant %s", err, want)
+	}
+
+	// Nothing changed: the view and the trigger are there, the column has no key.
+	app2, _, _, _, _, err := afkAt[afkProductV1](t, vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db2 := data.For(app2)
+	var objects, keys int
+	if err := db2.QueryRow(ctx, `SELECT count(*) FROM sqlite_master WHERE "name" IN ('afk_cheap', 'afk_reviews_check')`).Scan(&objects); err != nil || objects != 2 {
+		t.Fatalf("the view and the trigger after the refusal: %d, %v", objects, err)
+	}
+	if err := db2.QueryRow(ctx, `SELECT count(*) FROM pragma_foreign_key_list('products')`).Scan(&keys); err != nil || keys != 0 {
+		t.Fatalf("products' foreign keys after the refusal: %d, %v", keys, err)
+	}
+	// Dropped, the step runs.
+	for _, sql := range []string{`DROP VIEW "afk_cheap"`, `DROP TRIGGER "afk_reviews_check"`} {
+		if _, err := db2.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app2.Stop(ctx)
+	if _, _, _, _, _, err := afkAt[afkProductV2](t, vars, addCategoryFK); err != nil {
+		t.Fatalf("start once they are dropped: %v", err)
+	}
+}
+
+// A trigger on the table itself goes with it when the rebuild drops it, and is
+// made again: it is there afterwards, and it fires.
+func TestAddForeignKeyKeepsTheTablesTriggerOnSQLite(t *testing.T) {
+	vars := env(dbFile(t))
+	app1, cats, _, prods, _, err := afkAt[afkProductV1](t, vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := afkCategory{Name: "Lighting"}
+	if err := cats.Create(ctx, &cat); err != nil {
+		t.Fatal(err)
+	}
+	lamp := afkProductV1{Name: "Lamp", CategoryID: cat.ID}
+	if err := prods.Create(ctx, &lamp); err != nil {
+		t.Fatal(err)
+	}
+	db1 := data.For(app1)
+	for _, sql := range []string{
+		`CREATE TABLE "afk_log" ("name" TEXT)`,
+		`CREATE TRIGGER "afk_products_renamed" AFTER UPDATE OF "name" ON "products" BEGIN INSERT INTO "afk_log" ("name") VALUES (NEW."name"); END`,
+	} {
+		if _, err := db1.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app1.Stop(ctx)
+
+	app2, _, _, prods2, _, err := afkAt[afkProductV2](t, vars, addCategoryFK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db2 := data.For(app2)
+	var keys int
+	if err := db2.QueryRow(ctx, `SELECT count(*) FROM pragma_foreign_key_list('products')`).Scan(&keys); err != nil || keys != 1 {
+		t.Fatalf("products' foreign keys after the step: %d, %v; want the rebuild to have run", keys, err)
+	}
+	var triggers int
+	if err := db2.QueryRow(ctx, `SELECT count(*) FROM sqlite_master WHERE "type" = 'trigger' AND "name" = 'afk_products_renamed' AND "tbl_name" = 'products'`).Scan(&triggers); err != nil || triggers != 1 {
+		t.Fatalf("the table's trigger after the rebuild: %d, %v", triggers, err)
+	}
+	if _, err := prods2.Update(ctx, lamp.ID, &afkProductV2{Name: "Brass lamp"}, []string{"name"}); err != nil {
+		t.Fatal(err)
+	}
+	var logged string
+	if err := db2.QueryRow(ctx, `SELECT "name" FROM "afk_log"`).Scan(&logged); err != nil || logged != "Brass lamp" {
+		t.Fatalf("the trigger after the rebuild logged %q, %v; want it to fire", logged, err)
+	}
+}
