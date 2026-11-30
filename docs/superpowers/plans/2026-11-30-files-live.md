@@ -123,8 +123,9 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 
 **Interfaces:**
 - Produces:
-  - `warp.AfterCommit(ctx context.Context, fn func())`: inside a transaction begun with `WithCommitHooks`, `fn` runs after it commits and never if it rolls back. With no transaction, `fn` runs at once.
-  - `warp.WithCommitHooks(ctx context.Context) (context.Context, func(committed bool))`. `data.Tx` calls it. The hooks run in the order they were added, after the transaction's connection is released. A panic in one is recovered and logged, and the rest still run. A nested `Tx` shares the outer one's hooks.
+  - `warp.AfterCommit(ctx context.Context, fn func(ctx context.Context))`: inside a transaction begun with `WithCommitHooks`, `fn` runs after it commits and never if it rolls back. With no transaction, `fn` runs at once. It attaches to the innermost transaction in `ctx`, and a finished, rolled-back transaction drops it. `fn`'s `ctx` is the context the outermost transaction was begun with: the request's values, no transaction, and not ended with it, so a hook may write in a transaction of its own. (Call, Fable, 2026-11-30, review I4.)
+  - `warp.WithCommitHooks(ctx context.Context, owner any) (context.Context, func(committed bool))`. `data.Tx` calls it with its `*DB`, and a store defers only to its own database's transaction (`warp.AfterCommitFor(ctx, owner, fn)`). The hooks run in the order they were added, after the transaction's connection is released. A panic in one is recovered and logged, and the rest still run. A nested `Tx` on the same owner shares the outer one's hooks. (Call, review I3.)
+  - At a stop, only requests to `Streaming` routes end at once. Every other request keeps its context through the drain, and is cancelled only when the 10 s run out. (Call, review C1.)
   - `warp.PermissionOf(opts ...warp.RouteOption) string`: the permission `warp.Permission` recorded among `opts`, or `""`.
   - `warp.Streaming() warp.RouteOption` marks a route that streams or takes a large body. `middleware`'s per-request timeout (and `WrapAll`'s) leaves it alone (Call 9).
   - `auth.Check(r *http.Request, permission string) (auth.User, error)`: exactly `Can`'s decision. It returns `nil` when allowed, or the same 401 or 403 errors (`warp.WriteError` writes them). Without the auth module, it returns the error sentence `Can` uses.
@@ -168,7 +169,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
     - Delivery goes through `warp.AfterCommit`.
   - `(*Bus).On(pattern string, fn func(ctx context.Context, e Event))`:
     - `pattern` is a name, `<topic>.*` or `*`;
-    - handlers run in the emitter's goroutine after commit, in emit order;
+    - handlers run in the emitter's goroutine after commit, in emit order, given the hook's `ctx` (no transaction; see Task 1);
     - a panic is recovered and logged.
   - `(*Bus).Topic(topic, permission string)` declares who may read a topic. Declaring it twice with different permissions is a registration mistake.
   - `(*Bus).Subscribe(topics []string) (<-chan Event, func())` is for `live`. Its channel holds 64 events, and is closed when the subscriber falls 64 behind. The func unsubscribes.
