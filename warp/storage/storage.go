@@ -200,30 +200,39 @@ func (m *module) rootDir() (string, error) {
 
 // Save writes r to <dir>/<key[0:2]>/<key>.tmp, computing its SHA-256 and byte
 // size, and renames it to <dir>/<key[0:2]>/<key>. If r fails or ctx ends, the
-// temporary file is removed.
+// temporary file is removed. All operations are confined to STORAGE_DIR through
+// os.OpenRoot.
 func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, size int64, err error) {
 	dir, err := m.rootDir()
 	if err != nil {
 		return "", "", 0, err
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("storage: cannot open STORAGE_DIR %s (%w); check that STORAGE_DIR is writable and has free space.", dir, err)
+	}
+	defer root.Close()
 	var rawKey [16]byte
 	if _, err := rand.Read(rawKey[:]); err != nil {
 		return "", "", 0, fmt.Errorf("storage: cannot generate random key (%w); check the system random source.", err)
 	}
 	key = hex.EncodeToString(rawKey[:])
-	subDir := filepath.Join(dir, key[:2])
-	if err := os.MkdirAll(subDir, 0o700); err != nil {
+	sub := key[:2]
+	subDir := filepath.Join(dir, sub)
+	if err := root.Mkdir(sub, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return "", "", 0, fmt.Errorf("storage: cannot create directory %s (%w); check that STORAGE_DIR is writable and has free space.", subDir, err)
 	}
+	tmpRel := sub + "/" + key + ".tmp"
+	finalRel := sub + "/" + key
 	tmpPath := filepath.Join(subDir, key+".tmp")
 	finalPath := filepath.Join(subDir, key)
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("storage: cannot create temporary file %s (%w); check that STORAGE_DIR is writable and has free space.", tmpPath, err)
 	}
 	cleanupTmp := func() {
 		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		_ = root.Remove(tmpRel)
 	}
 	h := sha256.New()
 	buf := make([]byte, 32*1024)
@@ -250,11 +259,11 @@ func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, siz
 		}
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = root.Remove(tmpRel)
 		return "", "", 0, fmt.Errorf("storage: cannot close file %s (%w); check that STORAGE_DIR is writable and has free space.", tmpPath, err)
 	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := root.Rename(tmpRel, finalRel); err != nil {
+		_ = root.Remove(tmpRel)
 		return "", "", 0, fmt.Errorf("storage: cannot move file %s into place (%w); check that STORAGE_DIR is writable and has free space.", finalPath, err)
 	}
 	sumHex = hex.EncodeToString(h.Sum(nil))
