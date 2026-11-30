@@ -293,8 +293,9 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 - Consumes: the field's `format` (`image` or `file`), `accept`, `max` and `upload` (its POST path), as `Describe` gives them (Task 4).
 - Produces:
   - **`uploadFile(url: string, file: File, opts?: { signal?: AbortSignal; onProgress?: (fraction: number) => void }): Promise<FileRef>`**, where `FileRef = { id: number; name: string; type: string; size: number; url?: string }`. It uses `XMLHttpRequest`, which can report upload progress, as same-origin multipart. A non-2xx answer rejects with the `ApiError` shape `DataTable` already reads.
-  - **`EntityDialog`:**
-    - draws an `image` or `file` field as a single `FileUpload`, with its `accept` and `max-size`, and `upload` set to `uploadFile` on the rule's `upload` path;
+  - **`useFileFields()`:** a page whose table or dialog has `image` or `file` fields calls it once, as `useDateFields()` is called for dates, so a page without them carries none of `FileUpload`'s CSS. Without the call, a file field draws a read-only line with the file's name, and warns once in dev. (Call, Fable, 2026-12-01: `/components/data-table` would otherwise pass its budget.) `weft scaffold` writes the call (Task 9).
+  - **`EntityDialog`, once `useFileFields()` is called:**
+    - draws an `image` or `file` field as a single `FileUpload`, with its `accept` and `max-size`, and `upload` set to `uploadFile` on the resource's upload path (`RouteInfo.Uploads`);
     - the field's state becomes `{ id }` once uploaded;
     - the record's current file is shown and can be removed, which sends `null`;
     - an unchanged file field isn't sent in a PATCH.
