@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/flakerimi/weft/internal/eventhook"
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/events"
 )
@@ -41,6 +43,12 @@ func TestNilBusIsSafe(t *testing.T) {
 	if err := b.Emit(context.Background(), "products.created", map[string]any{"id": 1}); err != nil {
 		t.Fatalf("nil Bus.Emit = %v, want nil", err)
 	}
+	if b.Boot() != "" {
+		t.Fatalf("nil Bus.Boot = %q, want empty", b.Boot())
+	}
+	if _, ok := b.ParseWireID("abcd1234-1"); ok {
+		t.Fatal("nil Bus.ParseWireID = true, want false")
+	}
 	b.On("*", func(context.Context, events.Event) {})
 	b.Topic("products", "products:read")
 	if perm, ok := b.Permission("products"); ok || perm != "" {
@@ -53,6 +61,42 @@ func TestNilBusIsSafe(t *testing.T) {
 	unsub()
 	if evs, ok := b.Since(0); ok || len(evs) != 0 {
 		t.Fatalf("nil Bus.Since = (%v, %v), want (nil, false)", evs, ok)
+	}
+}
+
+func TestBootAndWireID(t *testing.T) {
+	_, b1 := newBus(t)
+	_, b2 := newBus(t)
+	if len(b1.Boot()) != 8 || len(b2.Boot()) != 8 || b1.Boot() == b2.Boot() {
+		t.Fatalf("boot IDs = %q and %q, want distinct 8-hex strings", b1.Boot(), b2.Boot())
+	}
+
+	var got events.Event
+	b1.On("*", func(_ context.Context, e events.Event) { got = e })
+	if err := b1.Emit(context.Background(), "products.created", map[string]int{"id": 1}); err != nil {
+		t.Fatal(err)
+	}
+	wire := got.WireID()
+	if wire != b1.Boot()+"-1" {
+		t.Fatalf("WireID() = %q, want %q", wire, b1.Boot()+"-1")
+	}
+	id, ok := b1.ParseWireID(wire)
+	if !ok || id != 1 {
+		t.Fatalf("b1.ParseWireID(%q) = (%d, %v), want (1, true)", wire, id, ok)
+	}
+	// A restarted bus (b2) rejects b1's wire ID even after emitting more events.
+	for i := 1; i <= 5; i++ {
+		if err := b2.Emit(context.Background(), "products.created", map[string]int{"id": i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := b2.ParseWireID(wire); ok {
+		t.Fatalf("restarted bus accepted old wire ID %q", wire)
+	}
+	for _, bad := range []string{"", "1", "-1", b1.Boot() + "-", b1.Boot() + "-abc"} {
+		if _, ok := b1.ParseWireID(bad); ok {
+			t.Fatalf("ParseWireID(%q) = true, want false", bad)
+		}
 	}
 }
 
@@ -114,7 +158,7 @@ func TestEmitWaitsForCommit(t *testing.T) {
 	}
 }
 
-func TestNamesAreChecked(t *testing.T) {
+func TestNamesAndPayloadSizeAreChecked(t *testing.T) {
 	_, b := newBus(t)
 	badNames := []string{
 		"Products.Created",
@@ -137,6 +181,12 @@ func TestNamesAreChecked(t *testing.T) {
 		}
 	}
 
+	// M10: Payload over 64 KB is refused in one sentence.
+	tooBig := map[string]string{"blob": strings.Repeat("x", 65*1024)}
+	if err := b.Emit(context.Background(), "products.created", tooBig); err == nil || !strings.Contains(err.Error(), "64 KB") {
+		t.Fatalf("Emit over 64 KB = %v, want 64 KB error sentence", err)
+	}
+
 	goodNames := []string{
 		"products.created",
 		"order_items_2.status_changed_1",
@@ -148,7 +198,7 @@ func TestNamesAreChecked(t *testing.T) {
 	}
 }
 
-func TestOnPatterns(t *testing.T) {
+func TestOnPatternsAndBreadthFirstEmit(t *testing.T) {
 	_, b := newBus(t)
 
 	var order []string
@@ -188,14 +238,43 @@ func TestOnPatterns(t *testing.T) {
 	if !reflect.DeepEqual(order, want) {
 		t.Fatalf("order = %v, want %v", order, want)
 	}
-	if !strings.Contains(logBuf.String(), "handler boom") {
-		t.Fatalf("expected logged panic in %q", logBuf.String())
+	if !strings.Contains(logBuf.String(), "handler boom") || !strings.Contains(logBuf.String(), "fix the handler") {
+		t.Fatalf("expected actionable panic log in %q", logBuf.String())
 	}
 
+	// M4: An event emitted from inside an On handler is delivered breadth-first,
+	// after the current event's handlers have all run.
+	_, bBF := newBus(t)
+	var bfOrder []string
+	bBF.On("*", func(hCtx context.Context, e events.Event) {
+		bfOrder = append(bfOrder, fmt.Sprintf("h1:%d:%s", e.ID, e.Name))
+		if e.Name == "a.one" {
+			if err := bBF.Emit(hCtx, "a.two", map[string]int{"id": 2}); err != nil {
+				t.Errorf("re-entrant Emit: %v", err)
+			}
+		}
+	})
+	bBF.On("*", func(_ context.Context, e events.Event) {
+		bfOrder = append(bfOrder, fmt.Sprintf("h2:%d:%s", e.ID, e.Name))
+	})
+	if err := bBF.Emit(context.Background(), "a.one", map[string]int{"id": 1}); err != nil {
+		t.Fatal(err)
+	}
+	wantBF := []string{"h1:1:a.one", "h2:1:a.one", "h1:2:a.two", "h2:2:a.two"}
+	if !reflect.DeepEqual(bfOrder, wantBF) {
+		t.Fatalf("breadth-first order = %v, want %v", bfOrder, wantBF)
+	}
+
+	// M6 & M7: Invalid On pattern or nil fn records a registration mistake without double prefix.
 	app2, b2 := newBus(t)
 	b2.On("bad pattern", func(context.Context, events.Event) {})
-	if err := app2.Err(); err == nil {
-		t.Fatal("invalid On pattern did not record an app mistake")
+	if err := app2.Err(); err == nil || strings.Contains(err.Error(), "warp: events:") {
+		t.Fatalf("invalid On pattern mistake = %v", err)
+	}
+	app3, b3 := newBus(t)
+	b3.On("products.*", nil)
+	if err := app3.Err(); err == nil || !strings.Contains(err.Error(), "events.On") {
+		t.Fatalf("nil On handler mistake = %v", err)
 	}
 }
 
@@ -203,20 +282,34 @@ func TestTopicDeclarationAndMistake(t *testing.T) {
 	app, b := newBus(t)
 	b.Topic("products", "products:read")
 	b.Topic("products", "products:read") // identical re-declaration is allowed
+	b.Topic("news", events.Public)
 	if err := app.Err(); err != nil {
-		t.Fatalf("identical Topic re-declaration gave error: %v", err)
+		t.Fatalf("valid Topic declarations gave error: %v", err)
 	}
 	perm, ok := b.Permission("products")
 	if !ok || perm != "products:read" {
 		t.Fatalf("Permission(products) = (%q, %v), want (\"products:read\", true)", perm, ok)
+	}
+	pubPerm, ok := b.Permission("news")
+	if !ok || pubPerm != events.Public {
+		t.Fatalf("Permission(news) = (%q, %v), want (%q, true)", pubPerm, ok, events.Public)
 	}
 	if _, ok := b.Permission("undeclared"); ok {
 		t.Fatal("Permission(undeclared) = true, want false")
 	}
 
 	b.Topic("products", "products:admin")
-	if err := app.Err(); err == nil {
-		t.Fatal("declaring topic twice with different permissions did not record an app mistake")
+	if err := app.Err(); err == nil || strings.Contains(err.Error(), "warp: events:") {
+		t.Fatalf("declaring topic twice with different permissions: err = %v", err)
+	}
+
+	// I3 & M6: Topic(t, "") or malformed permission is a registration mistake.
+	for _, badPerm := range []string{"", "not_a_permission", "Products:Read"} {
+		appBad, bBad := newBus(t)
+		bBad.Topic("items", badPerm)
+		if err := appBad.Err(); err == nil || !strings.Contains(err.Error(), "events.Topic") {
+			t.Fatalf("Topic(items, %q) err = %v, want events.Topic mistake", badPerm, err)
+		}
 	}
 }
 
@@ -241,17 +334,29 @@ func TestSubscribeOverflowCloses(t *testing.T) {
 		t.Fatalf("Emit 65 = %v", err)
 	}
 
+	// M2: Read with a deadline so a broken overflow close fails at once instead of hanging.
 	count := 0
-	for range ch {
-		count++
+	deadline := time.After(time.Second)
+loop:
+	for {
+		select {
+		case _, ok := <-ch:
+			if !ok {
+				break loop
+			}
+			count++
+		case <-deadline:
+			t.Fatal("subscriber channel was not closed after overflow")
+		}
 	}
 	if count != 64 {
 		t.Fatalf("read %d events before closed channel, want 64", count)
 	}
 
-	// Verify unsubscribing a healthy subscriber stops delivery and closes or leaves cleanly.
+	// Verify unsubscribing a healthy subscriber stops delivery and closes ch.
 	ch2, unsub2 := b.Subscribe([]string{"products"})
 	unsub2()
+	unsub2() // idempotent
 	if err := b.Emit(context.Background(), "products.created", map[string]int{"id": 100}); err != nil {
 		t.Fatalf("Emit after unsub = %v", err)
 	}
@@ -260,14 +365,16 @@ func TestSubscribeOverflowCloses(t *testing.T) {
 		if ok {
 			t.Fatalf("received event after unsubscribe: %+v", e)
 		}
-	default:
+	case <-time.After(time.Second):
+		t.Fatal("unsubscribed channel was not closed")
 	}
 }
 
 func TestSinceRing(t *testing.T) {
 	_, b := newBus(t)
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	b.SetClock(func() time.Time { return now })
+	eventhook.SetClock(b, func() time.Time { return now })
+	t.Cleanup(func() { eventhook.SetClock(b, nil) })
 
 	// Before any events: Since(0) returns empty, true.
 	if evs, ok := b.Since(0); !ok || len(evs) != 0 {
@@ -295,40 +402,108 @@ func TestSinceRing(t *testing.T) {
 		t.Fatalf("Since(1000) = (%+v, %v), want ([], true)", evs, ok)
 	}
 
-	// Emit 1001st event: ID 1 falls out of the 1000-event ring, so Since(0) and Since(1)
-	// are false, while Since(2) returns IDs 3..1001 (999 events).
+	// Emit 1001st event: ID 1 falls out of the 1000-event ring (which now holds
+	// IDs 2..1001), so Since(0) is false (missed ID 1), while Since(1) returns
+	// IDs 2..1001 (all 1000 missed events are in the ring).
 	if err := b.Emit(context.Background(), "products.updated", map[string]int{"i": 1001}); err != nil {
 		t.Fatalf("Emit 1001 = %v", err)
 	}
 	if _, ok := b.Since(0); ok {
 		t.Fatal("Since(0) after 1001 events = true, want false")
 	}
-	if _, ok := b.Since(1); ok {
-		t.Fatal("Since(1) after 1001 events = true, want false")
-	}
-	if evs, ok := b.Since(2); !ok || len(evs) != 999 || evs[0].ID != 3 || evs[998].ID != 1001 {
-		t.Fatalf("Since(2) after 1001 events = (len %d, %v), want (999, true)", len(evs), ok)
+	if evs, ok := b.Since(1); !ok || len(evs) != 1000 || evs[0].ID != 2 || evs[999].ID != 1001 {
+		t.Fatalf("Since(1) after 1001 events = (len %d, %v), want (1000, true)", len(evs), ok)
 	}
 
-	// Advance clock by 5 minutes + 1 second: events older than 5 minutes are expired,
-	// so Since(1000) (or even Since(1001) after a 5-minute gap) is false.
+	// Advance clock by 5 minutes + 1 second: events 2..1001 expire, so Since(1000)
+	// is false (missed 1001, which expired), while a fully caught-up client at
+	// Since(1001) missed nothing (returns [], true).
 	now = now.Add(5*time.Minute + time.Second)
 	if _, ok := b.Since(1000); ok {
 		t.Fatal("Since(1000) after 5m1s gap = true, want false")
 	}
-	if _, ok := b.Since(1001); ok {
-		t.Fatal("Since(1001) after 5m1s gap = true, want false")
+	if evs, ok := b.Since(1001); !ok || len(evs) != 0 {
+		t.Fatalf("Since(1001) when caught up after 5m1s quiet period = (%v, %v), want ([], true)", evs, ok)
 	}
 
-	// Emit a new event at the new time (ID 1002): Since(1001) is still false because
-	// event 1001 expired, while Since(1002) is true.
+	// Emit a new event at the new time (ID 1002): Since(1000) is false because
+	// event 1001 expired, while Since(1001) returns [1002] and Since(1002) returns [].
 	if err := b.Emit(context.Background(), "products.updated", json.RawMessage(fmt.Sprintf(`{"i":%d}`, 1002))); err != nil {
 		t.Fatalf("Emit 1002 = %v", err)
 	}
-	if _, ok := b.Since(1001); ok {
-		t.Fatal("Since(1001) when event 1001 is >5m old = true, want false")
+	if _, ok := b.Since(1000); ok {
+		t.Fatal("Since(1000) when event 1001 is >5m old = true, want false")
+	}
+	if evs, ok := b.Since(1001); !ok || len(evs) != 1 || evs[0].ID != 1002 {
+		t.Fatalf("Since(1001) when only 1002 is in ring = (%+v, %v), want [1002], true", evs, ok)
 	}
 	if evs, ok := b.Since(1002); !ok || len(evs) != 0 {
 		t.Fatalf("Since(1002) = (%+v, %v), want ([], true)", evs, ok)
+	}
+}
+
+func TestBusConcurrent(t *testing.T) {
+	_, b := newBus(t)
+
+	slowCh, slowUnsub := b.Subscribe([]string{"products"})
+	defer slowUnsub()
+
+	var wg sync.WaitGroup
+	// 8 goroutines subscribing, reading a few events, and unsubscribing.
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 2 {
+				ch, unsub := b.Subscribe([]string{"products"})
+				var last uint64
+				for range 5 {
+					e, ok := <-ch
+					if !ok {
+						break
+					}
+					if e.ID <= last {
+						t.Errorf("subscriber saw non-rising ID %d after %d", e.ID, last)
+					}
+					last = e.ID
+				}
+				unsub()
+			}
+		}()
+	}
+
+	// 16 goroutines emitting 100 events each (1600 total).
+	for g := range 16 {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := range 100 {
+				if err := b.Emit(context.Background(), "products.updated", map[string]int{"g": g, "i": i}); err != nil {
+					t.Errorf("concurrent Emit: %v", err)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// The slow subscriber received 64 events and was closed.
+	slowCount := 0
+	for range slowCh {
+		slowCount++
+	}
+	if slowCount != 64 {
+		t.Fatalf("slow subscriber read %d events, want 64", slowCount)
+	}
+
+	// The ring holds the last 1000 events (IDs 601..1600), contiguous with no gaps.
+	evs, ok := b.Since(601)
+	if !ok || len(evs) != 999 {
+		t.Fatalf("Since(601) after 1600 concurrent emits = (len %d, %v), want (999, true)", len(evs), ok)
+	}
+	for i, e := range evs {
+		wantID := uint64(602 + i)
+		if e.ID != wantID {
+			t.Fatalf("ring[%d].ID = %d, want %d", i, e.ID, wantID)
+		}
 	}
 }

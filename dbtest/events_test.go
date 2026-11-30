@@ -144,7 +144,37 @@ func TestStoreEventsAllEngines(t *testing.T) {
 			t.Fatalf("events after rollback = %v, want none", got)
 		}
 
-		// 5. An app without events.Module() still works.
+		// 5. Module order: events.Module() listed last (after data.Resource), or not at all.
+		// Listed last:
+		var lastStore *data.Store[Product]
+		var publicStore *data.Store[SoftItem]
+		cLast := warptest.New(t, vars, data.Module(), moduleFunc{"products", func(app *warp.App) {
+			db := data.For(app)
+			lastStore = data.NewStore[Product](db, "last_products")
+			publicStore = data.NewStore[SoftItem](db, "public_items")
+			data.Resource(app, "/last_products", lastStore, data.Each(warp.Permission("products:read")))
+			data.Resource(app, "/public_items", publicStore)
+		}}, events.Module())
+		busLast := events.For(cLast.App)
+		if perm, ok := busLast.Permission("last_products"); !ok || perm != "products:read" {
+			t.Fatalf("events listed last: Permission(last_products) = (%q, %v), want (\"products:read\", true)", perm, ok)
+		}
+		if perm, ok := busLast.Permission("public_items"); !ok || perm != events.Public {
+			t.Fatalf("events listed last: Permission(public_items) = (%q, %v), want (%q, true)", perm, ok, events.Public)
+		}
+		var lastEvents []string
+		busLast.On("*", func(_ context.Context, e events.Event) {
+			lastEvents = append(lastEvents, e.Name)
+		})
+		lp := Product{Name: "Last", Price: 11, Status: "live"}
+		if err := lastStore.Create(ctx, &lp); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(lastEvents, []string{"last_products.created"}) {
+			t.Fatalf("events listed last emitted %v, want [last_products.created]", lastEvents)
+		}
+
+		// Not listed at all:
 		_, plainStore := withResourceAt[Product](t, vars)
 		plain := Product{Name: "Plain", Price: 5, Status: "live"}
 		if err := plainStore.Create(ctx, &plain); err != nil {

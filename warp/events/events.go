@@ -1,38 +1,59 @@
+// Package events is an in-process event bus that delivers events after a
+// transaction commits, and keeps a short ring of recent events for reconnecting
+// live streams.
 package events
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/flakerimi/weft/internal/eventhook"
 	"github.com/flakerimi/weft/warp"
 )
 
 const (
-	ringSize  = 1000
-	ringTTL   = 5 * time.Minute
-	subBuffer = 64
+	ringSize       = 1000
+	ringTTL        = 5 * time.Minute
+	subBuffer      = 64
+	maxPayloadSize = 64 * 1024
+	maxEmitDepth   = 64
+
+	// Public is the permission passed to Topic to declare a topic that anyone
+	// may subscribe to without signing in.
+	Public = "public"
 )
 
 var (
-	eventNamePattern = regexp.MustCompile(`^[a-z0-9_]+\.[a-z0-9_]+$`)
-	topicNamePattern = regexp.MustCompile(`^[a-z0-9_]+$`)
+	eventNamePattern  = regexp.MustCompile(`^[a-z0-9_]+\.[a-z0-9_]+$`)
+	topicNamePattern  = regexp.MustCompile(`^[a-z0-9_]+$`)
+	permissionPattern = regexp.MustCompile(`^([a-z0-9_-]+|\*):([a-z0-9_-]+|\*)$`)
 )
 
-// Event is one event delivered by a Bus. Topic is Name up to its first dot.
+// Event is one event delivered by a Bus. Topic is Name up to its first dot,
+// and Boot is the bus's 8-hex-character boot identifier.
 type Event struct {
 	ID    uint64
+	Boot  string
 	Name  string
 	Topic string
 	Data  json.RawMessage
 	At    time.Time
+}
+
+// WireID returns the event's wire identifier "<boot>-<id>", used as the SSE id.
+func (e Event) WireID() string {
+	return e.Boot + "-" + strconv.FormatUint(e.ID, 10)
 }
 
 type handler struct {
@@ -56,13 +77,61 @@ type subscriber struct {
 	closed bool
 }
 
-// Bus is an in-process event bus that delivers after commit. Every method on
-// a nil *Bus does nothing.
+type topicDecl struct {
+	topic      string
+	permission string
+	fromRes    bool
+}
+
+type pendingRegistry struct {
+	mu    sync.Mutex
+	decls []topicDecl
+}
+
+var (
+	pendingMu sync.Mutex
+	pending   = map[*warp.App]*pendingRegistry{}
+)
+
+func pendingFor(app *warp.App) *pendingRegistry {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	r := pending[app]
+	if r == nil {
+		r = &pendingRegistry{}
+		pending[app] = r
+	}
+	return r
+}
+
+// DeclareResourceTopic records a resource store's topic and list permission on
+// app, regardless of whether events.Module() is listed before or after the
+// resource module, or not at all. An empty permission is recorded as Public.
+func DeclareResourceTopic(app *warp.App, topic, permission string) {
+	if app == nil {
+		return
+	}
+	if permission == "" {
+		permission = Public
+	}
+	if b := For(app); b != nil {
+		b.declareTopic(topic, permission, true)
+		return
+	}
+	r := pendingFor(app)
+	r.mu.Lock()
+	r.decls = append(r.decls, topicDecl{topic: topic, permission: permission, fromRes: true})
+	r.mu.Unlock()
+}
+
+// Bus is an in-process event bus that delivers after commit. Every method on a
+// nil *Bus is a safe no-op, except Emit and EmitFor, which still check the
+// event name and payload size.
 type Bus struct {
-	app *warp.App
+	app  *warp.App
+	boot string
 
 	mu          sync.Mutex
-	clock       func() time.Time
 	nextID      uint64
 	ring        [ringSize]Event
 	ringHead    int
@@ -84,11 +153,43 @@ func (m *eventsModule) Name() string { return "events" }
 func (m *eventsModule) Register(app *warp.App) error {
 	m.bus = &Bus{
 		app:         app,
+		boot:        newBootID(),
 		topics:      map[string]string{},
 		subscribers: map[*subscriber]struct{}{},
 	}
 	warp.Provide(app, m.bus)
+	m.bus.drainPending()
 	return nil
+}
+
+func (m *eventsModule) Start(ctx context.Context) error {
+	m.bus.drainPending()
+	return nil
+}
+
+func (b *Bus) drainPending() {
+	if b == nil || b.app == nil {
+		return
+	}
+	pendingMu.Lock()
+	r := pending[b.app]
+	pendingMu.Unlock()
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	decls := r.decls
+	r.decls = nil
+	r.mu.Unlock()
+	for _, d := range decls {
+		b.declareTopic(d.topic, d.permission, d.fromRes)
+	}
+}
+
+func newBootID() string {
+	var buf [4]byte
+	_, _ = rand.Read(buf[:])
+	return hex.EncodeToString(buf[:])
 }
 
 // For returns the app's event bus, or nil when the app does not list the
@@ -98,74 +199,142 @@ func For(app *warp.App) *Bus {
 	return b
 }
 
-// SetClock replaces the clock the bus stamps events and measures the ring's
-// 5-minute window by, for a test; nil is the real one.
-func (b *Bus) SetClock(now func() time.Time) {
+// Boot returns the bus's 8-hex-character boot identifier, or "" on a nil *Bus.
+func (b *Bus) Boot() string {
 	if b == nil {
-		return
+		return ""
 	}
-	b.mu.Lock()
-	b.clock = now
-	b.mu.Unlock()
+	return b.boot
+}
+
+// ParseWireID parses a "<boot>-<id>" wire identifier and reports whether its
+// boot matches the bus's current boot identifier and its id is a positive whole
+// number (or 0).
+func (b *Bus) ParseWireID(wire string) (uint64, bool) {
+	if b == nil {
+		return 0, false
+	}
+	boot, num, ok := strings.Cut(strings.TrimSpace(wire), "-")
+	if !ok || boot != b.boot || num == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(num, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return id, true
 }
 
 func (b *Bus) now() time.Time {
-	b.mu.Lock()
-	clock := b.clock
-	b.mu.Unlock()
-	if clock == nil {
-		clock = time.Now
+	if clock := eventhook.Clock(b); clock != nil {
+		return clock().UTC()
 	}
-	return clock().UTC()
+	return time.Now().UTC()
 }
 
-// Emit marshals data and schedules the event to be delivered after the
-// transaction on ctx commits, or at once when ctx carries no transaction.
+type dispatchQueueKey struct{}
+
+type queuedEvent struct {
+	ctx   context.Context
+	name  string
+	topic string
+	raw   json.RawMessage
+	depth int
+}
+
+type dispatchQueue struct {
+	depth int
+	items []queuedEvent
+}
+
+// Emit marshals data (at most 64 KB) and schedules the event to be delivered
+// after the innermost active transaction on ctx commits, or at once when ctx
+// carries no transaction. When called from inside an On handler outside a
+// transaction, the event is queued and delivered after the current event's
+// handlers have all run (breadth-first).
 func (b *Bus) Emit(ctx context.Context, name string, data any) error {
-	if !eventNamePattern.MatchString(name) {
-		return fmt.Errorf("events: %q is not a valid event name; write <topic>.<action> in lower-case letters, digits and _, such as products.created.", name)
-	}
-	if b == nil {
-		return nil
-	}
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return fmt.Errorf("events: cannot marshal data for %q (%w); pass a JSON-serializable value.", name, err)
-	}
-	topic, _, _ := strings.Cut(name, ".")
-	warp.AfterCommit(ctx, func(hookCtx context.Context) {
-		b.deliver(hookCtx, name, topic, json.RawMessage(raw))
-	})
-	return nil
+	return b.EmitFor(ctx, nil, name, data)
 }
 
-// EmitFor marshals data and schedules the event to be delivered after the
-// transaction for owner on ctx commits, or at once when ctx carries no
-// transaction for owner.
+// EmitFor marshals data (at most 64 KB) and schedules the event to be delivered
+// after the active transaction for owner on ctx commits, or at once when ctx
+// carries no transaction for owner (or after the innermost transaction when
+// owner is nil).
 func (b *Bus) EmitFor(ctx context.Context, owner any, name string, data any) error {
 	if !eventNamePattern.MatchString(name) {
 		return fmt.Errorf("events: %q is not a valid event name; write <topic>.<action> in lower-case letters, digits and _, such as products.created.", name)
 	}
-	if b == nil {
-		return nil
-	}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Errorf("events: cannot marshal data for %q (%w); pass a JSON-serializable value.", name, err)
 	}
+	if len(raw) > maxPayloadSize {
+		return fmt.Errorf("events: the payload for %q is %d bytes, over the 64 KB limit; events are hints, so send ids rather than full records.", name, len(raw))
+	}
+	if b == nil {
+		return nil
+	}
 	topic, _, _ := strings.Cut(name, ".")
-	warp.AfterCommitFor(ctx, owner, func(hookCtx context.Context) {
-		b.deliver(hookCtx, name, topic, json.RawMessage(raw))
-	})
+	schedule := func(hookCtx context.Context) {
+		if q, ok := ctx.Value(dispatchQueueKey{}).(*dispatchQueue); ok {
+			if q.depth >= maxEmitDepth {
+				slog.Error("events: an On handler emitted past the 64-event recursion limit; break the handler loop.", "event", name)
+				return
+			}
+			q.items = append(q.items, queuedEvent{
+				ctx:   hookCtx,
+				name:  name,
+				topic: topic,
+				raw:   json.RawMessage(raw),
+				depth: q.depth + 1,
+			})
+			return
+		}
+		b.deliverBreadthFirst(hookCtx, name, topic, json.RawMessage(raw))
+	}
+	if owner == nil {
+		warp.AfterCommit(ctx, schedule)
+	} else {
+		warp.AfterCommitFor(ctx, owner, schedule)
+	}
 	return nil
 }
 
-func (b *Bus) deliver(ctx context.Context, name, topic string, raw json.RawMessage) {
-	at := b.now()
+func (b *Bus) deliverBreadthFirst(ctx context.Context, name, topic string, raw json.RawMessage) {
+	q := &dispatchQueue{}
+	queue := []queuedEvent{{ctx: ctx, name: name, topic: topic, raw: raw, depth: 0}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		e, handlers := b.recordAndFanOut(cur.name, cur.topic, cur.raw)
+		q.depth = cur.depth
+		q.items = nil
+		hCtx := context.WithValue(cur.ctx, dispatchQueueKey{}, q)
+		for _, h := range handlers {
+			if h.matches(e) {
+				runHandler(hCtx, h.fn, e)
+			}
+		}
+		if len(q.items) > 0 {
+			queue = append(queue, q.items...)
+		}
+	}
+}
+
+func (b *Bus) recordAndFanOut(name, topic string, raw json.RawMessage) (Event, []handler) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	at := b.now()
+	if b.ringCount > 0 {
+		lastAt := b.ring[(b.ringHead+b.ringCount-1)%ringSize].At
+		if at.Before(lastAt) {
+			at = lastAt
+		}
+	}
 	b.nextID++
 	e := Event{
 		ID:    b.nextID,
+		Boot:  b.boot,
 		Name:  name,
 		Topic: topic,
 		Data:  raw,
@@ -192,34 +361,40 @@ func (b *Bus) deliver(ctx context.Context, name, topic string, raw json.RawMessa
 			delete(b.subscribers, sub)
 		}
 	}
-	b.mu.Unlock()
-
-	for _, h := range handlers {
-		if h.matches(e) {
-			runHandler(ctx, h.fn, e)
-		}
-	}
+	return e, handlers
 }
 
 func runHandler(ctx context.Context, fn func(ctx context.Context, e Event), e Event) {
 	defer func() {
 		if v := recover(); v != nil {
-			slog.Error("events: an On handler panicked", "event", e.Name, "panic", v, "stack", string(debug.Stack()))
+			slog.Error(fmt.Sprintf("events: an On handler for %s panicked (%v); fix the handler, the other handlers still ran.\n%s", e.Name, v, debug.Stack()))
 		}
 	}()
 	fn(ctx, e)
 }
 
-// On registers fn to run after commit for every event matching pattern (an
-// exact name, "<topic>.*", or "*"). An invalid pattern records a registration
-// mistake on the app.
+// On registers fn to run synchronously in the emitter's goroutine after commit
+// for every event matching pattern (an exact "<topic>.<action>", "<topic>.*",
+// or "*"), in registration order. Handlers receives the outermost transaction's
+// base context (with request values and without any active transaction, so fn
+// may open a transaction of its own). Handlers of different requests run
+// concurrently and must be safe for concurrent use. Events emitted by fn
+// outside a transaction are queued and delivered breadth-first after the
+// current event's handlers finish. An invalid pattern or a nil fn records a
+// registration mistake on the app.
 func (b *Bus) On(pattern string, fn func(ctx context.Context, e Event)) {
-	if b == nil || fn == nil {
+	if b == nil {
+		return
+	}
+	if fn == nil {
+		if b.app != nil {
+			b.app.Mistake("events.On for %q was given a nil handler; pass a function.", pattern)
+		}
 		return
 	}
 	if !validPattern(pattern) {
 		if b.app != nil {
-			b.app.Mistake("events: %q is not a valid On pattern; write <topic>.<action>, <topic>.* or *.", pattern)
+			b.app.Mistake("events.On was given the pattern %q; write <topic>.<action>, <topic>.* or *.", pattern)
 		}
 		return
 	}
@@ -236,16 +411,28 @@ func validPattern(pattern string) bool {
 	return ok && topicNamePattern.MatchString(topic)
 }
 
-// Topic declares the permission required to subscribe to topic. Declaring a
-// topic twice with different permissions records a registration mistake on the
+// Topic declares the permission required to subscribe to topic: a
+// "resource:action" permission in lower case, or events.Public for a topic
+// anyone may subscribe to. An empty or malformed permission, or declaring a
+// topic twice with different permissions, records a registration mistake on the
 // app.
 func (b *Bus) Topic(topic, permission string) {
 	if b == nil {
 		return
 	}
+	b.declareTopic(topic, permission, false)
+}
+
+func (b *Bus) declareTopic(topic, permission string, fromRes bool) {
 	if !topicNamePattern.MatchString(topic) {
 		if b.app != nil {
-			b.app.Mistake("events: topic %q is not valid; use lower-case letters, digits and _.", topic)
+			b.app.Mistake("events.Topic was given the topic %q; use lower-case letters, digits and _.", topic)
+		}
+		return
+	}
+	if permission != Public && !permissionPattern.MatchString(permission) {
+		if b.app != nil {
+			b.app.Mistake("events.Topic for %q has the permission %q; write resource:action in lower case, such as products:read, or events.Public.", topic, permission)
 		}
 		return
 	}
@@ -256,25 +443,31 @@ func (b *Bus) Topic(topic, permission string) {
 	}
 	b.mu.Unlock()
 	if exists && prev != permission && b.app != nil {
-		b.app.Mistake("events: topic %q was declared with permission %q and again with %q; declare each topic with one permission.", topic, prev, permission)
+		if fromRes {
+			b.app.Mistake("data.Resource declared the topic %q with permission %q and again with %q; give the resources on that table the same list permission.", topic, prev, permission)
+		} else {
+			b.app.Mistake("events.Topic declared the topic %q with permission %q and again with %q; declare each topic with one permission.", topic, prev, permission)
+		}
 	}
 }
 
-// Permission returns the permission declared for topic, and whether topic was
-// declared.
+// Permission returns the permission declared for topic (or events.Public), and
+// whether topic was declared.
 func (b *Bus) Permission(topic string) (string, bool) {
 	if b == nil {
 		return "", false
 	}
+	b.drainPending()
 	b.mu.Lock()
 	perm, ok := b.topics[topic]
 	b.mu.Unlock()
 	return perm, ok
 }
 
-// Subscribe returns a 64-event channel receiving events for topics, and a
-// function to unsubscribe. The channel is closed if the subscriber falls 64
-// events behind.
+// Subscribe returns a 64-event channel receiving events for topics, and an
+// idempotent function to unsubscribe, which closes the channel and removes the
+// subscriber. The channel is also closed if the subscriber falls 64 events
+// behind.
 func (b *Bus) Subscribe(topics []string) (<-chan Event, func()) {
 	if b == nil {
 		return nil, func() {}
@@ -304,6 +497,7 @@ func (b *Bus) Subscribe(topics []string) (<-chan Event, func()) {
 
 // Since returns the ring's events with ID > id, and true when id is still
 // within the ring (the last 1000 events or 5 minutes, whichever is fewer).
+// Expired slots are cleared from the head of the ring.
 func (b *Bus) Since(id uint64) ([]Event, bool) {
 	if b == nil {
 		return nil, false
@@ -315,28 +509,32 @@ func (b *Bus) Since(id uint64) ([]Event, bool) {
 	if id > b.nextID {
 		return nil, false
 	}
-	// Collect active (not older than 5 minutes) events in the ring.
-	var active []Event
-	expiredOrDropped := b.nextID - uint64(b.ringCount)
-	for i := 0; i < b.ringCount; i++ {
-		e := b.ring[(b.ringHead+i)%ringSize]
-		if e.At.Before(cutoff) {
-			expiredOrDropped = e.ID
-			continue
+	for b.ringCount > 0 {
+		oldest := b.ring[b.ringHead]
+		if !oldest.At.Before(cutoff) {
+			break
 		}
-		active = append(active, e)
+		b.ring[b.ringHead] = Event{}
+		b.ringHead = (b.ringHead + 1) % ringSize
+		b.ringCount--
 	}
+	expiredOrDropped := b.nextID - uint64(b.ringCount)
 	if id == 0 {
 		if expiredOrDropped > 0 {
 			return nil, false
 		}
-		return active, true
+		out := make([]Event, b.ringCount)
+		for i := 0; i < b.ringCount; i++ {
+			out[i] = b.ring[(b.ringHead+i)%ringSize]
+		}
+		return out, true
 	}
-	if len(active) == 0 || id < active[0].ID {
+	if id < expiredOrDropped {
 		return nil, false
 	}
 	var out []Event
-	for _, e := range active {
+	for i := 0; i < b.ringCount; i++ {
+		e := b.ring[(b.ringHead+i)%ringSize]
 		if e.ID > id {
 			out = append(out, e)
 		}

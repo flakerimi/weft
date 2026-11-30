@@ -152,7 +152,7 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 	}
 	one := path + "/{id}"
 	listOpts := options("list")
-	events.For(app).Topic(store.name, warp.PermissionOf(listOpts...))
+	events.DeclareResourceTopic(app, store.name, warp.PermissionOf(listOpts...))
 	warp.Get(app, path, func(ctx context.Context, q Query) (List[T], error) {
 		return store.List(ctx, q)
 	}, listOpts...)
