@@ -57,6 +57,12 @@ describe('AreaChart', () => {
     expect($$('.weft-chart__dot').map((p) => p.style.top)).toEqual(['60%', '40%'])
   })
 
+  it('draws NaN and Infinity as gaps, stacked too, and never NaN in a path', async () => {
+    await chart({ stacked: true, series: [{ name: 'Paid', points: [{ x: 'Q1', y: 40 }, { x: 'Q2', y: NaN }] }, { name: 'Free', points: [{ x: 'Q1', y: Infinity }, { x: 'Q2', y: 10 }] }] })
+    for (const p of $$('path')) expect(p.getAttribute('d')).not.toMatch(/NaN|Infinity/)
+    expect($$('tbody tr').map((tr) => tr.textContent)).toEqual(['Q140', 'Q210'])
+  })
+
   it('draws its "No data" state with no points', async () => {
     await chart({ series: [] })
     expect($('.weft-chart__empty').textContent).toBe('No data')

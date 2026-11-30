@@ -38,9 +38,13 @@ const round = (n: number) => Math.round(n * 100) / 100
 /**
  * Round ticks from `lo` to `hi`: at most `most` of them (and at least two),
  * evenly spaced by 1, 2, 2.5 or 5 times a power of ten, the first at or below
- * `lo` and the last at or above `hi`. A single value is drawn from zero.
+ * `lo` and the last at or above `hi`. A single value is drawn from zero. An
+ * end that is not a finite number is taken as the other end (or 0); a span too
+ * wide or too narrow for round steps gives the two ends as they are.
  */
 export function niceTicks(lo: number, hi: number, most = 6): number[] {
+  if (!Number.isFinite(lo)) lo = Number.isFinite(hi) ? hi : 0
+  if (!Number.isFinite(hi)) hi = lo
   if (lo === hi) {
     lo = Math.min(lo, 0)
     hi = Math.max(hi, 0)
@@ -48,17 +52,20 @@ export function niceTicks(lo: number, hi: number, most = 6): number[] {
   }
   const rough = (hi - lo) / Math.max(1, most - 1)
   let mag = 10 ** Math.floor(Math.log10(rough))
+  if (!Number.isFinite(rough) || !(mag > 0) || !Number.isFinite(mag)) return [lo, hi]
   for (;;) {
     for (const m of [1, 2, 2.5, 5]) {
       const step = m * mag
       const first = Math.floor(lo / step)
       const last = Math.ceil(hi / step)
       if (last - first + 1 <= most) {
-        const places = Math.max(0, 1 - Math.floor(Math.log10(step)))
-        return Array.from({ length: last - first + 1 }, (_, i) => Number(((first + i) * step).toFixed(places)) + 0)
+        const places = Math.min(100, Math.max(0, 1 - Math.floor(Math.log10(step))))
+        const ticks = Array.from({ length: last - first + 1 }, (_, i) => Number(((first + i) * step).toFixed(places)) + 0)
+        return ticks.every(Number.isFinite) ? ticks : [lo, hi]
       }
     }
     mag *= 10
+    if (!Number.isFinite(mag)) return [lo, hi]
   }
 }
 
@@ -88,10 +95,17 @@ export function linePath(xs: number[], ys: (number | undefined)[]): string {
   return d
 }
 
-/** An area from `top` down to `bottom` at each x, closed. */
-export function areaPath(xs: number[], top: number[], bottom: number[]): string {
-  const back = xs.map((x, i) => `L${round(x)} ${round(bottom[i]!)}`).reverse()
-  return `${linePath(xs, top)}${back.join('')}Z`
+/** An area from `top` down to `bottom` at each x, closed; where `top` has no value it stops, and starts again after. */
+export function areaPath(xs: number[], top: (number | undefined)[], bottom: number[]): string {
+  let d = ''
+  let run: number[] = []
+  const close = () => {
+    if (run.length > 1) d += `${linePath(run.map((i) => xs[i]!), run.map((i) => top[i]))}${run.map((i) => `L${round(xs[i]!)} ${round(bottom[i]!)}`).reverse().join('')}Z`
+    run = []
+  }
+  xs.forEach((_, i) => (top[i] === undefined ? close() : run.push(i)))
+  close()
+  return d
 }
 
 export interface CartesianOptions {
@@ -148,7 +162,16 @@ export function xText(x: ChartX, locale: string, format?: (x: ChartX) => string)
 /** A y value's text: as `format` says, else the number for the locale. */
 export const yText = (y: number, locale: string, format?: (y: number) => string) => (format ? format(y) : numberFormat(locale).format(y))
 
+/** An x a chart can place: a valid Date, a finite number, or a category. */
+const placeable = (x: ChartX) => (x instanceof Date ? !Number.isNaN(x.getTime()) : typeof x === 'number' ? Number.isFinite(x) : typeof x === 'string')
+
+/**
+ * A chart's model. A point whose x cannot be placed (an invalid Date, NaN,
+ * ±Infinity) is left out; a y that is not a finite number is a gap at its x:
+ * no value, the line broken there, an empty cell in the table.
+ */
 export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartesian {
+  series = series.map((s) => ({ ...s, points: s.points.filter((p) => placeable(p.x)) }))
   const all = series.flatMap((s) => s.points)
   const kind = all.length && all.every((p) => p.x instanceof Date) ? 'time' : all.every((p) => typeof p.x === 'number') ? 'number' : 'category'
   const id = (x: ChartX) => (kind === 'category' ? String(x) : x instanceof Date ? x.getTime() : (x as number))
@@ -167,7 +190,7 @@ export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartes
 
   const slot = new Map(ids.map((v, k) => [v, k]))
   const values = keys.map(() => series.map((): number | undefined => undefined))
-  series.forEach((s, j) => s.points.forEach((p) => (values[slot.get(id(p.x))!]![j] = p.y)))
+  series.forEach((s, j) => s.points.forEach((p) => (values[slot.get(id(p.x))!]![j] = Number.isFinite(p.y) ? p.y : undefined)))
 
   // Stacked, each band runs from the running total before it to the total with it.
   const heights = values.map((row) => {
@@ -180,6 +203,8 @@ export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartes
   })
   const seen = heights.flat().flatMap((h) => (h.to === undefined ? [] : [h.to, h.from]))
   const raw = values.flat().filter((v): v is number => v !== undefined)
+  // Not one value to draw: the empty chart, its series still named.
+  if (!raw.length && n) return { ...cartesian([], opts), columns: series.map((s) => s.name) }
   const span = opts.stacked || opts.zero ? [...seen, 0] : raw
   const ticks = niceTicks(span.length ? Math.min(...span) : 0, span.length ? Math.max(...span) : 1, opts.ticks ?? 6)
   const [lo, hi] = [ticks[0]!, ticks[ticks.length - 1]!]

@@ -96,6 +96,18 @@ describe('Sparkline', () => {
     expect(said()).toBe('4 of 4: 9')
   })
 
+  it('draws NaN and Infinity as gaps, and nothing else as "No data"', async () => {
+    await spark({ values: [3, NaN, 5, Infinity, 9] })
+    const d = $('path.weft-chart__line').getAttribute('d')!
+    expect(d).not.toMatch(/NaN|Infinity/)
+    expect(d).toBe('M0 100M50 66.67M100 0')
+    expect($$('tbody tr').map((tr) => tr.textContent)).toEqual(['13', '2', '35', '4', '59'])
+    unmount!()
+    await spark({ values: [NaN, -Infinity] })
+    expect($('.weft-chart__empty').textContent).toBe('No data')
+    expect($('table')).toBeNull()
+  })
+
   it('redraws in place as values are added', async () => {
     const m = await spark()
     const line = $('path.weft-chart__line')

@@ -149,3 +149,40 @@ describe('cartesian', () => {
     }
   })
 })
+
+// C2: a value that is not a finite number, or an x that is no valid Date or
+// finite number, is a gap: never a hang, never a throw.
+describe('values that are not finite numbers', () => {
+  it('give round ticks still, and never hang', () => {
+    for (const [lo, hi] of [[NaN, 5], [0, NaN], [0, Infinity], [-Infinity, 0], [-1e308, 1e308]] as const) {
+      const ticks = niceTicks(lo, hi)
+      expect(ticks.length, `${lo}..${hi}`).toBeGreaterThanOrEqual(2)
+      for (const t of ticks) expect(Number.isFinite(t), `${lo}..${hi}: ${ticks}`).toBe(true)
+    }
+    expect(() => niceTicks(1e-120, 3e-120)).not.toThrow()
+  })
+
+  it.each([NaN, Infinity, -Infinity])('take a y of %s as a gap: no value, a broken line, an empty cell', (bad) => {
+    const m = cartesian([{ name: 'a', points: [{ x: 'Mon', y: 2 }, { x: 'Tue', y: bad }, { x: 'Wed', y: 4 }] }], { locale: 'en-US' })
+    expect(m.keys).toEqual(['Mon', 'Tue', 'Wed'])
+    expect(m.values).toEqual([[2], [undefined], [4]])
+    expect(m.rows.map((r) => r.values[0])).toEqual(['2', '', '4'])
+    expect(m.yTicks.every((t) => Number.isFinite(t.at))).toBe(true)
+    expect(linePath(m.at, m.tops.map((r) => r[0]))).not.toMatch(/NaN|Infinity/)
+    expect(linePath(m.at, m.tops.map((r) => r[0]))).toMatch(/^M[^L]*M/)
+  })
+
+  it('leave out a point whose x is an invalid Date or not a finite number', () => {
+    const t = cartesian([{ name: 'a', points: [{ x: new Date(Date.UTC(2026, 10, 1)), y: 1 }, { x: new Date('nonsense'), y: 2 }, { x: new Date(Date.UTC(2026, 10, 2)), y: 3 }] }], { locale: 'en-US' })
+    expect(t.rows.map((r) => [r.x, r.values[0]])).toEqual([['Nov 1', '1'], ['Nov 2', '3']])
+    const n = cartesian([{ name: 'a', points: [{ x: 1, y: 1 }, { x: NaN, y: 2 }, { x: Infinity, y: 5 }, { x: 3, y: 3 }] }], { locale: 'en-US' })
+    expect(n.keys).toEqual([1, 3])
+    expect(n.at).toEqual([0, 100])
+  })
+
+  it('make a series of nothing else "No data"', () => {
+    const m = cartesian([{ name: 'a', points: [{ x: 1, y: NaN }, { x: new Date('nonsense'), y: 2 }, { x: 2, y: Infinity }] }], { locale: 'en-US' })
+    expect(m.empty).toBe(true)
+    expect(m.rows).toEqual([])
+  })
+})

@@ -154,6 +154,20 @@ describe('LineChart', () => {
     expect($$('.weft-chart__x span').map((s) => s.textContent)).toEqual(['Jan', 'Feb', 'Mar', 'Apr', 'May'])
   })
 
+  it('draws NaN, Infinity and an invalid Date as gaps, and a series of nothing else as "No data"', async () => {
+    await chart({ series: [{ name: 'Online', points: [{ x: 'Jan', y: 4 }, { x: 'Feb', y: NaN }, { x: 'Mar', y: Infinity }, { x: 'Apr', y: 8 }] }] })
+    expect($('path.weft-chart__line').getAttribute('d')).not.toMatch(/NaN|Infinity/)
+    expect($$('tbody tr').map((tr) => tr.textContent)).toEqual(['Jan4', 'Feb', 'Mar', 'Apr8'])
+    svg().focus()
+    key('ArrowRight')
+    key('ArrowRight')
+    await settle()
+    expect(said()).toBe('Feb: ')
+    unmount!()
+    await chart({ series: [{ name: 'Online', points: [{ x: new Date('nonsense'), y: 1 }, { x: 'Feb', y: -Infinity }] }] })
+    expect($('.weft-chart__empty').textContent).toBe('No data')
+  })
+
   it('takes the width class of its own box, for its CSS', async () => {
     ro = installResizeObserver()
     await chart()

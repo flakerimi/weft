@@ -36,18 +36,25 @@ const t = computed<ChartLabels>(() => ({ ...CHART_LABELS, ...props.labels }))
 const pct = (n: number) => `${Math.round(n * 100) / 100}%`
 
 const at = computed(() => props.values.map((_, i, all) => (all.length === 1 ? 50 : (i / (all.length - 1)) * 100)))
+// A value that is not a finite number is a gap: no point, the line broken, an empty cell.
+const drawn = computed(() => props.values.flatMap((v, i) => (Number.isFinite(v) ? [i] : [])))
 const tops = computed(() => {
-  const lo = Math.min(...props.values)
-  const hi = Math.max(...props.values)
-  return props.values.map((v) => (hi === lo ? 50 : 100 - ((v - lo) / (hi - lo)) * 100))
+  const finite = drawn.value.map((i) => props.values[i]!)
+  const lo = Math.min(...finite)
+  const hi = Math.max(...finite)
+  return props.values.map((v) => (!Number.isFinite(v) ? undefined : hi === lo ? 50 : 100 - ((v - lo) / (hi - lo)) * 100))
 })
 const line = computed(() => linePath(at.value, tops.value))
-const fill = computed(() => (props.area && at.value.length ? areaPath(at.value, tops.value, at.value.map(() => 100)) : ''))
+const fill = computed(() => (props.area ? areaPath(at.value, tops.value, at.value.map(() => 100)) : ''))
 // A fixed fallback locale, so the server and the browser format alike.
-const texts = computed(() => props.values.map((v) => yText(v, weft.locale.value ?? 'en-US')))
+const texts = computed(() => props.values.map((v) => (Number.isFinite(v) ? yText(v, weft.locale.value ?? 'en-US') : '')))
 
-const { active, point, leave, onKey, clear } = useChartCursor(() => at.value)
-const tip = computed(() => (active.value === null ? null : { k: active.value, at: at.value[active.value]!, top: tops.value[active.value]! }))
+// The tooltip steps between the values there are, by their place among them.
+const { active, point, leave, onKey, clear } = useChartCursor(() => drawn.value.map((i) => at.value[i]!))
+const tip = computed(() => {
+  const i = active.value === null ? undefined : drawn.value[active.value]
+  return i === undefined ? null : { k: i, at: at.value[i]!, top: tops.value[i]! }
+})
 const said = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, props.values.length)}: ${texts.value[tip.value.k]}` : ''))
 </script>
 
@@ -58,13 +65,13 @@ const said = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, props
         <path v-if="fill" class="weft-chart__area" data-series="1" :d="fill" />
         <path v-if="line" class="weft-chart__line" data-series="1" :d="line" />
       </svg>
-      <p v-if="!values.length" class="weft-chart__empty">{{ t.empty }}</p>
+      <p v-if="!drawn.length" class="weft-chart__empty">{{ t.empty }}</p>
       <template v-if="tip">
         <span class="weft-chart__dot" data-series="1" :style="{ left: pct(tip.at), top: pct(tip.top) }" />
         <div class="weft-chart__tip" :data-side="tip.at > 50 ? 'start' : 'end'" :style="{ left: pct(tip.at) }" aria-hidden="true"><b>{{ texts[tip.k] }}</b></div>
       </template>
     </div>
-    <table v-if="values.length" class="weft-visually-hidden">
+    <table v-if="drawn.length" class="weft-visually-hidden">
       <caption>{{ label }}</caption>
       <tbody>
         <tr v-for="(text, k) in texts" :key="k"><th scope="row">{{ k + 1 }}</th><td>{{ text }}</td></tr>
