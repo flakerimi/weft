@@ -1087,3 +1087,113 @@ func TestWarpDBDiffEntryPoints(t *testing.T) {
 		}
 	}
 }
+
+// badCloseListener fails when Close is called.
+type badCloseListener struct {
+	net.Listener
+	closeErr error
+}
+
+func (l *badCloseListener) Close() error {
+	l.Listener.Close()
+	return l.closeErr
+}
+
+func TestStopEndsOpenRequestsAtOnce(t *testing.T) {
+	entered := make(chan struct{})
+	app := New(Config{})
+	app.Handle("GET /stream", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+	}))
+	r := startApp(t, app, nil)
+	go http.Get(r.url + "/api/stream")
+	<-entered
+	began := time.Now()
+	err := r.stop(t)
+	if took := time.Since(began); err != nil || took >= 2*time.Second {
+		t.Fatalf("Stop with a request blocking on r.Context().Done() = %v in %v, want nil in under 2s", err, took)
+	}
+
+	// drain reports Shutdown's real error when it is not DeadlineExceeded.
+	closeBoom := errors.New("listener close failed")
+	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	ln := &badCloseListener{Listener: listenLocal(t), closeErr: closeBoom}
+	go srv.Serve(ln)
+	// Wait until Serve registers the listener.
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		c, err := net.Dial("tcp", ln.Addr().String())
+		if err == nil {
+			c.Close()
+			break
+		}
+	}
+	if errs := drain(srv); len(errs) != 1 || !errors.Is(errs[0], closeBoom) || strings.Contains(errs[0].Error(), "10 s") {
+		t.Fatalf("drain with failing listener Close = %v, want %v without the 10 s timeout message", errs, closeBoom)
+	}
+}
+
+func TestPermissionOf(t *testing.T) {
+	can := func(p string) RouteOption {
+		return Options(Permission(p), Requires("auth", "auth.Module()"))
+	}
+	if got := PermissionOf(can("x:read")); got != "x:read" {
+		t.Fatalf("PermissionOf(can(x:read)) = %q, want %q", got, "x:read")
+	}
+	if got := PermissionOf(Name("list"), Status(200)); got != "" {
+		t.Fatalf("PermissionOf without permission = %q, want empty", got)
+	}
+	if got := PermissionOf(); got != "" {
+		t.Fatalf("PermissionOf() = %q, want empty", got)
+	}
+}
+
+func TestStreamingRouteHasNoTimeout(t *testing.T) {
+	swapTimeouts(t, time.Second, 120*time.Second)
+	app := New(Config{})
+	app.WrapAll(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Wrapped", "1")
+			next.ServeHTTP(w, r)
+		})
+	})
+	app.Handle("GET /stream", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		for i := range 3 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Second):
+			}
+			io.WriteString(w, strconv.Itoa(i+1))
+			rc.Flush()
+		}
+	}), Streaming())
+	app.Handle("POST /ordinary", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		io.WriteString(w, "ok")
+	}))
+	r := startApp(t, app, nil)
+	defer r.stop(t)
+
+	// An ordinary route with a slow body is cut at 1 s.
+	c, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "POST /api/ordinary HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx")
+	if !closedWithin(c, 2*time.Second) {
+		t.Fatal("ordinary route was not cut by the 1s timeout")
+	}
+
+	// A Streaming route still writes at 3 s.
+	status, body := fetch(t, r.url+"/api/stream")
+	if status != 200 || body != "123" {
+		t.Fatalf("Streaming route at 3s = %d %q, want 200 \"123\"", status, body)
+	}
+}

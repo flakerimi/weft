@@ -749,6 +749,9 @@ func (db *DB) Tx(ctx context.Context, fn func(ctx context.Context) error) error 
 		}
 		return fn(ctx)
 	}
+	ctx, finishHooks := warp.WithCommitHooks(ctx)
+	committed := false
+	defer func() { finishHooks(committed) }()
 	db.mu.Lock()
 	if db.stopping {
 		db.mu.Unlock()
@@ -834,6 +837,7 @@ func (db *DB) Tx(ctx context.Context, fn func(ctx context.Context) error) error 
 		}
 		return fmt.Errorf("data: cannot commit the transaction: %w", err)
 	}
+	committed = true
 	return nil
 }
 

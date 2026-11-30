@@ -253,15 +253,24 @@ func (a *App) serve(ctx context.Context, ln net.Listener, dist fs.FS, opts ...Se
 	}
 	h = a.aroundAll(h)
 
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+	a.mu.Lock()
+	a.cancelReq = cancelReq
+	a.mu.Unlock()
+
 	srv := newServer(h)
+	srv.BaseContext = func(net.Listener) context.Context { return reqCtx }
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	var errs []error
 	select {
 	case err := <-served:
 		errs = append(errs, fmt.Errorf("warp: the server stopped serving (%w); start the app again.", err))
+		cancelReq()
 		errs = append(errs, drain(srv)...)
 	case <-ctx.Done():
+		cancelReq()
 		errs = append(errs, drain(srv)...)
 		<-served
 	}
@@ -357,9 +366,14 @@ func (a *App) Stop(ctx context.Context) error {
 
 func (a *App) stop(ctx context.Context) []error {
 	a.mu.Lock()
+	cancelReq := a.cancelReq
+	a.cancelReq = nil
 	modules := a.running
 	a.running = nil
 	a.mu.Unlock()
+	if cancelReq != nil {
+		cancelReq()
+	}
 	return stopAll(ctx, modules)
 }
 
@@ -370,7 +384,10 @@ func drain(srv *http.Server) []error {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		srv.Close()
-		return []error{errors.New("warp: requests were still running 10 s after the app was told to stop, so they were cut off; make long handlers watch their request's context.")}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return []error{errors.New("warp: requests were still running 10 s after the app was told to stop, so they were cut off; make long handlers watch their request's context.")}
+		}
+		return []error{fmt.Errorf("warp: the server could not shut down (%w).", err)}
 	}
 	return nil
 }

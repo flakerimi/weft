@@ -159,6 +159,57 @@ func TestMePermissionsMatchGuard(t *testing.T) {
 	})
 }
 
+func TestCheckMatchesCanAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		perms := []string{"products:read", "products:create", "users:read", "reports:export"}
+		c := warptest.New(t, authEnv(t, vars), data.Module(), mail.Module(), auth.Module(auth.Grant(auth.RoleAdministrator, "reports:export")), checkProbe{perms})
+		owner := authtest.Owner(t, c)
+
+		type actor struct {
+			name string
+			cl   *warptest.Client
+			user auth.User
+		}
+		actors := []actor{
+			{name: "signed-out", cl: c.Fork()},
+			{name: auth.RoleOwner, cl: c, user: owner},
+		}
+		for _, role := range []string{auth.RoleViewer, auth.RoleMember, auth.RoleAdministrator} {
+			rc, u := authtest.As(t, c, role)
+			actors = append(actors, actor{name: role, cl: rc, user: u})
+		}
+
+		for _, a := range actors {
+			for _, perm := range perms {
+				canRes := a.cl.Get("/api/can/" + perm)
+				checkRes := a.cl.Get("/api/check/" + perm)
+				if checkRes.Status != canRes.Status || string(checkRes.Body) != string(canRes.Body) {
+					t.Fatalf("%s on %s:\nCheck = %d %s\nCan   = %d %s", a.name, perm, checkRes.Status, checkRes.Body, canRes.Status, canRes.Body)
+				}
+			}
+		}
+	})
+}
+
+type checkProbe struct{ perms []string }
+
+func (checkProbe) Name() string { return "check_probe" }
+
+func (m checkProbe) Register(app *warp.App) error {
+	for _, perm := range m.perms {
+		p := perm
+		warp.Get(app, "/can/"+p, func(ctx context.Context, _ warp.None) (auth.User, error) {
+			u, _ := auth.UserOf(ctx)
+			return u, nil
+		}, auth.Can(p), warp.Name("can_"+p))
+
+		warp.Get(app, "/check/"+p, func(ctx context.Context, _ warp.None) (auth.User, error) {
+			return auth.Check(warp.Request(ctx), p)
+		}, warp.Name("check_"+p))
+	}
+	return nil
+}
+
 // A role with no permission at all still answers a list, never null.
 func TestMePermissionsNeverNull(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {

@@ -38,23 +38,44 @@ func (m *module) carry(next http.Handler) http.Handler {
 func Can(permission string) warp.RouteOption {
 	return warp.Options(warp.Permission(permission), warp.Requires("auth", "auth.Module()"), warp.With(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			m, _ := r.Context().Value(moduleKey{}).(*module)
-			if m == nil {
-				warp.WriteError(w, r, errors.New("auth: a route guarded by auth.Can was asked with no auth module; list auth.Module() in app/modules.go."))
-				return
-			}
-			u, err := m.requester(r)
+			u, err := Check(r, permission)
 			if err != nil {
 				warp.WriteError(w, r, err)
-				return
-			}
-			if !m.roles.allowed(u.Role, permission) {
-				warp.WriteError(w, r, warp.Forbidden(errCannot))
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
 		})
 	}))
+}
+
+// Check makes Can's decision for a request outside a route option: it returns
+// the signed-in or key-authenticated user when allowed, or the same 401 or 403
+// error that Can answers (warp.WriteError writes it). When permission is "",
+// any request is allowed without a session. Without the auth module, it returns
+// the error sentence Can uses.
+func Check(r *http.Request, permission string) (User, error) {
+	if r == nil {
+		return User{}, errors.New("auth: a route guarded by auth.Can was asked with no auth module; list auth.Module() in app/modules.go.")
+	}
+	m, _ := r.Context().Value(moduleKey{}).(*module)
+	if m == nil {
+		return User{}, errors.New("auth: a route guarded by auth.Can was asked with no auth module; list auth.Module() in app/modules.go.")
+	}
+	if permission == "" {
+		u, err := m.who(r)
+		if err != nil {
+			return User{}, nil
+		}
+		return u, nil
+	}
+	u, err := m.who(r)
+	if err != nil {
+		return User{}, err
+	}
+	if !m.roles.allowed(u.Role, permission) {
+		return User{}, warp.Forbidden(errCannot)
+	}
+	return u, nil
 }
 
 // UserOf returns the signed-in user of a route guarded by Can, read when the

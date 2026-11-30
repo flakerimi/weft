@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"time"
 
@@ -50,14 +51,33 @@ type module struct {
 	limit    *limiter     // nil while there is no rate limit
 }
 
+// The per-request timeout middleware puts on every request that is not on a
+// route marked with warp.Streaming; a test shortens it.
+var requestTimeout = 30 * time.Second
+
 func (m *module) Name() string { return "middleware" }
 
 func (m *module) Register(app *warp.App) error {
 	m.app = app
 	app.WrapAll(m.headers)
 	app.WrapAll(m.logRequests)
+	app.WrapAll(m.timeoutRequests)
 	app.Wrap(m.limitRequests)
 	return nil
+}
+
+// timeoutRequests gives a request that is not on a Streaming route a context
+// that ends after requestTimeout.
+func (m *module) timeoutRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m.app.IsStreaming(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // Start reads LOG and RATE_LIMIT, a mistake in each its own sentence, and, unless LOG is off, makes the request

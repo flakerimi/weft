@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Module is one part of an app: it registers its routes on the app it is
@@ -66,6 +67,7 @@ type routeConfig struct {
 	name       string
 	nameSet    bool // Name was given
 	permission string
+	streaming  bool
 	wraps      []func(http.Handler) http.Handler
 	requires   []required
 }
@@ -95,6 +97,54 @@ func Name(name string) RouteOption {
 // an option that does, built with Options.
 func Permission(permission string) RouteOption {
 	return func(c *routeConfig) { c.permission = permission }
+}
+
+// PermissionOf returns the permission Permission recorded among opts, or ""
+// when none was given.
+func PermissionOf(opts ...RouteOption) string {
+	var c routeConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&c)
+		}
+	}
+	return c.permission
+}
+
+// Streaming marks a route that streams or takes a large body, so the server's
+// and middleware's per-request read timeout is cleared before the route runs.
+func Streaming() RouteOption {
+	return func(c *routeConfig) { c.streaming = true }
+}
+
+type streamingKey struct{}
+
+// IsStreaming reports whether r matches a route marked with Streaming.
+func (a *App) IsStreaming(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if ok, _ := r.Context().Value(streamingKey{}).(bool); ok {
+		return true
+	}
+	h, pattern := a.mux.Handler(r)
+	if pattern == "" || muxRedirect(h) {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.streaming[pattern]
+}
+
+// clearDeadlines clears the connection's read and write deadlines and marks r
+// as a streaming route before h runs.
+func clearDeadlines(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		rc.SetReadDeadline(time.Time{})
+		rc.SetWriteDeadline(time.Time{})
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), streamingKey{}, true)))
+	})
 }
 
 // Options makes one route option out of several, applied in the order given,
@@ -136,13 +186,15 @@ type App struct {
 	needs      []routeNeed          // the modules routes need, by Requires
 	routes     []Route
 	plans      []*plan                           // each route's binding plan, beside routes; nil for Handle
+	streaming  map[string]bool                   // patterns of routes marked with Streaming
 	wraps      []func(http.Handler) http.Handler // around the API, by Wrap
 	wrapsAll   []func(http.Handler) http.Handler // around everything, by WrapAll
 	provided   map[reflect.Type]any
 	badConfig  []error // the configuration's problems New found, beside cfg.Err
 	mistakes   []error // the registration mistakes
 	started    bool
-	running    []Module // the modules Start started, which Stop stops
+	running    []Module           // the modules Start started, which Stop stops
+	cancelReq  context.CancelFunc // cancels in-flight request contexts when a stop begins
 }
 
 // New returns an app configured by cfg, with no modules. A mistake in cfg is
@@ -158,6 +210,7 @@ func New(cfg Config) *App {
 		xo:         xo,
 		names:      map[string]bool{},
 		routeNames: map[string]routeName{},
+		streaming:  map[string]bool{},
 		provided:   map[reflect.Type]any{},
 	}
 	for _, o := range bad {
@@ -369,6 +422,9 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 	for i := len(rc.wraps) - 1; i >= 0; i-- {
 		h = rc.wraps[i](h)
 	}
+	if rc.streaming {
+		h = clearDeadlines(h)
+	}
 	pattern := strings.TrimSpace(method + " /api" + path)
 	if err := register(a.mux, pattern, h); err != nil {
 		if m := conflictWith.FindStringSubmatch(err.Error()); m != nil {
@@ -379,6 +435,9 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 		return
 	}
 	a.mu.Lock()
+	if rc.streaming {
+		a.streaming[pattern] = true
+	}
 	if module != "" {
 		a.routeNames[key] = routeName{name, rc.nameSet}
 	}

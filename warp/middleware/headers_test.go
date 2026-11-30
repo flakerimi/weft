@@ -151,3 +151,50 @@ func TestModuleName(t *testing.T) {
 		t.Errorf("Name = %q, want middleware", n)
 	}
 }
+
+func TestStreamingRouteHasNoTimeout(t *testing.T) {
+	was := requestTimeout
+	requestTimeout = time.Second
+	t.Cleanup(func() { requestTimeout = was })
+
+	app := warp.New(warp.ConfigFrom(map[string]string{"LOG": "off", "RATE_LIMIT": "off"}))
+	app.Use(Module(LogTo(io.Discard)))
+	app.Handle("GET /stream", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		for range 3 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Second):
+			}
+			io.WriteString(w, "x")
+			rc.Flush()
+		}
+	}), warp.Streaming())
+	app.Handle("GET /ordinary", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		case <-time.After(2 * time.Second):
+		}
+		io.WriteString(w, "ok")
+	}))
+	url := run(t, app, nil)
+
+	// An ordinary route is cut at 1 s.
+	if resp := get(t, "GET", url+"/api/ordinary"); resp.StatusCode == 200 {
+		t.Fatalf("ordinary route answered 200 past a 1 s timeout")
+	}
+
+	// A Streaming route still writes at 3 s.
+	resp, err := http.Get(url + "/api/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(b) != "xxx" {
+		t.Fatalf("Streaming route at 3s = %d %q, want 200 \"xxx\"", resp.StatusCode, b)
+	}
+}

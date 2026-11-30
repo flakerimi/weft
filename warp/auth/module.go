@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"runtime"
 	"strconv"
 	"strings"
@@ -104,6 +105,8 @@ type module struct {
 	hashes         atomic.Int64  // hashes begun, for tests
 	// find is the user with an email, as stored; the users store's First.
 	find func(ctx context.Context, email string) (userRow, bool, error)
+	// who is the signed-in or key-authenticated user of a request; requester, or a test's stand-in.
+	who func(r *http.Request) (User, error)
 
 	// Set by Start.
 	secret       []byte
@@ -135,6 +138,7 @@ func newModule(now func() time.Time) *module {
 	m.mailPerClient = newLimiter(m.now, maxKeys, maxMailsPerClient, time.Hour)
 	m.invitePerUser = newLimiter(m.now, maxKeys, maxInvites, time.Hour)
 	m.tokenPerClient = newLimiter(m.now, maxKeys, maxTokenTries, time.Minute)
+	m.who = m.requester
 	return m
 }
 
