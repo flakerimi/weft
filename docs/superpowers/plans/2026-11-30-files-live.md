@@ -326,7 +326,8 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
     - a topic added or removed reopens it with `last` set to the last id seen;
     - it's closed when the last user unmounts;
     - it does nothing on the server.
-    - On a 401 or 403 it calls `sessionEnded()` and stops.
+    - On a 401 or 403 it calls `sessionEnded()` and stops. On any other failure (`EventSource` never retries a non-200, such as a 503 past the stream cap) it reopens after a backoff of 1, 2, 4, then 8 s at most, with `last` set to the last id seen.
+    - It reopens with `last=` only when it opens a new `EventSource`; the stream itself prefers the browser's `Last-Event-ID` (Task 3's review, I2).
   - **`useLiveSeries(topic: string, pick: (e: LiveEvent) => number | null, opts?: { max?: number }): { points: Readonly<Ref<{ t: number; v: number }[]>> }`.** `max` defaults to 100, and `pick` returning `null` skips the event.
   - **`DataTable`'s `live?: string | string[]`:** on an event or a `reset`, it re-reads the current page, at most once per 300 ms, keeping the page, sort and selection.
 
