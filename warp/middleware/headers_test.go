@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -171,30 +172,56 @@ func TestStreamingRouteHasNoTimeout(t *testing.T) {
 			rc.Flush()
 		}
 	}), warp.Streaming())
-	app.Handle("GET /ordinary", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	warp.Get(app, "/ordinary", func(ctx context.Context, _ warp.None) (string, error) {
 		select {
-		case <-r.Context().Done():
-			w.WriteHeader(http.StatusGatewayTimeout)
-			return
+		case <-ctx.Done():
+			return "", ctx.Err()
 		case <-time.After(2 * time.Second):
+			return "ok", nil
 		}
-		io.WriteString(w, "ok")
-	}))
+	})
 	url := run(t, app, nil)
 
-	// An ordinary route is cut at 1 s.
-	if resp := get(t, "GET", url+"/api/ordinary"); resp.StatusCode == 200 {
-		t.Fatalf("ordinary route answered 200 past a 1 s timeout")
-	}
-
-	// A Streaming route still writes at 3 s.
-	resp, err := http.Get(url + "/api/stream")
+	// Minor 3: An ordinary route that exceeds REQUEST_TIMEOUT answers 503 with
+	// the sentence "the request took longer than 1 s; try again, or ask for less at once."
+	resp, err := http.Get(url + "/api/ordinary")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 || string(b) != "xxx" {
-		t.Fatalf("Streaming route at 3s = %d %q, want 200 \"xxx\"", resp.StatusCode, b)
+	bOrd, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("ordinary route past 1s timeout answered %d, want 503", resp.StatusCode)
+	}
+	if !strings.Contains(string(bOrd), "took longer than 1 s; try again, or ask for less at once.") {
+		t.Fatalf("ordinary route timeout body = %q", bOrd)
+	}
+
+	// A Streaming route still writes at 3 s.
+	sResp, err := http.Get(url + "/api/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sResp.Body.Close()
+	b, _ := io.ReadAll(sResp.Body)
+	if sResp.StatusCode != 200 || string(b) != "xxx" {
+		t.Fatalf("Streaming route at 3s = %d %q, want 200 \"xxx\"", sResp.StatusCode, b)
+	}
+
+	// REQUEST_TIMEOUT setting is parsed and validated at Start.
+	for _, bad := range []string{"0s", "-5s", "3601s", "5m", "30", "fast"} {
+		badApp := warp.New(warp.ConfigFrom(map[string]string{"LOG": "off", "RATE_LIMIT": "off", "REQUEST_TIMEOUT": bad}))
+		badApp.Use(Module(LogTo(io.Discard)))
+		if err := badApp.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "REQUEST_TIMEOUT") {
+			t.Fatalf("REQUEST_TIMEOUT=%q Start = %v, want REQUEST_TIMEOUT mistake", bad, err)
+		}
+	}
+	for _, good := range []string{"1s", "45s", "off"} {
+		goodApp := warp.New(warp.ConfigFrom(map[string]string{"LOG": "off", "RATE_LIMIT": "off", "REQUEST_TIMEOUT": good}))
+		goodApp.Use(Module(LogTo(io.Discard)))
+		if err := goodApp.Start(context.Background()); err != nil {
+			t.Fatalf("REQUEST_TIMEOUT=%q Start = %v, want nil", good, err)
+		}
+		goodApp.Stop(context.Background())
 	}
 }

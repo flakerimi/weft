@@ -93,6 +93,7 @@ const RoleOwner, RoleAdministrator, RoleMember, RoleViewer = "owner", "administr
 func Module(opts ...Option) warp.Module
 func Grant(role string, permissions ...string) Option
 func Can(permission string) warp.RouteOption
+func Check(r *http.Request, permission string) (User, error)
 func Per(resource string) func(action string) []warp.RouteOption
 func Allows(app *warp.App, role, permission string) bool
 func UserOf(ctx context.Context) (User, bool)

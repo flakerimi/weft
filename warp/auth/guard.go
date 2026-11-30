@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/flakerimi/weft/warp"
@@ -33,10 +34,14 @@ func (m *module) carry(next http.Handler) http.Handler {
 // never as a cookie. The user is read from the users table on every
 // request, so a removed user is out at once and a changed role counts at
 // once; UserOf gives it to the handler. What a role is allowed is Allows's
-// answer. An app that lists no auth module has a registration mistake that
-// says so.
+// answer. An app that lists no auth module, or gives Can a permission that is
+// not resource:action, has a registration mistake that says so.
 func Can(permission string) warp.RouteOption {
-	return warp.Options(warp.Permission(permission), warp.Requires("auth", "auth.Module()"), warp.With(func(next http.Handler) http.Handler {
+	var opts []warp.RouteOption
+	if !permissionForm.MatchString(permission) {
+		opts = append(opts, warp.MistakeOption(fmt.Sprintf("auth.Can has the permission %q; write it as resource:action in lower case, such as products:read.", permission)))
+	}
+	opts = append(opts, warp.Permission(permission), warp.Requires("auth", "auth.Module()"), warp.With(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			u, err := Check(r, permission)
 			if err != nil {
@@ -46,27 +51,24 @@ func Can(permission string) warp.RouteOption {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
 		})
 	}))
+	return warp.Options(opts...)
 }
 
 // Check makes Can's decision for a request outside a route option: it returns
 // the signed-in or key-authenticated user when allowed, or the same 401 or 403
-// error that Can answers (warp.WriteError writes it). When permission is "",
-// any request is allowed without a session. Without the auth module, it returns
-// the error sentence Can uses.
+// error that Can answers (warp.WriteError writes it). An empty or malformed
+// permission, a nil request, or a request without the auth module returns an
+// error sentence.
 func Check(r *http.Request, permission string) (User, error) {
 	if r == nil {
-		return User{}, errors.New("auth: a route guarded by auth.Can was asked with no auth module; list auth.Module() in app/modules.go.")
+		return User{}, errors.New("auth: Check was given a nil request; pass the handler's *http.Request.")
 	}
 	m, _ := r.Context().Value(moduleKey{}).(*module)
 	if m == nil {
 		return User{}, errors.New("auth: a route guarded by auth.Can was asked with no auth module; list auth.Module() in app/modules.go.")
 	}
-	if permission == "" {
-		u, err := m.who(r)
-		if err != nil {
-			return User{}, nil
-		}
-		return u, nil
+	if !permissionForm.MatchString(permission) {
+		return User{}, fmt.Errorf("auth: Check has the permission %q; write it as resource:action in lower case, such as products:read.", permission)
 	}
 	u, err := m.who(r)
 	if err != nil {

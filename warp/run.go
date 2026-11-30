@@ -255,9 +255,6 @@ func (a *App) serve(ctx context.Context, ln net.Listener, dist fs.FS, opts ...Se
 
 	reqCtx, cancelReq := context.WithCancel(context.Background())
 	defer cancelReq()
-	a.mu.Lock()
-	a.cancelReq = cancelReq
-	a.mu.Unlock()
 
 	srv := newServer(h)
 	srv.BaseContext = func(net.Listener) context.Context { return reqCtx }
@@ -267,14 +264,23 @@ func (a *App) serve(ctx context.Context, ln net.Listener, dist fs.FS, opts ...Se
 	select {
 	case err := <-served:
 		errs = append(errs, fmt.Errorf("warp: the server stopped serving (%w); start the app again.", err))
-		cancelReq()
-		errs = append(errs, drain(srv)...)
+		a.closeStreamStop()
+		errs = append(errs, drain(srv, cancelReq)...)
 	case <-ctx.Done():
-		cancelReq()
-		errs = append(errs, drain(srv)...)
+		a.closeStreamStop()
+		errs = append(errs, drain(srv, cancelReq)...)
 		<-served
 	}
 	return errors.Join(append(errs, a.stop(context.WithoutCancel(ctx))...)...)
+}
+
+func (a *App) closeStreamStop() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.streamStop != nil {
+		close(a.streamStop)
+		a.streamStop = nil
+	}
 }
 
 // Start starts the app without listening: it migrates every Migrator, then
@@ -366,28 +372,26 @@ func (a *App) Stop(ctx context.Context) error {
 
 func (a *App) stop(ctx context.Context) []error {
 	a.mu.Lock()
-	cancelReq := a.cancelReq
-	a.cancelReq = nil
 	modules := a.running
 	a.running = nil
 	a.mu.Unlock()
-	if cancelReq != nil {
-		cancelReq()
-	}
 	return stopAll(ctx, modules)
 }
 
 // drain shuts srv down, letting the requests in flight finish for up to 10
 // seconds before it cuts them off.
-func drain(srv *http.Server) []error {
+func drain(srv *http.Server, cancelReq context.CancelFunc) []error {
 	ctx, cancel := context.WithTimeout(context.Background(), stopLimit)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
+		if cancelReq != nil {
+			cancelReq()
+		}
 		srv.Close()
 		if errors.Is(err, context.DeadlineExceeded) {
 			return []error{errors.New("warp: requests were still running 10 s after the app was told to stop, so they were cut off; make long handlers watch their request's context.")}
 		}
-		return []error{fmt.Errorf("warp: the server could not shut down (%w).", err)}
+		return []error{fmt.Errorf("warp: the server could not shut down (%w); check the listener and its open connections.", err)}
 	}
 	return nil
 }

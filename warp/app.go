@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -13,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 )
 
 // Module is one part of an app: it registers its routes on the app it is
@@ -70,6 +70,13 @@ type routeConfig struct {
 	streaming  bool
 	wraps      []func(http.Handler) http.Handler
 	requires   []required
+	mistakes   []string
+}
+
+// MistakeOption returns a RouteOption that records a registration mistake on
+// the route when it is registered.
+func MistakeOption(message string) RouteOption {
+	return func(c *routeConfig) { c.mistakes = append(c.mistakes, message) }
 }
 
 // required is a module a route needs, and what makes it, for the sentence.
@@ -111,39 +118,46 @@ func PermissionOf(opts ...RouteOption) string {
 	return c.permission
 }
 
-// Streaming marks a route that streams or takes a large body, so the server's
-// and middleware's per-request read timeout is cleared before the route runs.
+// Streaming marks a route that streams or takes a large body, exempting it from
+// the middleware's and WrapAll's per-request timeout, and ending its requests
+// at once when the app begins to stop.
 func Streaming() RouteOption {
 	return func(c *routeConfig) { c.streaming = true }
 }
 
 type streamingKey struct{}
 
-// IsStreaming reports whether r matches a route marked with Streaming.
-func (a *App) IsStreaming(r *http.Request) bool {
+// IsStreamingRequest reports whether r is on a route marked with Streaming.
+func IsStreamingRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if ok, _ := r.Context().Value(streamingKey{}).(bool); ok {
-		return true
-	}
-	h, pattern := a.mux.Handler(r)
-	if pattern == "" || muxRedirect(h) {
-		return false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.streaming[pattern]
+	ok, _ := r.Context().Value(streamingKey{}).(bool)
+	return ok
 }
 
-// clearDeadlines clears the connection's read and write deadlines and marks r
-// as a streaming route before h runs.
-func clearDeadlines(h http.Handler) http.Handler {
+// stopStreams cancels the context of a Streaming route when a.streamStop is closed.
+func (a *App) stopStreams(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rc := http.NewResponseController(w)
-		rc.SetReadDeadline(time.Time{})
-		rc.SetWriteDeadline(time.Time{})
-		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), streamingKey{}, true)))
+		a.mu.Lock()
+		stopCh := a.streamStop
+		a.mu.Unlock()
+		if stopCh == nil {
+			h.ServeHTTP(w, r)
+			return
+		}
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-stopCh:
+				cancel()
+			case <-done:
+			}
+		}()
+		h.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -193,8 +207,8 @@ type App struct {
 	badConfig  []error // the configuration's problems New found, beside cfg.Err
 	mistakes   []error // the registration mistakes
 	started    bool
-	running    []Module           // the modules Start started, which Stop stops
-	cancelReq  context.CancelFunc // cancels in-flight request contexts when a stop begins
+	running    []Module      // the modules Start started, which Stop stops
+	streamStop chan struct{} // closed when a stop begins, to end Streaming routes at once
 }
 
 // New returns an app configured by cfg, with no modules. A mistake in cfg is
@@ -212,6 +226,7 @@ func New(cfg Config) *App {
 		routeNames: map[string]routeName{},
 		streaming:  map[string]bool{},
 		provided:   map[reflect.Type]any{},
+		streamStop: make(chan struct{}),
 	}
 	for _, o := range bad {
 		a.badConfig = append(a.badConfig, fmt.Errorf("warp: TrustedOrigins has %q; write each origin like https://admin.example.com.", o))
@@ -317,6 +332,25 @@ func Provide[T any](app *App, value T) {
 	}
 }
 
+// Lookup returns the value of type T that a module provided with Provide, and
+// whether one was provided, without recording a mistake when none was.
+func Lookup[T any](app *App) (T, bool) {
+	if app == nil {
+		var zero T
+		return zero, false
+	}
+	t := reflect.TypeFor[T]()
+	app.mu.Lock()
+	v, ok := app.provided[t]
+	app.mu.Unlock()
+	if !ok {
+		var zero T
+		return zero, false
+	}
+	value, _ := v.(T)
+	return value, true
+}
+
 // Need returns the value of type T that the module named module provided.
 // When there is none it returns the zero T and records a mistake, reported
 // by Err, that says to list that module first; after the app started it is
@@ -390,6 +424,10 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 		a.fail(`Name("") is empty; give the route a name.`)
 		ok = false
 	}
+	for _, m := range rc.mistakes {
+		a.fail("%s: %s", name, m)
+		ok = false
+	}
 	for _, m := range mistakes {
 		a.fail("%s: %s", name, m)
 		ok = false
@@ -423,7 +461,7 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 		h = rc.wraps[i](h)
 	}
 	if rc.streaming {
-		h = clearDeadlines(h)
+		h = a.stopStreams(h)
 	}
 	pattern := strings.TrimSpace(method + " /api" + path)
 	if err := register(a.mux, pattern, h); err != nil {
@@ -596,15 +634,27 @@ func (a *App) api() http.Handler {
 	return noStore(recoverPanics(refuseCrossSite(a.xo, h)))
 }
 
-// aroundAll puts every WrapAll around h, the first outermost.
+// aroundAll puts every WrapAll around h, the first outermost, and marks
+// requests matching a Streaming route before any WrapAll runs.
 func (a *App) aroundAll(h http.Handler) http.Handler {
 	a.mu.Lock()
 	wraps := slices.Clone(a.wrapsAll)
+	streaming := maps.Clone(a.streaming)
 	a.mu.Unlock()
 	for i := len(wraps) - 1; i >= 0; i-- {
 		h = wraps[i](h)
 	}
-	return h
+	if len(streaming) == 0 {
+		return h
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.URL.Path) >= 4 && r.URL.Path[:4] == "/api" {
+			if _, pattern := a.mux.Handler(r); streaming[pattern] {
+				r = r.WithContext(context.WithValue(r.Context(), streamingKey{}, true))
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // noStore sets Cache-Control: no-store on the answer before h runs, which h

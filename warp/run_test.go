@@ -1100,27 +1100,66 @@ func (l *badCloseListener) Close() error {
 }
 
 func TestStopEndsOpenRequestsAtOnce(t *testing.T) {
-	entered := make(chan struct{})
+	streamEntered := make(chan struct{})
+	writeEntered := make(chan struct{})
 	app := New(Config{})
 	app.Handle("GET /stream", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(entered)
+		close(streamEntered)
 		<-r.Context().Done()
+	}), Streaming())
+	app.Handle("POST /slow", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(writeEntered)
+		select {
+		case <-r.Context().Done():
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		case <-time.After(300 * time.Millisecond):
+			w.WriteHeader(http.StatusNoContent)
+		}
 	}))
 	r := startApp(t, app, nil)
+
 	go http.Get(r.url + "/api/stream")
-	<-entered
+	<-streamEntered
+
+	writeStatus := make(chan int, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodPost, r.url+"/api/slow", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			writeStatus <- -1
+			return
+		}
+		resp.Body.Close()
+		writeStatus <- resp.StatusCode
+	}()
+	<-writeEntered
+
+	// Minor 7: Calling Stop before Run has finished serving doesn't poison
+	// ordinary requests' contexts (the in-flight POST /api/slow still finishes
+	// and answers 204).
+	if err := app.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop while running = %v", err)
+	}
+	if status, _ := fetch(t, r.url+"/api/slow"); status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/slow after app.Stop = %d, want 405", status)
+	}
+
 	began := time.Now()
 	err := r.stop(t)
 	if took := time.Since(began); err != nil || took >= 2*time.Second {
-		t.Fatalf("Stop with a request blocking on r.Context().Done() = %v in %v, want nil in under 2s", err, took)
+		t.Fatalf("Stop with a Streaming request and an in-flight write = %v in %v, want nil in under 2s", err, took)
+	}
+	if got := <-writeStatus; got != http.StatusNoContent {
+		t.Fatalf("in-flight non-streaming request during Stop answered %d, want 204", got)
 	}
 
-	// drain reports Shutdown's real error when it is not DeadlineExceeded.
+	// drain reports Shutdown's real error when it is not DeadlineExceeded,
+	// with a sentence that says what to do.
 	closeBoom := errors.New("listener close failed")
 	srv := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	ln := &badCloseListener{Listener: listenLocal(t), closeErr: closeBoom}
 	go srv.Serve(ln)
-	// Wait until Serve registers the listener.
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		c, err := net.Dial("tcp", ln.Addr().String())
 		if err == nil {
@@ -1128,8 +1167,8 @@ func TestStopEndsOpenRequestsAtOnce(t *testing.T) {
 			break
 		}
 	}
-	if errs := drain(srv); len(errs) != 1 || !errors.Is(errs[0], closeBoom) || strings.Contains(errs[0].Error(), "10 s") {
-		t.Fatalf("drain with failing listener Close = %v, want %v without the 10 s timeout message", errs, closeBoom)
+	if errs := drain(srv, func() {}); len(errs) != 1 || !errors.Is(errs[0], closeBoom) || strings.Contains(errs[0].Error(), "10 s") || !strings.Contains(errs[0].Error(), ";") {
+		t.Fatalf("drain with failing listener Close = %v, want one sentence with ; wrapping %v", errs, closeBoom)
 	}
 }
 
@@ -1149,26 +1188,27 @@ func TestPermissionOf(t *testing.T) {
 }
 
 func TestStreamingRouteHasNoTimeout(t *testing.T) {
-	swapTimeouts(t, time.Second, 120*time.Second)
+	swapTimeouts(t, 300*time.Millisecond, 120*time.Second)
 	app := New(Config{})
-	app.WrapAll(func(next http.Handler) http.Handler {
+	guard := With(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-Wrapped", "1")
+			if r.Header.Get("X-Allow") != "1" {
+				WriteError(w, r, Unauthorized("Sign in to do that."))
+				return
+			}
 			next.ServeHTTP(w, r)
 		})
 	})
-	app.Handle("GET /stream", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rc := http.NewResponseController(w)
-		for i := range 3 {
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(time.Second):
-			}
-			io.WriteString(w, strconv.Itoa(i+1))
-			rc.Flush()
+	app.Handle("POST /upload", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Once the guard passes, the handler extends its own read deadline.
+		http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
-	}), Streaming())
+		io.WriteString(w, string(b))
+	}), guard, Streaming())
 	app.Handle("POST /ordinary", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -1176,24 +1216,46 @@ func TestStreamingRouteHasNoTimeout(t *testing.T) {
 			return
 		}
 		io.WriteString(w, "ok")
-	}))
+	}), guard)
 	r := startApp(t, app, nil)
 	defer r.stop(t)
 
-	// An ordinary route with a slow body is cut at 1 s.
-	c, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
+	// I2: A signed-out slow body on a Streaming route is cut off by the server's
+	// ReadTimeout just like an ordinary route, because Streaming does not clear
+	// the read deadline before auth runs.
+	for _, path := range []string{"/api/ordinary", "/api/upload"} {
+		c, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		io.WriteString(c, "POST "+path+" HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx")
+		if !closedWithin(c, 1500*time.Millisecond) {
+			t.Fatalf("signed-out slow body on %s was not cut by the 300ms ReadTimeout", path)
+		}
+	}
+
+	// An authenticated request to the Streaming route can set its own read
+	// deadline and send a body slower than ReadTimeout (300ms).
+	pr, pw := io.Pipe()
+	go func() {
+		pw.Write([]byte("part1-"))
+		time.Sleep(600 * time.Millisecond)
+		pw.Write([]byte("part2"))
+		pw.Close()
+	}()
+	req, err := http.NewRequest(http.MethodPost, r.url+"/api/upload", pr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	io.WriteString(c, "POST /api/ordinary HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nx")
-	if !closedWithin(c, 2*time.Second) {
-		t.Fatal("ordinary route was not cut by the 1s timeout")
+	req.Header.Set("X-Allow", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("authenticated slow upload = %v", err)
 	}
-
-	// A Streaming route still writes at 3 s.
-	status, body := fetch(t, r.url+"/api/stream")
-	if status != 200 || body != "123" {
-		t.Fatalf("Streaming route at 3s = %d %q, want 200 \"123\"", status, body)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(body) != "part1-part2" {
+		t.Fatalf("authenticated slow upload = %d %q, want 200 \"part1-part2\"", resp.StatusCode, body)
 	}
 }

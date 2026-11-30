@@ -86,9 +86,9 @@ type RuleInfo struct {
 }
 ```
 - `Handler` is the API alone, at `/api/...`: a path no route has is a 404, a method a route does not take a 405 with `Allow`, the redirect of a path that is not clean a 3xx with `Location`, and a panic a 500, all in the error shape. Every answer carries `Cache-Control: no-store` unless the handler sets its own.
-- `Serve` returns `Err()` if there is a mistake. With `WARP_DESCRIBE=1` it prints `Describe` as JSON and returns, without migrating, starting or listening. Otherwise it starts the app, as `Start` does, then listens on `Host` and `Port`, logs `listening on http://localhost:<port>`, and serves as `Run` does until SIGINT or SIGTERM, so nothing answers on the port while the modules migrate. It returns nil after a clean stop. A taken port stops what started and is `warp: port 8080 is taken; stop what uses it or set PORT in .env.` Once the first signal comes it stops taking them, so a second Ctrl-C ends the process at once. Under `weft dev` (`WEFT_DEV_PARENT=1`) it logs nothing and also stops when standard input closes.
-- `Run` does the same on `ln` until `ctx` ends: `Migrate` on every `Migrator`, then `Start` on every `Starter`, in order; it serves `dist` and the API through `Serve` (the API alone when `dist` is nil); when `ctx` ends it lets the requests in flight finish, for up to 10 seconds, then calls `Stop` on every `Stopper`, last first, with 10 seconds more. When a step fails, every module already migrated or started is stopped. A client has 10 seconds to send a request's headers and 30 for all of it, and an idle connection is closed after 120. A nil `ln` is `warp: Run needs a listener; call Serve, or pass one from net.Listen.` With `WARP_DESCRIBE=1` it closes `ln` and does what `Serve` does then, and `Start` prints the description and ends the process, so a describing run never migrates or serves.
-- `Start` runs every `Migrate`, then every `Start`, without listening, once; `Stop` stops what it started, last first, within 10 seconds. A module whose `Stop` has not returned when they are up is left running, and named: `warp: module "x" did not stop before the app's time to stop ran out, so the app went on without it; make its Stop return when its context ends.` A test that calls `Handler` uses them; `Run` is built on them.
+- `Serve` returns `Err()` if there is a mistake. With `WARP_DESCRIBE=1` it prints `Describe` as JSON and returns, without migrating, starting or listening. Otherwise it starts the app (`Start`), listens on `Host` and `Port`, logs `listening on http://localhost:<port>`, and serves (`Run`) until SIGINT or SIGTERM, returning nil after a clean stop. A taken port stops what started (`warp: port 8080 is taken; stop what uses it or set PORT in .env.`). Once the first signal comes it stops taking them, so a second Ctrl-C ends the process at once. Under `weft dev` (`WEFT_DEV_PARENT=1`) it logs nothing and stops when standard input closes.
+- `Run` does the same on `ln` until `ctx` ends: `Migrate` on every `Migrator`, then `Start` on every `Starter`, in order; it serves `dist` and the API (`dist` may be nil); when `ctx` ends it ends `Streaming` requests at once, lets other requests in flight finish for up to 10 seconds, then calls `Stop` on every `Stopper`, last first, with 10 seconds more. When a step fails, every module already migrated or started is stopped. A client has 10 seconds to send headers and 30 for the request, and an idle connection closes after 120. A nil `ln` is `warp: Run needs a listener; call Serve, or pass one from net.Listen.` With `WARP_DESCRIBE=1` it closes `ln` and prints the description (`Start` prints it and exits), never migrating or serving.
+- `Start` runs every `Migrate`, then every `Start`, without listening, once; `Stop` stops what it started, last first, within 10 seconds (`warp: module "x" did not stop before the app's time to stop ran out, so the app went on without it; make its Stop return when its context ends.`). A test that calls `Handler` uses them; `Run` is built on them.
 - `Mistake` records a registration mistake found by a package outside the core, with `warp: ` in front, for `Err` to report. `Module` is the name of the module whose `Register` is running, `""` outside one.
 - `ClientIP` is the client's address without its port, and `IsHTTPS` whether it came over HTTPS; with `TRUST_PROXY` on they read `X-Forwarded-For` and `X-Forwarded-Proto`. `ClientKey` is the address for IPv4 and its /64 for IPv6, for a limit to count by.
 
@@ -131,12 +131,11 @@ func SentKeys(ctx context.Context) []string
 ```
 
 - Each registers `fn` at `/api` plus `path`. `In` is a struct whose fields are tagged `json`, `query` or `path`, or one field `body:"json"` that takes the whole body, or `None`; it is filled, checked by `Validate`, and given to `fn`. `Out` is answered as JSON: 200, 201 for `Post`, 204 with no body for `None`.
-- `Post`, `Put` and `Patch` read a JSON body, at most `MaxBodyBytes`, sent as `application/json` or a `+json` type, and nested at most 64 levels (`The body is nested more than 64 levels deep.`). A wrong value names its field: `price: Send a number.`, `when: Send a time like 2026-11-25T10:00:00Z.`; `null` for a field that cannot be null is `Send a value, not null.`, and a fixed-size array of another length `Send a list of 3 values.` `Get` and `Delete` read none. Taking JSON alone keeps another site from sending a route a body; it does not protect a route that takes none.
-- An input that embeds a pointer to a struct, or a struct with a `json` name or `json:"-"`, is a registration mistake.
-- `Request` returns the request a typed handler is answering, or nil outside one. On `POST`, `PUT` and `PATCH` its body has already been read.
-- `ResponseHeader` returns the headers its answer is sent with, whether it succeeds or fails.
-- `Sent` reports whether the JSON body had a top-level key, and `SentKeys` lists them in the body's order. On `Patch` the rules run only on the fields sent, and the body type's own `Validate` method does not run.
-- A field with the rule `readonly` is answered and never read, and zero after decoding whatever was sent; on an embedded struct, or inside a type that decodes itself, it is a mistake, and so are two keys of one object that differ only in case; an input or body type with a method `Validate(ctx context.Context) error` has it called once the tag rules pass. A `map[string]string` query field takes `key[name]=value`. An answer holds no `null` list, map or bytes.
+- `Post`, `Put` and `Patch` read a JSON body, at most `MaxBodyBytes`, sent as `application/json` or `+json`, nested at most 64 levels (`The body is nested more than 64 levels deep.`). A wrong value names its field (`price: Send a number.`, `when: Send a time like 2026-11-25T10:00:00Z.`, `Send a value, not null.`, `Send a list of 3 values.`). `Get` and `Delete` read none.
+- An input that embeds a struct pointer, or a struct with a `json` name or `json:"-"`, is a registration mistake.
+- `Request` returns the request a typed handler is answering, or nil outside one. `ResponseHeader` returns the headers its answer is sent with.
+- `Sent` reports whether the JSON body had a top-level key, and `SentKeys` lists them in order. On `Patch` the rules run only on the fields sent, and the body type's `Validate` does not run.
+- A `readonly` field is answered and never read (zero after decoding); on an embedded struct or inside a self-decoding type it is a mistake, as are two keys differing only in case. An input or body type with `Validate(ctx context.Context) error` has it called once tag rules pass. A `map[string]string` query field takes `key[name]=value`. An answer holds no `null` list, map or bytes.
 
 ## RouteOption
 
@@ -147,14 +146,31 @@ func With(mw func(http.Handler) http.Handler) RouteOption
 func Status(code int) RouteOption
 func Name(name string) RouteOption
 func Permission(permission string) RouteOption
+func PermissionOf(opts ...RouteOption) string
+func Streaming() RouteOption
+func IsStreamingRequest(r *http.Request) bool
 func Options(opts ...RouteOption) RouteOption
 func Requires(module, constructor string) RouteOption
+func MistakeOption(message string) RouteOption
 ```
 
-- `With` puts `mw` around one route, inside every `Wrap`; the first given is the outermost.
-- `Status` sets the status a typed route answers with, from 200 to 599; any other is a mistake. A route with an output and `Status(204)` or `Status(304)` answers 500 and logs why once.
-- `Name` names the route within its module, in place of the name made from its method and path; two routes of one module with one name are a mistake.
-- `Permission` records the permission the route needs, and guards nothing. `Options` makes one option of several, in order. `Requires` records that the route needs the module named `module`, made by `constructor`; an app that lists none of that name has a mistake, as `auth.Can` gives one.
+- `With` puts `mw` around one route, inside every `Wrap`; the first given is outermost.
+- `Status` sets the status a typed route answers with (200 to 599); any other is a mistake. A route with an output and `Status(204)` or `Status(304)` answers 500 and logs why once.
+- `Name` names the route within its module; two routes of one module with one name are a mistake.
+- `Permission` records the permission the route needs, and guards nothing; `PermissionOf` returns the permission recorded among `opts`, or `""`.
+- `Streaming` marks a route that streams or takes a large body, exempting it from middleware request timeouts and ending it at once on stop; `IsStreamingRequest` reports whether `r` is on one.
+- `Options` combines options in order. `Requires` records that the route needs `module` (`constructor`), and `MistakeOption` records a registration mistake on the route.
+
+## Commit hooks
+
+```go
+func WithCommitHooks(ctx context.Context, owner any) (context.Context, func(committed bool))
+func AfterCommit(ctx context.Context, fn func(ctx context.Context))
+func AfterCommitFor(ctx context.Context, owner any, fn func(ctx context.Context))
+```
+
+- `WithCommitHooks` collects hooks for `owner` (such as `*data.DB`) and returns a finish function that runs them in registration order when `committed` is true, or discards them when false. Each hook receives the outermost transaction's base context (without any transaction). A panic in a hook is recovered and logged. A nested call on the same owner shares the outer list.
+- `AfterCommit` attaches `fn` to the innermost active transaction on `ctx`, and `AfterCommitFor` to `owner`'s active transaction, or runs `fn` at once when none is active. A call on a rolled-back transaction context drops `fn` and logs once.
 
 ## Route
 
@@ -175,7 +191,7 @@ One registered route, as `Routes` lists it. `Module` is the module whose `Regist
 func Validate(v any) error
 ```
 
-Checks `v`, a struct or a pointer to one, against the `warp` tags of its fields, and of the structs inside it: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b` and `date`; `unique` is the store's, and `readonly` checks nothing. It returns nil, or an `*Error` from `Invalid` naming each field that fails, keyed as `address.city`, `lines.0.sku` or `by_name.x.sku`. A pointer that is not nil was sent: every rule applies to what it points at, even a zero, but `required` passes. At most 100 fields are listed, with 16 KiB of keys in all, counted before JSON escaping, so the answer stays under about 100 KB, and none longer than 1 KiB, in field, index and sorted key order; the walk stops when the 100 or the 16 KiB are spent. When one is left out the message is `More fields need attention than are listed; the first N are listed.`, or `More fields need attention than can be listed.` with no `fields`. A value with a pointer cycle is not supported. Typed routes call it on every input.
+Checks `v`, a struct or pointer to one, against its `warp` tags (`required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b` and `date`; `unique` is the store's, and `readonly` checks nothing). Returns nil, or an `*Error` from `Invalid` naming each failing field (`address.city`, `lines.0.sku`, `by_name.x.sku`). A non-nil pointer was sent: every rule applies to its target, even a zero, while `required` passes. At most 100 fields and 16 KiB of keys are listed, none over 1 KiB, in field, index and sorted key order (`More fields need attention than are listed; the first N are listed.`, or `More fields need attention than can be listed.`). Pointer cycles are not supported. Typed routes call it on every input.
 
 ## Error
 
@@ -238,9 +254,9 @@ func (c Config) Err() error
 func Serve(dist fs.FS, api http.Handler, opts ...ServeOption) http.Handler
 ```
 
-Returns the handler for a Weft app's pages and API: `/api` and what is under it go to `api` (a 404 in the error shape, `This app has no API.`, when it is nil), the rest to `dist`, a page build or a single-page app, read into memory once, here. [Serving from Go](../guides/go-serving.md) says what each request gets, its compression, caching and Early Hints. `App.Serve` and `App.Run` build it over the app's `Handler`.
+Returns the handler for a Weft app's pages and API: `/api` goes to `api` (404 `This app has no API.` when nil), the rest to `dist`, read into memory once ([Serving from Go](../guides/go-serving.md)). `App.Serve` and `App.Run` build it over `Handler`.
 
-It panics at start, not on a request, in one sentence that starts `warp.Serve:` and names the file, when the build is incomplete, `dist` has no `index.html`, or `dist` is nil. With `WARP_DESCRIBE=1` it prints the description of an app with no routes and exits 0, so an app that serves without a `warp.App` describes itself to `weft gen`; once an App in the process has a route, which it cannot see, it says `warp: Serve was called from the package and the app's routes are on an App; call the app's own Serve so they can be described.` and exits 1.
+Panics at start (`warp.Serve: ...`) when the build is incomplete, `dist` has no `index.html`, or `dist` is nil. With `WARP_DESCRIBE=1` it prints an empty-route description and exits 0, or exits 1 when an `App` in the process has routes (`warp: Serve was called from the package and the app's routes are on an App; call the app's own Serve so they can be described.`).
 
 ## ServeOption
 
