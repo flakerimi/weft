@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/flakerimi/weft/internal/eventhook"
 	"github.com/flakerimi/weft/warp"
@@ -295,23 +298,85 @@ func TestOnPatternsAndBreadthFirstEmit(t *testing.T) {
 		t.Fatal("async Emit with handler ctx after handler returned was lost")
 	}
 
-	// R2-M2(a): A handler that always emits stops after 64 levels (maxEmitDepth)
-	// and logs one sentence.
+	// R2-M2(a) & R3-M3: A handler that always emits stops after 64 levels
+	// (maxEmitDepth) and logs one sentence; cap the test handler at 100 levels so
+	// removing maxEmitDepth fails immediately with 101 instead of hanging.
 	_, bLoop := newBus(t)
-	loopCount := 0
+	var loopCount atomic.Int32
 	bLoop.On("loop.step", func(hCtx context.Context, _ events.Event) {
-		loopCount++
-		_ = bLoop.Emit(hCtx, "loop.step", map[string]int{"n": loopCount})
+		n := loopCount.Add(1)
+		if n <= 100 {
+			_ = bLoop.Emit(hCtx, "loop.step", map[string]int32{"n": n})
+		}
 	})
 	logBuf.Reset()
 	if err := bLoop.Emit(context.Background(), "loop.step", map[string]int{"n": 0}); err != nil {
 		t.Fatal(err)
 	}
-	if loopCount != 65 { // depth 0 plus 64 recursive levels
-		t.Fatalf("loopCount = %d, want 65 (initial emit + 64 levels)", loopCount)
+	if got := loopCount.Load(); got != 65 { // depth 0 plus 64 recursive levels
+		t.Fatalf("loopCount = %d, want 65 (initial emit + 64 levels)", got)
 	}
 	if !strings.Contains(logBuf.String(), "64-event recursion limit; break the handler loop.") {
 		t.Fatalf("expected 64-event recursion limit sentence in log, got %q", logBuf.String())
+	}
+
+	// R3-M4: Concurrent goroutines emitting with a handler's ctx while the
+	// handler is running and returning (testing dispatchQueue's mutex under -race).
+	_, bStorm := newBus(t)
+	var gotOne, gotChild atomic.Int32
+	var childWG sync.WaitGroup
+	bStorm.On("a.one", func(hCtx context.Context, _ events.Event) {
+		gotOne.Add(1)
+		for i := range 20 {
+			childWG.Add(1)
+			go func(idx int) {
+				defer childWG.Done()
+				if err := bStorm.Emit(hCtx, "a.child", map[string]int{"i": idx}); err != nil {
+					t.Errorf("storm child Emit: %v", err)
+				}
+			}(i)
+		}
+	})
+	bStorm.On("a.child", func(_ context.Context, _ events.Event) {
+		gotChild.Add(1)
+	})
+	var topWG sync.WaitGroup
+	for i := range 10 {
+		topWG.Add(1)
+		go func(idx int) {
+			defer topWG.Done()
+			if err := bStorm.Emit(context.Background(), "a.one", map[string]int{"i": idx}); err != nil {
+				t.Errorf("storm top Emit: %v", err)
+			}
+		}(i)
+	}
+	topWG.Wait()
+	childWG.Wait()
+	if gotOne.Load() != 10 || gotChild.Load() != 200 {
+		t.Fatalf("storm deliveries: a.one=%d (want 10), a.child=%d (want 200)", gotOne.Load(), gotChild.Load())
+	}
+
+	// R3-M1: A dropped *warp.App with events.Module() is not retained by
+	// internal/eventhook and can be garbage-collected.
+	var wpApp weak.Pointer[warp.App]
+	var wpBus weak.Pointer[events.Bus]
+	func() {
+		a := warp.New(warp.Config{})
+		a.Use(events.Module())
+		bus := events.For(a)
+		_ = bus.Emit(context.Background(), "gc.check", map[string]int{"x": 1})
+		wpApp = weak.Make(a)
+		wpBus = weak.Make(bus)
+	}()
+	for range 5 {
+		runtime.GC()
+		if wpApp.Value() == nil && wpBus.Value() == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if wpApp.Value() != nil || wpBus.Value() != nil {
+		t.Fatalf("dropped app/bus with events.Module() stayed alive after GC (app=%v, bus=%v)", wpApp.Value() != nil, wpBus.Value() != nil)
 	}
 
 	// M6 & M7: Invalid On pattern or nil fn records a registration mistake without double prefix.
@@ -525,6 +590,7 @@ func TestBusConcurrent(t *testing.T) {
 	defer slowUnsub()
 
 	var wg sync.WaitGroup
+	emittersDone := make(chan struct{})
 	// 8 goroutines subscribing, reading a few events, and unsubscribing.
 	for range 8 {
 		wg.Add(1)
@@ -533,15 +599,20 @@ func TestBusConcurrent(t *testing.T) {
 			for range 2 {
 				ch, unsub := b.Subscribe([]string{"products"})
 				var last uint64
+			readLoop:
 				for range 5 {
-					e, ok := <-ch
-					if !ok {
-						break
+					select {
+					case e, ok := <-ch:
+						if !ok {
+							break readLoop
+						}
+						if e.ID <= last {
+							t.Errorf("subscriber saw non-rising ID %d after %d", e.ID, last)
+						}
+						last = e.ID
+					case <-emittersDone:
+						break readLoop
 					}
-					if e.ID <= last {
-						t.Errorf("subscriber saw non-rising ID %d after %d", e.ID, last)
-					}
-					last = e.ID
 				}
 				unsub()
 			}
@@ -549,10 +620,11 @@ func TestBusConcurrent(t *testing.T) {
 	}
 
 	// 16 goroutines emitting 100 events each (1600 total).
+	var emitWG sync.WaitGroup
 	for g := range 16 {
-		wg.Add(1)
+		emitWG.Add(1)
 		go func(g int) {
-			defer wg.Done()
+			defer emitWG.Done()
 			for i := range 100 {
 				if err := b.Emit(context.Background(), "products.updated", map[string]int{"g": g, "i": i}); err != nil {
 					t.Errorf("concurrent Emit: %v", err)
@@ -560,6 +632,8 @@ func TestBusConcurrent(t *testing.T) {
 			}
 		}(g)
 	}
+	emitWG.Wait()
+	close(emittersDone)
 	wg.Wait()
 
 	// The slow subscriber received 64 events and was closed.

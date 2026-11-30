@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/flakerimi/weft/internal/eventhook"
 )
 
 // Module is one part of an app: it registers its routes on the app it is
@@ -213,37 +215,30 @@ type App struct {
 	streamOnce sync.Once
 	// Pending resource topic declarations (from data.Resource before events.Module
 	// is registered), drained by warp/events.
-	pendingTopics []PendingTopic
+	pendingTopics [][2]string
 }
 
-// PendingTopic is a resource topic declaration recorded on an App before or
-// after events.Module is registered.
-type PendingTopic struct {
-	Topic      string
-	Permission string
-}
-
-// AddPendingTopic records a resource topic declaration on a.
-func (a *App) AddPendingTopic(topic, permission string) {
-	if a == nil {
-		return
-	}
-	a.mu.Lock()
-	a.pendingTopics = append(a.pendingTopics, PendingTopic{Topic: topic, Permission: permission})
-	a.mu.Unlock()
-}
-
-// DrainPendingTopics returns and clears any pending resource topic declarations
-// recorded on a.
-func (a *App) DrainPendingTopics() []PendingTopic {
-	if a == nil {
-		return nil
-	}
-	a.mu.Lock()
-	out := a.pendingTopics
-	a.pendingTopics = nil
-	a.mu.Unlock()
-	return out
+func init() {
+	eventhook.SetPendingTopicHooks(
+		func(app any, topic, permission string) {
+			if a, _ := app.(*App); a != nil {
+				a.mu.Lock()
+				a.pendingTopics = append(a.pendingTopics, [2]string{topic, permission})
+				a.mu.Unlock()
+			}
+		},
+		func(app any) [][2]string {
+			a, _ := app.(*App)
+			if a == nil {
+				return nil
+			}
+			a.mu.Lock()
+			out := a.pendingTopics
+			a.pendingTopics = nil
+			a.mu.Unlock()
+			return out
+		},
+	)
 }
 
 // New returns an app configured by cfg, with no modules. A mistake in cfg is
@@ -715,6 +710,12 @@ func (a *App) aroundAll(h http.Handler) http.Handler {
 	for p := range a.streaming {
 		patterns = append(patterns, p)
 	}
+	explicitHead := make(map[string]bool)
+	for _, rt := range a.routes {
+		if rt.Method == http.MethodHead {
+			explicitHead[rt.Path] = true
+		}
+	}
 	a.mu.Unlock()
 	for i := len(wraps) - 1; i >= 0; i-- {
 		h = wraps[i](h)
@@ -725,7 +726,7 @@ func (a *App) aroundAll(h http.Handler) http.Handler {
 	exact := make(map[string]bool, len(patterns)+1)
 	for _, p := range patterns {
 		exact[p] = true
-		if rest, ok := strings.CutPrefix(p, "GET "); ok {
+		if rest, ok := strings.CutPrefix(p, "GET "); ok && !explicitHead[rest] {
 			exact["HEAD "+rest] = true
 		}
 	}

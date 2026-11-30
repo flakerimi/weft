@@ -9,9 +9,11 @@ import (
 )
 
 var (
-	mu       sync.Mutex
-	clocks   = map[any]func() time.Time{}
-	ringIDs  = map[any]func() []uint64{}
+	mu             sync.Mutex
+	clocks         = map[any]func() time.Time{}
+	ringInspector  func(any) []uint64
+	pendingAdder   func(app any, topic, permission string)
+	pendingDrainer func(app any) [][2]string
 )
 
 // SetClock replaces the clock the bus b (an *events.Bus) stamps events and
@@ -33,25 +35,51 @@ func Clock(b any) func() time.Time {
 	return clocks[b]
 }
 
-// RegisterRingIDs registers a test inspection callback returning the IDs in
-// every slot of the bus's backing ring array.
-func RegisterRingIDs(b any, fn func() []uint64) {
+// SetRingInspector registers the package-level function that returns the IDs
+// in every slot of a bus's backing ring array without retaining any bus.
+func SetRingInspector(fn func(b any) []uint64) {
 	mu.Lock()
 	defer mu.Unlock()
-	if fn == nil {
-		delete(ringIDs, b)
-		return
-	}
-	ringIDs[b] = fn
+	ringInspector = fn
 }
 
 // RingSlotIDs returns the IDs in every slot of b's backing ring array.
 func RingSlotIDs(b any) []uint64 {
 	mu.Lock()
-	fn := ringIDs[b]
+	fn := ringInspector
 	mu.Unlock()
 	if fn == nil {
 		return nil
 	}
-	return fn()
+	return fn(b)
+}
+
+// SetPendingTopicHooks registers the functions warp provides to record and
+// drain pending resource topic declarations on an *warp.App.
+func SetPendingTopicHooks(add func(app any, topic, permission string), drain func(app any) [][2]string) {
+	mu.Lock()
+	defer mu.Unlock()
+	pendingAdder = add
+	pendingDrainer = drain
+}
+
+// AddPendingTopic records a pending resource topic declaration on app.
+func AddPendingTopic(app any, topic, permission string) {
+	mu.Lock()
+	fn := pendingAdder
+	mu.Unlock()
+	if fn != nil {
+		fn(app, topic, permission)
+	}
+}
+
+// DrainPendingTopics returns and clears pending resource topic declarations on app.
+func DrainPendingTopics(app any) [][2]string {
+	mu.Lock()
+	fn := pendingDrainer
+	mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(app)
 }

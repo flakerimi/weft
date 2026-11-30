@@ -1297,6 +1297,8 @@ func TestStreamingRouteHasNoTimeout(t *testing.T) {
 		})
 	})
 	appHead.Handle("GET /live", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {}), Streaming())
+	appHead.Handle("GET /plainhead", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {}), Streaming())
+	appHead.Handle("HEAD /plainhead", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {}))
 	appHead.Handle("GET /other", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {}))
 	h := appHead.Handler()
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -1306,6 +1308,14 @@ func TestStreamingRouteHasNoTimeout(t *testing.T) {
 		if !sawStreaming {
 			t.Fatalf("%s /api/live: IsStreamingRequest = false, want true", method)
 		}
+	}
+	// R3-M6: An explicit plain HEAD route beside a Streaming GET on the same path
+	// is not marked as streaming, so it keeps its request timeout.
+	sawStreaming = true
+	reqPlainHead, _ := http.NewRequest(http.MethodHead, "http://warptest.local/api/plainhead", nil)
+	h.ServeHTTP(&probe{header: http.Header{}}, reqPlainHead)
+	if sawStreaming {
+		t.Fatal("explicit plain HEAD /api/plainhead beside Streaming GET: IsStreamingRequest = true, want false")
 	}
 	sawStreaming = true
 	reqOther, _ := http.NewRequest(http.MethodGet, "http://warptest.local/api/other", nil)

@@ -91,7 +91,7 @@ func DeclareResourceTopic(app *warp.App, topic, permission string) {
 		b.declareTopic(topic, permission, true)
 		return
 	}
-	app.AddPendingTopic(topic, permission)
+	eventhook.AddPendingTopic(app, topic, permission)
 }
 
 // Bus is an in-process event bus that delivers after commit. Every method on a
@@ -120,6 +120,16 @@ func Module() warp.Module { return &eventsModule{} }
 
 func (m *eventsModule) Name() string { return "events" }
 
+func init() {
+	eventhook.SetRingInspector(func(b any) []uint64 {
+		bus, _ := b.(*Bus)
+		if bus == nil {
+			return nil
+		}
+		return bus.ringSlotIDs()
+	})
+}
+
 func (m *eventsModule) Register(app *warp.App) error {
 	m.bus = &Bus{
 		app:         app,
@@ -127,7 +137,6 @@ func (m *eventsModule) Register(app *warp.App) error {
 		topics:      map[string]string{},
 		subscribers: map[*subscriber]struct{}{},
 	}
-	eventhook.RegisterRingIDs(m.bus, m.bus.ringSlotIDs)
 	warp.Provide(app, m.bus)
 	m.bus.drainPending()
 	return nil
@@ -152,8 +161,8 @@ func (b *Bus) drainPending() {
 	if b == nil || b.app == nil {
 		return
 	}
-	for _, d := range b.app.DrainPendingTopics() {
-		b.declareTopic(d.Topic, d.Permission, true)
+	for _, d := range eventhook.DrainPendingTopics(b.app) {
+		b.declareTopic(d[0], d[1], true)
 	}
 }
 
