@@ -376,3 +376,63 @@ func TestPrintedMailIsPlainUnderMiddleware(t *testing.T) {
 		t.Errorf("Printed = %d, Kept = %v; want the message once", m.Printed(), m.Kept())
 	}
 }
+
+func TestSendWaitsForTransactionCommit(t *testing.T) {
+	captureLog(t)
+
+	// Under log: rolled-back transaction prints nothing; committed transaction prints after commit.
+	_, logMailer := started(t, nil)
+	msg := Message{To: "ann@example.com", Subject: "In tx", Text: "body"}
+	txCtx, finish := warp.WithCommitHooks(context.Background(), "db")
+	if err := logMailer.Send(txCtx, msg); err != nil {
+		t.Fatal(err)
+	}
+	if logMailer.Printed() != 0 || len(logMailer.Kept()) != 0 {
+		t.Fatalf("log driver printed before commit: Printed=%d Kept=%v", logMailer.Printed(), logMailer.Kept())
+	}
+	finish(false)
+	if logMailer.Printed() != 0 || len(logMailer.Kept()) != 0 {
+		t.Fatalf("log driver printed after rollback: Printed=%d Kept=%v", logMailer.Printed(), logMailer.Kept())
+	}
+	txCtx2, finish2 := warp.WithCommitHooks(context.Background(), "db")
+	if err := logMailer.Send(txCtx2, msg); err != nil {
+		t.Fatal(err)
+	}
+	if logMailer.Printed() != 0 {
+		t.Fatalf("log driver printed before second commit: Printed=%d", logMailer.Printed())
+	}
+	finish2(true)
+	if logMailer.Printed() != 1 || len(logMailer.Kept()) != 1 || logMailer.Kept()[0] != msg {
+		t.Fatalf("log driver after commit: Printed=%d Kept=%v, want 1", logMailer.Printed(), logMailer.Kept())
+	}
+
+	// Under smtp: rolled-back transaction sends nothing; committed transaction
+	// queues and sends after commit.
+	srv := newFakeSMTP(t)
+	app, smtpMailer := started(t, srv.vars())
+	rbCtx, rbFinish := warp.WithCommitHooks(context.Background(), "db")
+	if err := smtpMailer.Send(rbCtx, Message{To: "rb@example.com", Subject: "Rollback", Text: "x"}); err != nil {
+		t.Fatalf("smtp Send in tx: %v", err)
+	}
+	rbFinish(false)
+	time.Sleep(30 * time.Millisecond)
+	if got := len(srv.received()); got != 0 {
+		t.Fatalf("smtp sent %d messages after rollback, want 0", got)
+	}
+
+	cmCtx, cmFinish := warp.WithCommitHooks(context.Background(), "db")
+	if err := smtpMailer.Send(cmCtx, msg); err != nil {
+		t.Fatalf("smtp Send after rollback freed slots: %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := len(srv.received()); got != 0 {
+		t.Fatalf("smtp sent %d messages before commit, want 0", got)
+	}
+	cmFinish(true)
+	if err := app.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(srv.received()); got != 1 {
+		t.Fatalf("smtp sent %d messages after commit, want 1", got)
+	}
+}
