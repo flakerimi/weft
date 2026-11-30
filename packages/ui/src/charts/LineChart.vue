@@ -9,7 +9,7 @@
 import { computed } from 'vue'
 import { useWeft } from '../adaptive/context.ts'
 import ChartFrame from './parts/ChartFrame.vue'
-import { cartesian, linePath, seriesColor, type ChartLabels, type ChartSeries, type ChartX } from './chart.ts'
+import { cartesian, linePath, pointPath, seriesColor, type ChartLabels, type ChartSeries, type ChartX } from './chart.ts'
 // The chart colours, --weft-chart-1 to -6, which the theme every page inlines
 // leaves out: the page build and the dev server read this as the site's theme's.
 import '@weft/themes/chart.css'
@@ -33,12 +33,13 @@ const weft = useWeft()
 // A fixed fallback locale, so the server and the browser format alike.
 const model = computed(() => cartesian(props.series, { locale: weft.locale.value ?? 'en-US', xFormat: props.xFormat, yFormat: props.yFormat }))
 const marks = computed(() =>
-  props.series.map((_, s) => ({
-    key: `l${s}`,
-    kind: 'line' as const,
-    series: seriesColor(s),
-    d: linePath(model.value.at, model.value.tops.map((row) => row[s])),
-  })),
+  props.series.flatMap((_, s) => {
+    const tops = model.value.tops.map((row) => row[s])
+    return [
+      { key: `l${s}`, kind: 'line' as const, series: seriesColor(s), d: linePath(model.value.at, tops) },
+      { key: `p${s}`, kind: 'point' as const, series: seriesColor(s), d: pointPath(model.value.at, tops) },
+    ]
+  }),
 )
 </script>
 

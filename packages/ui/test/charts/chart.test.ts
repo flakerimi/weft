@@ -1,6 +1,6 @@
 // chart.ts: the arithmetic every chart shares, with no component around it.
 import { describe, expect, it } from 'vitest'
-import { cartesian, linePath, areaPath, nearest, niceTicks, pickTicks, type ChartSeries } from '../../src/charts/chart.ts'
+import { cartesian, linePath, areaPath, nearest, niceTicks, pickTicks, pointPath, type ChartSeries } from '../../src/charts/chart.ts'
 
 describe('niceTicks', () => {
   it('chooses round numbers, at most six of them, covering the data', () => {
@@ -66,6 +66,14 @@ describe('paths', () => {
 
   it('closes an area between its top and its bottom', () => {
     expect(areaPath([0, 50, 100], [10, 20, 30], [100, 100, 100])).toBe('M0 10L50 20L100 30L100 100L50 100L0 100Z')
+  })
+})
+
+describe('pointPath', () => {
+  it('marks each point with no neighbour, which a line cannot draw', () => {
+    expect(pointPath([50], [40])).toBe('M50 40L50 40')
+    expect(pointPath([0, 25, 50, 75, 100], [10, undefined, 30, 40, undefined])).toBe('M0 10L0 10')
+    expect(pointPath([0, 50, 100], [10, 20, 30])).toBe('')
   })
 })
 

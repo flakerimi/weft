@@ -108,6 +108,14 @@ describe('Sparkline', () => {
     expect($('table')).toBeNull()
   })
 
+  it('marks a single value, and a value alone between gaps', async () => {
+    await spark({ values: [7] })
+    expect($('path.weft-chart__point').getAttribute('d')).toBe('M50 50L50 50')
+    unmount!()
+    await spark({ values: [3, NaN, 5, 9] })
+    expect($('path.weft-chart__point').getAttribute('d')).toBe('M0 100L0 100')
+  })
+
   it('redraws in place as values are added', async () => {
     const m = await spark()
     const line = $('path.weft-chart__line')

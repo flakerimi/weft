@@ -17,8 +17,8 @@ import { CHART_LABELS, seriesColor as colour, useChartCursor, type Cartesian, ty
 const props = defineProps<{
   label: string
   model: Cartesian
-  /** What the chart draws in the plot: each mark's path, its colour (1 to 6), and whether it is a line or an area. */
-  marks: { key: string; kind: 'line' | 'area'; series: number; d: string }[]
+  /** What the chart draws in the plot: each mark's path, its colour (1 to 6), and whether it is a line, an area, or the dots of points a line cannot reach. */
+  marks: { key: string; kind: 'line' | 'area' | 'point'; series: number; d: string }[]
   labels?: Partial<ChartLabels>
 }>()
 

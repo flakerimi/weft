@@ -52,6 +52,8 @@
 .weft-chart__svg path { fill: none; vector-effect: non-scaling-stroke; }
 .weft-chart__grid { stroke: var(--weft-color-border, GrayText); stroke-width: var(--weft-border-width, 1px); }
 .weft-chart__line { stroke: var(--weft-chart-color, CanvasText); stroke-width: 2px; stroke-linejoin: round; stroke-linecap: round; }
+/* A point with no neighbour: a dot three times the line's width, so one value alone can be seen. */
+.weft-chart__point { stroke: var(--weft-chart-color, CanvasText); stroke-width: 6px; stroke-linecap: round; }
 .weft-chart__svg .weft-chart__area { fill: var(--weft-chart-color, CanvasText); fill-opacity: 0.18; }
 .weft-chart__x { grid-column: 2; position: relative; block-size: 16px; white-space: nowrap; }
 .weft-chart__x span { position: absolute; translate: -50% 0; }

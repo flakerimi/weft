@@ -9,7 +9,7 @@
 import { computed, useTemplateRef } from 'vue'
 import { useWeft } from '../adaptive/context.ts'
 import { useWidth } from '../adaptive/useWidth.ts'
-import { areaPath, CHART_LABELS, linePath, useChartCursor, yText, type ChartLabels } from './chart.ts'
+import { areaPath, CHART_LABELS, linePath, pointPath, useChartCursor, yText, type ChartLabels } from './chart.ts'
 // The chart colours, --weft-chart-1 to -6, which the theme every page inlines
 // leaves out: the page build and the dev server read this as the site's theme's.
 import '@weft/themes/chart.css'
@@ -45,6 +45,7 @@ const tops = computed(() => {
   return props.values.map((v) => (!Number.isFinite(v) ? undefined : hi === lo ? 50 : 100 - ((v - lo) / (hi - lo)) * 100))
 })
 const line = computed(() => linePath(at.value, tops.value))
+const dots = computed(() => pointPath(at.value, tops.value))
 const fill = computed(() => (props.area ? areaPath(at.value, tops.value, at.value.map(() => 100)) : ''))
 // A fixed fallback locale, so the server and the browser format alike.
 const texts = computed(() => props.values.map((v) => (Number.isFinite(v) ? yText(v, weft.locale.value ?? 'en-US') : '')))
@@ -64,6 +65,7 @@ const said = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, props
       <svg class="weft-chart__svg" role="img" :aria-label="label" tabindex="0" viewBox="0 0 100 100" preserveAspectRatio="none" @keydown="onKey" @blur="clear">
         <path v-if="fill" class="weft-chart__area" data-series="1" :d="fill" />
         <path v-if="line" class="weft-chart__line" data-series="1" :d="line" />
+        <path v-if="dots" class="weft-chart__point" data-series="1" :d="dots" />
       </svg>
       <p v-if="!drawn.length" class="weft-chart__empty">{{ t.empty }}</p>
       <template v-if="tip">

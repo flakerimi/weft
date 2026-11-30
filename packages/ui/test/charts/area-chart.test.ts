@@ -63,6 +63,11 @@ describe('AreaChart', () => {
     expect($$('tbody tr').map((tr) => tr.textContent)).toEqual(['Q140', 'Q210'])
   })
 
+  it('marks a single point', async () => {
+    await chart({ series: [{ name: 'Paid', points: [{ x: 'Q1', y: 40 }] }] })
+    expect($$('path.weft-chart__point').map((p) => p.getAttribute('d'))).toEqual(['M50 0L50 0'])
+  })
+
   it('draws its "No data" state with no points', async () => {
     await chart({ series: [] })
     expect($('.weft-chart__empty').textContent).toBe('No data')

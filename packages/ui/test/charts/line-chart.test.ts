@@ -168,6 +168,14 @@ describe('LineChart', () => {
     expect($('.weft-chart__empty').textContent).toBe('No data')
   })
 
+  it('marks a single point, and a point alone between gaps, which a line alone would not draw', async () => {
+    await chart({ series: [{ name: 'Online', points: [{ x: 'Jan', y: 10 }] }] })
+    expect($$('path.weft-chart__point').map((p) => [p.dataset.series, p.getAttribute('d')])).toEqual([['1', 'M50 0L50 0']])
+    unmount!()
+    await chart({ series: [{ name: 'Online', points: [{ x: 'Jan', y: 10 }, { x: 'Feb', y: NaN }, { x: 'Mar', y: 20 }, { x: 'Apr', y: 15 }] }] })
+    expect($$('path.weft-chart__point').map((p) => p.getAttribute('d'))).toEqual(['M0 100L0 100'])
+  })
+
   it('takes the width class of its own box, for its CSS', async () => {
     ro = installResizeObserver()
     await chart()

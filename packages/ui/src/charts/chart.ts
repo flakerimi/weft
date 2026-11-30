@@ -95,6 +95,21 @@ export function linePath(xs: number[], ys: (number | undefined)[]): string {
   return d
 }
 
+/**
+ * A mark for each point with no neighbour (a series of one, or a value alone
+ * between gaps), which a line through the points cannot draw: a zero-length
+ * segment, which a round cap draws as a dot.
+ */
+export function pointPath(xs: number[], ys: (number | undefined)[]): string {
+  return xs
+    .map((x, i) => {
+      const y = ys[i]
+      if (y === undefined || ys[i - 1] !== undefined || ys[i + 1] !== undefined) return ''
+      return `M${round(x)} ${round(y)}L${round(x)} ${round(y)}`
+    })
+    .join('')
+}
+
 /** An area from `top` down to `bottom` at each x, closed; where `top` has no value it stops, and starts again after. */
 export function areaPath(xs: number[], top: (number | undefined)[], bottom: number[]): string {
   let d = ''
