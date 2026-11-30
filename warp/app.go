@@ -267,17 +267,39 @@ func (a *App) Use(modules ...Module) {
 
 // routeNeed is a module a route needs.
 type routeNeed struct {
-	route string
+	route    string
+	sentence string
 	required
 }
 
-// needsMissing returns a mistake for each module a route needs that the app
-// does not list. a.mu is held.
+// RequireModule records that the app must list the module named module, or
+// else report sentence as a registration mistake when Err, Start or Serve is
+// called.
+func (a *App) RequireModule(module, sentence string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, n := range a.needs {
+		if n.module == module && n.sentence == sentence {
+			return
+		}
+	}
+	a.needs = append(a.needs, routeNeed{sentence: sentence, required: required{module: module}})
+}
+
+// needsMissing returns a mistake for each module a route or model needs that
+// the app does not list. a.mu is held.
 func (a *App) needsMissing() []error {
 	var errs []error
 	for _, n := range a.needs {
 		if !a.names[n.module] {
-			errs = append(errs, fmt.Errorf("warp: route %q needs the %q module; list %s in app/modules.go.", n.route, n.module, n.constructor))
+			if n.sentence != "" {
+				errs = append(errs, fmt.Errorf("warp: %s", n.sentence))
+			} else {
+				errs = append(errs, fmt.Errorf("warp: route %q needs the %q module; list %s in app/modules.go.", n.route, n.module, n.constructor))
+			}
 		}
 	}
 	return errs
@@ -482,7 +504,7 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 		a.routeNames[key] = routeName{name, rc.nameSet}
 	}
 	for _, req := range rc.requires {
-		a.needs = append(a.needs, routeNeed{name, req})
+		a.needs = append(a.needs, routeNeed{route: name, required: req})
 	}
 	if len(a.routes) == 0 {
 		appsWithRoutes.Add(1) // the package-level Serve cannot describe it
@@ -567,6 +589,16 @@ func (a *App) WrapAll(mw func(http.Handler) http.Handler) {
 	}
 	defer a.mu.Unlock()
 	a.wrapsAll = append(a.wrapsAll, mw)
+}
+
+// HasModule reports whether app lists a module named name.
+func (a *App) HasModule(name string) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.names[name]
 }
 
 // Mistake records a registration mistake found by a package outside the core,

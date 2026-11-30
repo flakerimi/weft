@@ -193,6 +193,7 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 	warp.Delete(app, one, func(ctx context.Context, in ID) (warp.None, error) {
 		return warp.None{}, store.Delete(ctx, in.ID)
 	}, options("remove")...)
+	registerFileRoutes(app, store, segment, name, append(slices.Clone(cfg.each), perOpts["create"]...), append(slices.Clone(cfg.each), perOpts["show"]...))
 }
 
 // copyFields sets the fields of dst named by their json names to src's. A

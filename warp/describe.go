@@ -84,9 +84,10 @@ type TypeInfo struct {
 
 // FieldInfo describes one field of a type: its JSON name, its TypeScript
 // type, whether it is optional, whether it is readonly (answered and never
-// read), its rules as its warp tag has them, and for a time its format:
-// "datetime" for a time.Time or *time.Time, "date" for one with the rule
-// date, absent for any other field. Optional means the field may
+// read), its rules as its warp tag has them, for a time or file its format
+// ("datetime" or "date" for time.Time; "image" or "file" for *data.File),
+// and for a *data.File field its accepted MIME types, max size in bytes, and
+// upload route path. Optional means the field may
 // be absent or, for a pointer, null: it is a pointer, or its json tag has
 // omitempty or omitzero (on a type's own entry, which is what is answered;
 // not on its Input twin, since those options never change what is read).
@@ -98,6 +99,21 @@ type FieldInfo struct {
 	Readonly bool       `json:"readonly"`
 	Rules    []RuleInfo `json:"rules"`
 	Format   string     `json:"format,omitempty"`
+	Accept   string     `json:"accept,omitempty"`
+	Max      int64      `json:"max,omitempty"`
+	Upload   string     `json:"upload,omitempty"`
+}
+
+// FileFieldDescriber inspects a struct field and reports its format ("image" or
+// "file"), accept, max size in bytes, and upload path when it is a file field.
+type FileFieldDescriber func(owner reflect.Type, f reflect.StructField) (format, accept string, maxBytes int64, upload string, ok bool)
+
+var fileDescriber FileFieldDescriber
+
+// RegisterFileDescriber registers the callback Describe uses to populate
+// Format, Accept, Max and Upload on data.File fields.
+func RegisterFileDescriber(fn FileFieldDescriber) {
+	fileDescriber = fn
 }
 
 // RuleInfo is one rule of a warp tag: its name and what follows its =, as
@@ -250,6 +266,10 @@ type descField struct {
 	omits       bool
 	quoted      bool
 	rules       []RuleInfo
+	format      string
+	accept      string
+	maxBytes    int64
+	upload      string
 }
 
 // markRead marks the struct type a value of type t holds as one a body is
@@ -427,9 +447,14 @@ func (d *describer) twins() map[reflect.Type]bool {
 // what the server writes, never what it reads, so on a twin only a pointer
 // is optional.
 func (d *describer) fieldInfo(f descField, twin map[reflect.Type]bool, input bool) FieldInfo {
+	format := f.format
+	if format == "" {
+		format = timeFormat(f.typ, f.rules)
+	}
 	return FieldInfo{
 		Name: f.key, TS: d.ts(f.typ, twin), Optional: f.typ.Kind() == reflect.Pointer || f.omits && !input,
-		Readonly: f.readonly, Rules: f.rules, Format: timeFormat(f.typ, f.rules),
+		Readonly: f.readonly, Rules: f.rules, Format: format,
+		Accept: f.accept, Max: f.maxBytes, Upload: f.upload,
 	}
 }
 
@@ -631,11 +656,17 @@ func readFields(t reflect.Type) []descField {
 		if !ok || !validJSONName(key) {
 			continue
 		}
-		fields = append(fields, descField{
+		df := descField{
 			key: key, goName: f.Name, typ: f.Type, index: f.index, readonly: isReadonly(f.StructField),
 			omits: hasJSONOption(opts, "omitempty") || hasJSONOption(opts, "omitzero"), quoted: hasJSONOption(opts, "string"),
 			rules: rulesFor(rules, f.index),
-		})
+		}
+		if fileDescriber != nil {
+			if format, accept, maxB, upload, isFile := fileDescriber(t, f.StructField); isFile {
+				df.format, df.accept, df.maxBytes, df.upload = format, accept, maxB, upload
+			}
+		}
+		fields = append(fields, df)
 	}
 	return fields
 }
@@ -705,10 +736,16 @@ func jsonFields(t reflect.Type) []descField {
 				}
 				key = f.Name
 			}
-			all = append(all, candidate{descField{
+			df := descField{
 				key: key, goName: f.Name, typ: f.Type, index: index, readonly: isReadonly(f),
 				omits: viaPointer || hasJSONOption(opts, "omitempty") || hasJSONOption(opts, "omitzero"), quoted: hasJSONOption(opts, "string"),
-			}, depth, tagged})
+			}
+			if fileDescriber != nil {
+				if format, accept, maxB, upload, isFile := fileDescriber(t, f); isFile {
+					df.format, df.accept, df.maxBytes, df.upload = format, accept, maxB, upload
+				}
+			}
+			all = append(all, candidate{df, depth, tagged})
 		}
 	}
 	walk(t, nil, 0, false)

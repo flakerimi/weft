@@ -7,7 +7,24 @@ import (
 	"net/http"
 
 	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/data"
 )
+
+func init() {
+	data.RegisterUserIDLookup(func(ctx context.Context) (int64, bool) {
+		if u, ok := UserOf(ctx); ok && u.ID > 0 {
+			return u.ID, true
+		}
+		if r := warp.Request(ctx); r != nil {
+			if m, _ := r.Context().Value(moduleKey{}).(*module); m != nil && m.who != nil {
+				if u, err := m.who(r); err == nil && u.ID > 0 {
+					return u.ID, true
+				}
+			}
+		}
+		return 0, false
+	})
+}
 
 // The guard's answers.
 const (

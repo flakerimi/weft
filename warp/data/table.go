@@ -33,12 +33,13 @@ type column struct {
 	field     string // Product.Price, for sentences
 	index     []int  // the path to the field, through embedded structs
 	kind      kind
-	null      bool   // a pointer: NULL is nil
-	unique    bool   // the rule unique: a unique index
-	auto      bool   // id, created_at or updated_at, which the store sets
-	max       int    // warp:"max=N" on text, 0 when unset
-	title     bool   // data:"title": names the record in Ref.Name
-	belongsTo string // data:"belongs_to=<table>": foreign key to table
+	null      bool     // a pointer: NULL is nil
+	unique    bool     // the rule unique: a unique index
+	auto      bool     // id, created_at or updated_at, which the store sets
+	max       int      // warp:"max=N" on text, 0 when unset
+	title     bool     // data:"title": names the record in Ref.Name
+	belongsTo string   // data:"belongs_to=<table>": foreign key to table
+	file      fileSpec // data:"image,..." or data:"file,..." on a *data.File field
 	// What the column takes part in, in a list: its data tag, read by listTag.
 	sort, filter, search bool
 }
@@ -218,6 +219,39 @@ func (w *walker) walk(rt reflect.Type, prefix []int) {
 			continue
 		}
 		if w.relationField(f, name, at, index) {
+			continue
+		}
+		if f.Type == fileValType {
+			w.fail("%s is a data.File by value; make it a pointer (*data.File), since a file field may be null.", at)
+			continue
+		}
+		if f.Type == filePtrType {
+			spec, fileMistakes := parseFileTag(at, f.Tag.Get("data"))
+			for _, m := range fileMistakes {
+				w.fail("%s", m)
+			}
+			if len(fileMistakes) > 0 {
+				continue
+			}
+			c := &column{
+				name:      name,
+				field:     at,
+				index:     index,
+				kind:      kindInteger,
+				null:      true,
+				belongsTo: filesTable,
+				file:      spec,
+			}
+			if other := w.owners[name]; other != nil {
+				if other.auto {
+					w.fail("%s has the json name %q, which data.Record keeps; rename it.", at, name)
+				} else {
+					w.fail("%s and %s both have the json name %q; rename one.", other.field, at, name)
+				}
+				continue
+			}
+			w.owners[name] = c
+			w.t.cols = append(w.t.cols, c)
 			continue
 		}
 		k, null, ok := kindOf(f.Type)
@@ -477,6 +511,16 @@ func (t *table) idsWhereSQL(d dialect, c *column, op string) string {
 // value is what column c of the model rv is written as.
 func (t *table) value(d dialect, c *column, rv reflect.Value) (any, error) {
 	fv := rv.FieldByIndex(c.index)
+	if c.file.isFile {
+		if fv.IsNil() {
+			return nil, nil
+		}
+		id := fv.Interface().(*File).ID
+		if id <= 0 {
+			return nil, nil
+		}
+		return id, nil
+	}
 	if fv.Kind() == reflect.Pointer {
 		if fv.IsNil() {
 			return nil, nil
@@ -535,6 +579,18 @@ func (t *table) set(d dialect, c *column, fv reflect.Value, src any) error {
 		if c.kind == kindBlob && !c.null {
 			fv.SetBytes([]byte{})
 		}
+		return nil
+	}
+	if c.file.isFile {
+		n, ok := src.(int64)
+		if !ok {
+			return fmt.Errorf("data: column %s.%s holds %v, which %s cannot take; check what wrote it", t.name, c.name, src, c.field)
+		}
+		if n <= 0 {
+			fv.SetZero()
+			return nil
+		}
+		fv.Set(reflect.ValueOf(&File{ID: n}))
 		return nil
 	}
 	e := fv
@@ -666,6 +722,15 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 	}
 	var steps []step
 	var notes []string
+	if tablesHaveFiles(tables) {
+		haveFiles, err := d.columns(ctx, tx, filesTable)
+		if err != nil {
+			return nil, raw(err)
+		}
+		if len(haveFiles) == 0 {
+			steps = append(steps, step{sql: filesTableCreateSQL(d)})
+		}
+	}
 	added := map[*column]bool{}
 	for _, t := range tables {
 		have, err := d.columns(ctx, tx, t.name)
