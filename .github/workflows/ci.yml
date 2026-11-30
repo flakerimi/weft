@@ -1,7 +1,11 @@
 name: ci
+# Off for now (the owner's decision of 2026-11-30): runs only when started by
+# hand. Proof is local: the full suite on the Mac, and scripts/linux-test.sh
+# for Linux in podman. To turn it back on, put back:
+#   push:
+#   pull_request:
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   go:
@@ -80,7 +84,7 @@ jobs:
   # job runs them, so a change that breaks one system is seen when it lands,
   # not at the next tag. Branches are proved locally before they are pushed.
   go-systems:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
