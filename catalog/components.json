@@ -3080,7 +3080,7 @@
           "name": "field-slot",
           "title": "Field slot",
           "file": "packages/ui/examples/DataTable/field-slot.vue",
-          "source": "<script setup vapor lang=\"ts\">\nimport { DataTable, Select } from '@weft/ui'\n\nconst list = async () => ({ items: [], total: 0 })\nconst create = async (b: { tag_ids: number[] }) => ({ id: 1, ...b })\n</script>\n\n<template>\n  <!-- A list is drawn only through its #<key>-field slot. -->\n  <DataTable :fetch=\"list\" :create=\"create\" :schema=\"{ tag_ids: { kind: 'list' } }\" :fields=\"[{ name: 'tag_ids', label: 'Tags' }]\" :columns=\"[]\">\n    <template #tag_ids-field=\"{ state }\">\n      <Select v-model=\"state.tag_ids\" :items=\"[{ label: 'Lighting', value: 1 }]\" multiple />\n    </template>\n  </DataTable>\n</template>\n"
+          "source": "<script setup vapor lang=\"ts\">\nimport { DataTable, Select } from '@weft/ui'\n\nconst resource = {\n  list: async () => ({ items: [], total: 0 }),\n  create: async (b: { tag_ids: number[] }) => ({ id: 1, ...b }),\n}\n</script>\n\n<template>\n  <DataTable :resource=\"resource\" :schema=\"{ tag_ids: { kind: 'list' } }\" :fields=\"[{ name: 'tag_ids', label: 'Tags' }]\" :columns=\"[]\" :per-page=\"5\" :searchable=\"false\">\n    <template #tag_ids-field=\"{ state }\">\n      <Select v-model=\"state.tag_ids\" :items=\"[{ label: 'Red', value: 1 }]\" multiple />\n    </template>\n  </DataTable>\n</template>\n"
         }
       ]
     },
