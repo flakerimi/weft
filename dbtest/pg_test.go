@@ -267,6 +267,12 @@ func TestReapDeadRunContainers(t *testing.T) {
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Skip("podman is not available")
 	}
+	// Reaping is for the containers dbtest starts with podman, from the image
+	// already pulled (--pull=never). A run given WEFT_TEST_PG_DSN, as CI is,
+	// starts none and has no image for this test's container.
+	if exec.Command("podman", "image", "exists", pgImage).Run() != nil {
+		t.Skipf("podman has no %s; pull it to run this test (a run given WEFT_TEST_PG_DSN needs none).", pgImage)
+	}
 	// Start a dummy container labeled with a non-existent PID (99999991).
 	deadName := "weft-test-pg-dead-" + randomHex()
 	out, err := exec.Command("podman", "run", "-d",
@@ -274,7 +280,7 @@ func TestReapDeadRunContainers(t *testing.T) {
 		"--timeout", "60",
 		"--label", "weft-test-run=99999991-deadbeef",
 		"--name", deadName,
-		"docker.io/library/postgres:18-alpine",
+		pgImage,
 		"sleep", "30",
 	).CombinedOutput()
 	if err != nil {

@@ -22,6 +22,10 @@ import (
 	"github.com/flakerimi/weft/warp/warptest"
 )
 
+// pgImage is the image dbtest starts PostgreSQL from in podman. It is never
+// pulled here (--pull=never): pull it once by hand.
+const pgImage = "docker.io/library/postgres:18-alpine"
+
 var (
 	pgMu        sync.Mutex
 	pgBaseURL   string
@@ -264,10 +268,10 @@ func ensurePostgres(t *testing.T) string {
 		"-e", "POSTGRES_PASSWORD=weft",
 		"-e", "POSTGRES_USER=weft",
 		"-e", "POSTGRES_DB=weft",
-		"docker.io/library/postgres:18-alpine",
+		pgImage,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		pgStartErr = fmt.Errorf("dbtest: podman could not start docker.io/library/postgres:18-alpine (%v: %s); start podman or pull docker.io/library/postgres:18-alpine.", err, strings.TrimSpace(string(out)))
+		pgStartErr = fmt.Errorf("dbtest: podman could not start %s (%v: %s); start podman or pull %s.", pgImage, err, strings.TrimSpace(string(out)), pgImage)
 		reportEngineStartErr(t, pgStartErr, false)
 	}
 	pgContainer = name

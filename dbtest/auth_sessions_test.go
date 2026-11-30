@@ -396,11 +396,13 @@ func TestLoginReadsTheDatabaseClock(t *testing.T) {
 		c, _ := startAuth(t, authEnv(t, vars))
 		authtest.Owner(t, c)
 		c.Get("/api/auth/me").Want(200)
-		later := time.Now().Add(31 * 24 * time.Hour)
+		// Nanoseconds on purpose: Linux's clock has them and macOS's does not.
+		later := time.Now().Add(31 * 24 * time.Hour).Truncate(time.Microsecond).Add(789 * time.Nanosecond)
 		data.For(c.App).SetClock(func() time.Time { return later })
 		wantError(t, c.Get("/api/auth/me"), 401, "unauthorized", signIn)
-		if got := data.For(c.App).Now(); !got.Equal(later) || got.Location() != time.UTC {
-			t.Fatalf("Now = %v, want %v in UTC", got, later)
+		// Now keeps microseconds, as every store does on all three engines.
+		if got, want := data.For(c.App).Now(), later.Truncate(time.Microsecond); !got.Equal(want) || got.Location() != time.UTC {
+			t.Fatalf("Now = %v, want %v in UTC", got, want)
 		}
 	})
 }
