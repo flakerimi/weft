@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/events"
 )
 
 // ResourceOption changes the routes Resource registers.
@@ -150,9 +151,11 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 		return append(out, warp.Name(name(action)))
 	}
 	one := path + "/{id}"
+	listOpts := options("list")
+	events.For(app).Topic(store.name, warp.PermissionOf(listOpts...))
 	warp.Get(app, path, func(ctx context.Context, q Query) (List[T], error) {
 		return store.List(ctx, q)
-	}, options("list")...)
+	}, listOpts...)
 	warp.Get(app, path+"/all", func(ctx context.Context, q AllQuery) ([]Ref, error) {
 		return store.All(ctx, q)
 	}, options("all")...)

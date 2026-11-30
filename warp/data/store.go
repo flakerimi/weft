@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/events"
 )
 
 // Record is what every model embeds, by value: its id and the times it was
@@ -219,6 +220,7 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			rv.FieldByIndex(c.index).SetZero()
 		}
 	}
+	s.emitID(ctx, "created", id)
 	return nil
 }
 
@@ -314,6 +316,7 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
 			return out, err
 		}
+		s.emitID(ctx, "updated", id)
 		return out, nil
 	}
 	args := make([]any, 0, len(cols)+2)
@@ -341,6 +344,7 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
 			return out, err
 		}
+		s.emitID(ctx, "updated", id)
 		return out, nil
 	}
 	if _, err := q.ExecContext(ctx, s.t.updateSQL(d, cols), args...); err != nil {
@@ -361,6 +365,7 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
 		return out, err
 	}
+	s.emitID(ctx, "updated", id)
 	return out, nil
 }
 
@@ -397,7 +402,28 @@ func (s *Store[T]) Delete(ctx context.Context, id int64) error {
 	if n == 0 {
 		return s.notFound(id)
 	}
+	s.emitID(ctx, "deleted", id)
 	return nil
+}
+
+type idPayload struct {
+	ID int64 `json:"id"`
+}
+
+type countPayload struct {
+	Count int `json:"count"`
+}
+
+func (s *Store[T]) emitID(ctx context.Context, action string, id int64) {
+	if s.db != nil {
+		_ = events.For(s.db.app).EmitFor(ctx, s.db, s.name+"."+action, idPayload{ID: id})
+	}
+}
+
+func (s *Store[T]) emitCount(ctx context.Context, count int) {
+	if count > 0 && s.db != nil {
+		_ = events.For(s.db.app).EmitFor(ctx, s.db, s.name+".changed", countPayload{Count: count})
+	}
 }
 
 // DeleteBy removes every record whose field, named as in JSON, equals value,
@@ -461,7 +487,12 @@ func (s *Store[T]) deleteWhere(ctx context.Context, c *column, op string, arg an
 		stamp = []any{d.timeValue(s.db.now())}
 	}
 	if !s.t.hasBelongsToChildren(s.db) {
-		return s.deleted(ctx, d, q, s.t.deleteWhereSQL(d, c, op, 0), append(stamp, arg)...)
+		n, err := s.deleted(ctx, d, q, s.t.deleteWhereSQL(d, c, op, 0), append(stamp, arg)...)
+		if err != nil {
+			return 0, err
+		}
+		s.emitCount(ctx, n)
+		return n, nil
 	}
 	// Only the records checked for children, each locked by the check, are
 	// deleted: one that another transaction moves into the condition after
@@ -489,6 +520,7 @@ func (s *Store[T]) deleteWhere(ctx context.Context, c *column, op string, arg an
 		}
 		total += n
 	}
+	s.emitCount(ctx, total)
 	return total, nil
 }
 
