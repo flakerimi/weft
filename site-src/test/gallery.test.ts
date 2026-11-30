@@ -71,8 +71,8 @@ describe('the gallery model', () => {
     expect(groups.flatMap((g) => g.components.map((c) => c.name)).sort()).toEqual(catalog.components.map((c) => c.name).sort())
     expect(groups.slice(0, 3).map((g) => g.label)).toEqual(['Layout', 'Basics', 'Forms'])
     // A group added later follows, under its own name.
-    const later = groupsOf([...catalog.components, { name: 'Chart', group: 'charts' }])
-    expect(later.at(-1)).toEqual({ group: 'charts', label: 'Charts', components: [{ name: 'Chart', group: 'charts' }] })
+    const later = groupsOf([...catalog.components, { name: 'Map', group: 'maps' }])
+    expect(later.at(-1)).toEqual({ group: 'maps', label: 'Maps', components: [{ name: 'Map', group: 'maps' }] })
   })
 
   it('links each component to the ones before and after it in its group', () => {
