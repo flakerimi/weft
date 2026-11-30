@@ -34,6 +34,8 @@ const migrationsTable = "_warp_migrations"
 type Migration struct {
 	Name  string
 	Steps []Step
+
+	module string // the module whose Register listed it
 }
 
 type stepKind int
@@ -171,6 +173,7 @@ func (db *DB) Migrate(migrations ...Migration) {
 	if db == nil {
 		return
 	}
+	module := db.app.Module()
 	db.mu.Lock()
 	started := db.started
 	if db.migNames == nil {
@@ -300,7 +303,8 @@ func (db *DB) Migrate(migrations ...Migration) {
 				}
 			}
 			if stepOK {
-				db.migrations = append(db.migrations, Migration{Name: m.Name, Steps: slices.Clone(m.Steps)})
+				db.migrations = append(db.migrations, Migration{Name: m.Name, Steps: slices.Clone(m.Steps), module: module})
+				db.seeModule(module)
 			}
 		}
 	}
@@ -609,6 +613,27 @@ func stepsRanPhrase(n int) string {
 	return fmt.Sprintf("steps 1..%d ran and are recorded", n)
 }
 
+// outOfOrder is the refusal of migration listed, which comes before ran in
+// the app's list, though ran ran first on the database.
+func outOfOrder(listed, ran Migration) error {
+	return fmt.Errorf("migration %q (module %s) is listed before %q (module %s), which ran first on this database; every module's migrations run as one list, in the order app/modules.go lists the modules, so keep that order: add a new migration after the last that ran, in its module or one listed later.",
+		listed.Name, listed.module, ran.Name, ran.module)
+}
+
+// migrationModule is the module whose db.Migrate a new migration for table t
+// goes in, so that it comes after every migration the app lists: t's own
+// module, unless the last migration listed is in a module after it.
+func migrationModule(t *table, migrations []Migration, order []string) string {
+	if len(migrations) == 0 {
+		return t.module
+	}
+	last := migrations[len(migrations)-1].module
+	if slices.Index(order, last) > slices.Index(order, t.module) {
+		return last
+	}
+	return t.module
+}
+
 // validateMigrationHistory checks recorded _warp_migrations rows against the
 // app's registered migrations list. Complete rows (steps_done == steps_total or
 // baseline) are distinguished from in-progress rows before any digest
@@ -628,11 +653,11 @@ func validateMigrationHistory(recorded []recordedMigration, migrations []Migrati
 		if idx != i {
 			for j := i + 1; j < len(recorded); j++ {
 				if regByName[recorded[j].name] < idx {
-					return 0, 0, fmt.Errorf("migration %q ran before %q on this database; keep db.Migrate in the order they ran.", rec.name, recorded[j].name)
+					return 0, 0, outOfOrder(migrations[regByName[recorded[j].name]], migrations[idx])
 				}
 			}
 			if i < len(migrations) {
-				return 0, 0, fmt.Errorf("migration %q ran before %q on this database; keep db.Migrate in the order they ran.", rec.name, migrations[i].Name)
+				return 0, 0, outOfOrder(migrations[i], migrations[idx])
 			}
 			return 0, 0, fmt.Errorf("Migration %q ran on this database but is not in the app; keep it in db.Migrate.", rec.name)
 		}

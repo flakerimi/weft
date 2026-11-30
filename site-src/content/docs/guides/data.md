@@ -109,7 +109,7 @@ Steps are `data.RenameTable(from, to)`, `data.DropTable(table)`, `data.RenameCol
 - **A column becoming `belongs_to`**, such as a 0.0.25 app's plain `category_id int64`: tag it and add `data.AddForeignKey("products", "category_id")`, which SQLite's start asks for. It is an `ALTER TABLE` on PostgreSQL and MySQL, and on SQLite a rebuild keeping the rows, ids and indexes; it refuses while a row points at no record.
 
 - **Fresh databases:** with no `_warp_migrations` and none of the tables, the migrations are recorded as run (`baseline`) and the tables made as the models say.
-- **Immutable history:** keep applied migrations in `db.Migrate` in order and never edit their steps; add a new `Migration` at the end instead. Removing, reordering, or editing an applied migration stops startup. Never drop `_warp_migrations` by hand.
+- **Immutable history:** keep applied migrations in `db.Migrate` in order and never edit their steps; add a new `Migration` at the end instead. Every module's migrations run as one list, in `app/modules.go`'s order, so a new one goes after the last that ran, in its module or one listed later. Removing, reordering, or editing an applied migration stops startup. Never drop `_warp_migrations` by hand.
 - **Transactions:** SQLite and PostgreSQL run the pending migrations in one transaction. MySQL commits each step and records it, so after step `k+1` fails, fix it and start again to resume there.
 
 Run `weft db` (or start with `WARP_DB_DIFF=1`) to compare the live database against the app's models and `db.Migrate` list without modifying the database. It prints `The database matches the app's records.` (exit 0) or a table of differences (`TABLE`, `ITEM`, `DATABASE`, `MODEL`, exit 1).

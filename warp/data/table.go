@@ -49,6 +49,7 @@ type table struct {
 	model              string // the Go type's name
 	pkg                string // its package's path
 	singular           string // the name of one record, for sentences
+	module             string // the module that made the store
 	cols               []*column
 	record             []int // the path to the embedded Record
 	soft               bool  // the model embeds SoftRecord
@@ -628,7 +629,9 @@ type querier interface {
 // missing tables, columns and unique indexes. No column, row or other index
 // is ever dropped or changed. It returns a note for each index it dropped.
 // url names the database in its sentences.
-func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url string) ([]string, error) {
+// migrate brings the tables up to date; migrationModule names the module
+// whose db.Migrate a new migration for a table goes in.
+func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url string, migrationModule func(t *table) string) ([]string, error) {
 	tables = orderTablesForMigration(tables)
 	safeURL := redactURL(url)
 	raw := func(err error) error {
@@ -781,7 +784,7 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 					return nil, raw(err)
 				}
 				if n > 0 {
-					return nil, fmt.Errorf("table %s has rows and gains belongs_to column %s, which is NOT NULL with no target id for the existing rows; make %s a pointer (*int64), or start once with it a plain int64 not tagged belongs_to, fill it in, then tag it and add the step %s to db.Migrate, as in %s.", t.name, c.name, c.field, addForeignKeyCall(t.name, c.name), addForeignKeyMigration(t.name, c.name))
+					return nil, fmt.Errorf("table %s has rows and gains belongs_to column %s, which is NOT NULL with no target id for the existing rows; make %s a pointer (*int64), or start once with it a plain int64 not tagged belongs_to, fill it in, then tag it and add the step %s to the db.Migrate of module %s, after its migrations, since every module's migrations run as one list in the order app/modules.go lists them, as in %s.", t.name, c.name, c.field, addForeignKeyCall(t.name, c.name), migrationModule(t), addForeignKeyMigration(t.name, c.name))
 				}
 			}
 			if len(have) > 0 && !added[c] && c.belongsTo != "" {
@@ -808,8 +811,8 @@ func migrate(ctx context.Context, db *sql.DB, d dialect, tables []*table, url st
 				}
 				if len(colFKs) == 0 {
 					if !d.altersConstraints() {
-						return nil, fmt.Errorf("table %s already has column %s without a foreign key to %s, which SQLite cannot add with ALTER TABLE; add the step %s to db.Migrate, as in %s, and start again.",
-							t.name, c.name, c.belongsTo, addForeignKeyCall(t.name, c.name), addForeignKeyMigration(t.name, c.name))
+						return nil, fmt.Errorf("table %s already has column %s without a foreign key to %s, which SQLite cannot add with ALTER TABLE; add the step %s to the db.Migrate of module %s, after its migrations, since every module's migrations run as one list in the order app/modules.go lists them, as in %s, and start again.",
+							t.name, c.name, c.belongsTo, addForeignKeyCall(t.name, c.name), migrationModule(t), addForeignKeyMigration(t.name, c.name))
 					}
 					whereDangling := " WHERE " + d.quote(c.name) + " IS NOT NULL AND " + d.quote(c.name) + " NOT IN (SELECT " + d.quote("id") + " FROM " + d.quote(c.belongsTo) + ")"
 					var bad int

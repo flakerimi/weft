@@ -250,7 +250,7 @@ func TestExplicitMigrationsAllEngines(t *testing.T) {
 				data.NewStore[migNewNote](db, "mig_notes")
 			}})
 			errOrder := appOrder.Start(ctx)
-			wantOrder := `migration "2026_01_rename_and_drop_columns" ran before "2026_02_rename_and_drop_tables" on this database; keep db.Migrate in the order they ran.`
+			wantOrder := `migration "2026_02_rename_and_drop_tables" (module v2) is listed before "2026_01_rename_and_drop_columns" (module v2), which ran first on this database; every module's migrations run as one list, in the order app/modules.go lists the modules, so keep that order: add a new migration after the last that ran, in its module or one listed later.`
 			if errOrder == nil || !strings.Contains(errOrder.Error(), wantOrder) {
 				t.Fatalf("Start with out-of-order migrations = %v, want %q", errOrder, wantOrder)
 			}

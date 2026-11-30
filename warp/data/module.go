@@ -102,6 +102,7 @@ type DB struct {
 	joins            map[string]*joinOwner  // the many_to_many join tables they need, by name
 	migrations       []Migration            // explicit migrations registered via db.Migrate
 	migNames         map[string]bool        // names of registered migrations
+	moduleOrder      []string               // the modules that made a store or a migration, in the order they registered
 	migClashReported map[string]bool        // deduplicates migration/store clash mistakes
 	started          bool                   // Migrate ran: no store may be made now
 	clock            func() time.Time
@@ -177,7 +178,9 @@ func (db *DB) handle() (*sql.DB, dialect) {
 
 // add records a store's table, or reports why it cannot be kept.
 func (db *DB) add(t *table) bool {
+	t.module = db.app.Module()
 	db.mu.Lock()
+	db.seeModule(t.module)
 	started, taken := db.started, db.names[t.name]
 	// Index names join the table and the column with _, which either may
 	// hold, so two stores can ask for one name. Tables and indexes share one
@@ -301,6 +304,7 @@ func (db *DB) open(ctx context.Context) error {
 	db.started = true
 	tables := slices.Clone(db.tables)
 	migrations := slices.Clone(db.migrations)
+	moduleOrder := slices.Clone(db.moduleOrder)
 	db.mu.Unlock()
 
 	if err := checkStartupRelations(tables); err != nil {
@@ -396,7 +400,7 @@ func (db *DB) open(ctx context.Context) error {
 		conn.Close()
 		return err
 	}
-	dropped, err := migrate(ctx, conn, d, tables, url)
+	dropped, err := migrate(ctx, conn, d, tables, url, func(t *table) string { return migrationModule(t, migrations, moduleOrder) })
 	if err != nil {
 		conn.Close()
 		return err
@@ -861,4 +865,12 @@ func Busy(err error) bool { return isUnavailable(err) }
 func isUnavailable(err error) bool {
 	var e *warp.Error
 	return errors.As(err, &e) && e.Status == http.StatusServiceUnavailable && e.Message == busyMessage
+}
+
+// seeModule records module in the order modules register, which is
+// app/modules.go's; db.mu is held.
+func (db *DB) seeModule(module string) {
+	if !slices.Contains(db.moduleOrder, module) {
+		db.moduleOrder = append(db.moduleOrder, module)
+	}
 }

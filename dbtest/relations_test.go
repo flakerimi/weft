@@ -525,7 +525,7 @@ func TestMigrateAddsBelongsToForeignKeyAllEngines(t *testing.T) {
 			data.NewStore[V3](db, "products")
 		}})
 		err := app3.Start(ctx)
-		want := `warp: module "data" could not migrate: table products has rows and gains belongs_to column brand_id, which is NOT NULL with no target id for the existing rows; make V3.BrandID a pointer (*int64), or start once with it a plain int64 not tagged belongs_to, fill it in, then tag it and add the step data.AddForeignKey("products", "brand_id") to db.Migrate, as in db.Migrate(data.Migration{Name: "products_brand_id_fkey", Steps: []data.Step{data.AddForeignKey("products", "brand_id")}}).`
+		want := `warp: module "data" could not migrate: table products has rows and gains belongs_to column brand_id, which is NOT NULL with no target id for the existing rows; make V3.BrandID a pointer (*int64), or start once with it a plain int64 not tagged belongs_to, fill it in, then tag it and add the step data.AddForeignKey("products", "brand_id") to the db.Migrate of module shop, after its migrations, since every module's migrations run as one list in the order app/modules.go lists them, as in db.Migrate(data.Migration{Name: "products_brand_id_fkey", Steps: []data.Step{data.AddForeignKey("products", "brand_id")}}).`
 		if err == nil || err.Error() != want {
 			t.Fatalf("Start V3 = %v\nwant %s", err, want)
 		}
@@ -580,7 +580,7 @@ func TestMigrateExistingColumnGainsBelongsToAllEngines(t *testing.T) {
 		}})
 		err := appDangling.Start(ctx)
 		if vars["DB_DRIVER"] == "sqlite" {
-			want := `warp: module "data" could not migrate: table products already has column brand_id without a foreign key to fbrands, which SQLite cannot add with ALTER TABLE; add the step data.AddForeignKey("products", "brand_id") to db.Migrate, as in db.Migrate(data.Migration{Name: "products_brand_id_fkey", Steps: []data.Step{data.AddForeignKey("products", "brand_id")}}), and start again.`
+			want := `warp: module "data" could not migrate: table products already has column brand_id without a foreign key to fbrands, which SQLite cannot add with ALTER TABLE; add the step data.AddForeignKey("products", "brand_id") to the db.Migrate of module shop, after its migrations, since every module's migrations run as one list in the order app/modules.go lists them, as in db.Migrate(data.Migration{Name: "products_brand_id_fkey", Steps: []data.Step{data.AddForeignKey("products", "brand_id")}}), and start again.`
 			if err == nil || err.Error() != want {
 				t.Fatalf("sqlite Start with existing column gaining belongs_to = %v\nwant %s", err, want)
 			}
