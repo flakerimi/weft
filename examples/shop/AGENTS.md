@@ -24,7 +24,7 @@ In a fresh clone `.weft/` is missing, and the Go module it holds with it: run `w
 | --- | --- |
 | `main.go`, `dist.go`, `dist_dev.go` | The server. `main.go` makes the `warp.App`, imports the SQLite driver and serves it; `dist.go` embeds `web/dist`; with `-tags dev` `dist_dev.go` embeds nothing |
 | `app/modules.go` | The one list of the app's modules: `middleware`, `data`, `mail`, `auth`, `products` |
-| `app/products/` | The products: the model, its five routes through `data.Resource`, and the story test |
+| `app/products/` | The products: the model, its six routes through `data.Resource`, and the story test |
 | `.env`, `.env.sample` | The settings; `.env` is not committed, `.env.sample` is and says what each one is |
 | `web/pages/` | One page per `.vue` file; its path is the route. `products/[id].vue` is built once and served for every id |
 | `web/components/` | The islands (`LoginForm`, `SetupForm`, `RegisterForm`, `ForgotForm`, `PasswordForm`, `AccountPanel`, `UsersPanel`, `ProductsTable`, `ProductView`, `SessionBar`) and `ShopHeader` |

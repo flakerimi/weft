@@ -54,7 +54,7 @@ component uses. Neither is counted in the rows below.
 | Container | 0.77 | — | 0.14 | 0.92 |
 | ContextMenu | 14.62 | — | 1.90 | 16.52 |
 | Cta | 2.70 | 0.69 | 1.79 | 4.49 |
-| DataTable | 40.50 | 0.70 | 5.69 | 46.19 |
+| DataTable | 40.49 | 0.70 | 5.69 | 46.18 |
 | DatePicker | 11.83 | 14.84 | 2.72 | 14.55 |
 | DateRangePicker | 25.75 | — | 2.73 | 28.47 |
 | Dialog | 8.07 | 0.70 | 2.27 | 10.34 |
@@ -118,7 +118,7 @@ component uses. Neither is counted in the rows below.
 | Tree | 3.95 | — | 0.74 | 4.69 |
 | WeftProvider | 0.98 | — | 0.27 | 1.25 |
 
-The five heaviest: DataTable (46.19 KB), EntityDialog (36.55 KB), DateRangePicker (28.47 KB), Combobox (25.05 KB), Select (22.70 KB).
+The five heaviest: DataTable (46.18 KB), EntityDialog (36.55 KB), DateRangePicker (28.47 KB), Combobox (25.05 KB), Select (22.70 KB).
 
 ## Tree-shaking
 

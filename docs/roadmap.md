@@ -103,14 +103,14 @@ What a newcomer meets first works, on every platform.
 - The login's open limits closed: a per-account count across addresses (done:
   A3).
 
-### 0.3.0: data beyond SQLite (W3)
+### 0.3.0: data beyond SQLite (W3, done)
 
 - PostgreSQL, then MySQL, behind the same `Store`, each tested in CI against a
-  real server.
-- Relations (`belongs_to`, `has_many`, `many_to_many`) and soft delete.
-- `weft db`: how the database differs from the app's records.
-- Migrations that can rename and drop, written out and reviewed, beside the
-  additive ones Warp makes itself.
+  real server (done).
+- Relations (`belongs_to`, `has_many`, `many_to_many`; custom `join=` table naming on `many_to_many` is deferred to a later release) and soft delete (done).
+- `weft db`: how the database differs from the app's records (done).
+- Migrations that can rename and drop (`db.Migrate`), written out and reviewed,
+  beside the additive ones Warp makes itself (done).
 
 ### 0.4.0: files and live data (W6)
 

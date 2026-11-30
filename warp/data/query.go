@@ -71,7 +71,7 @@ const (
 // listTag reads the data tag of the field f, whose column is c. The record's
 // own columns can always be sorted on.
 func (w *walker) listTag(c *column, f reflect.StructField) {
-	c.sort = c.auto
+	c.sort = c.auto && c.name != "deleted_at"
 	tag, ok := f.Tag.Lookup("data")
 	if !ok {
 		return
@@ -82,6 +82,18 @@ func (w *walker) listTag(c *column, f reflect.StructField) {
 			// The API sends bytes as base64, so no value from it compares.
 			w.fail("%s is tagged data:%q, and bytes cannot be filtered, sorted or searched; remove the tag.", c.field, tag)
 			return
+		}
+		if target, ok := strings.CutPrefix(part, "belongs_to="); ok {
+			if f.Type != int64Type && f.Type != int64PtrType {
+				w.fail("%s is tagged data:%q, and belongs_to is for an int64 or *int64 id; use int64 or *int64.", c.field, tag)
+				continue
+			}
+			if !tableName.MatchString(target) {
+				w.fail("%s is tagged data:%q, and %q is not a table name; use lower-case letters, digits and _, such as %s.", c.field, tag, target, suggestTable(target))
+				continue
+			}
+			c.belongsTo = target
+			continue
 		}
 		switch part {
 		case "":
@@ -95,6 +107,17 @@ func (w *walker) listTag(c *column, f reflect.StructField) {
 				continue
 			}
 			c.search = true
+		case "title":
+			if f.Type.Kind() != reflect.String {
+				w.fail("%s is tagged data:%q, and title is for text; tag a string field data:\"title\".", c.field, tag)
+				continue
+			}
+			if w.titleOwner != nil {
+				w.fail("%s and %s are both tagged data:\"title\"; tag at most one string field data:\"title\".", w.titleOwner.field, c.field)
+				continue
+			}
+			c.title = true
+			w.titleOwner = c
 		default:
 			w.fail("%s is tagged data:%q, and %s is none of sort, filter and search; use those, comma-separated.", c.field, tag, part)
 		}
@@ -197,6 +220,9 @@ func (t *table) list(d dialect, q Query) (*listing, error) {
 	}
 
 	where := ""
+	if t.soft {
+		conds = append([]string{d.quote("deleted_at") + " IS NULL"}, conds...)
+	}
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}
@@ -304,5 +330,18 @@ func (s *Store[T]) List(ctx context.Context, q Query) (List[T], error) {
 		}
 		out.Items = append(out.Items, v)
 	}
-	return out, unavailable(ctx, d, rows.Err())
+	if err := rows.Err(); err != nil {
+		return out, unavailable(ctx, d, err)
+	}
+	rows.Close()
+	if len(out.Items) > 0 && (len(s.t.belongsTo) > 0 || len(s.t.manyToMany) > 0 || len(s.t.hasMany) > 0) {
+		rvs := make([]reflect.Value, len(out.Items))
+		for i := range out.Items {
+			rvs[i] = reflect.ValueOf(&out.Items[i]).Elem()
+		}
+		if err := s.t.loadRelations(ctx, s.db, conn, d, rvs); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }

@@ -276,7 +276,8 @@ func TestBundleScript(t *testing.T) {
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("bundle.sh: %v\n%s", err, b)
 	}
-	for _, p := range []string{"weft/packages/ui/dist/weft.css", "weft/go/go.mod.bundle", "weft/go/warp/serve.go", "weft/catalog/components.json", ".weft-bundle"} {
+	// warp/data imports internal/datahook, so an app's replace needs it too.
+	for _, p := range []string{"weft/packages/ui/dist/weft.css", "weft/go/go.mod.bundle", "weft/go/warp/serve.go", "weft/go/internal/datahook/datahook.go", "weft/catalog/components.json", ".weft-bundle"} {
 		if !exists(t, filepath.Join(out, p)) {
 			t.Errorf("%s is missing", p)
 		}

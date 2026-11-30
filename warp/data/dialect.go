@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	neturl "net/url"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -23,12 +24,16 @@ type dialect interface {
 	placeholder(n int) string
 	// quote writes name as a quoted identifier.
 	quote(name string) string
-	// columnType is the column type a field of kind k is kept in.
-	columnType(k kind) string
-	// zero is the literal default of a NOT NULL column of kind k.
-	zero(k kind) string
+	// columnType is the column type a field is kept in.
+	columnType(c *column) string
+	// columnCollate is the collation clause a column definition adds, or "".
+	columnCollate(c *column) string
+	// zero is the literal default of a NOT NULL column.
+	zero(c *column) string
 	// idColumn is the type and constraints of the id column.
 	idColumn() string
+	// tableOptions is the clause appended to CREATE TABLE, or "".
+	tableOptions() string
 	// timeValue is how a time is written; scanTime reads it back, in UTC.
 	timeValue(t time.Time) any
 	scanTime(src any) (time.Time, error)
@@ -41,6 +46,14 @@ type dialect interface {
 	// madeIndexes lists the names of the indexes on table that were made by
 	// CREATE INDEX, not by a constraint of the table's own.
 	madeIndexes(ctx context.Context, q querier, table string) ([]string, error)
+	// hasUniquePair reports whether table has a non-partial unique index or
+	// constraint covering exactly (colA, colB).
+	hasUniquePair(ctx context.Context, q querier, table, colA, colB string) (bool, error)
+	// foreignKeys reads the foreign keys on table, keyed by column name.
+	foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error)
+	// foreignKeyViolation reports whether err is a foreign-key constraint
+	// violation from the database engine.
+	foreignKeyViolation(err error) bool
 	// uniqueColumn reports the column of table whose unique index err
 	// violates.
 	uniqueColumn(err error, table string) (string, bool)
@@ -57,9 +70,10 @@ type dialect interface {
 	outsideTx(ctx context.Context, conn *sql.Conn) bool
 	// dsn is the driver's name for url with the settings every connection
 	// needs, the database's file (none for memory), whether the database
-	// lives in memory, where one connection must hold it, and a sentence for
-	// each setting of url's that Warp's replaced.
-	dsn(url string) (dsn, file string, memory bool, notes []string)
+	// lives in memory, where one connection must hold it, a sentence for
+	// each setting of url's that Warp's replaced, and an error when url
+	// cannot be parsed.
+	dsn(url string) (dsn, file string, memory bool, notes []string, err error)
 	// readOnly reports whether url opens the database for reading alone.
 	readOnly(url string) bool
 	// cannotWrite reports whether err says the database cannot be written.
@@ -73,14 +87,127 @@ type dialect interface {
 	// containsText is the value contains takes for the text s, every wildcard
 	// in s escaped so that it is taken literally.
 	containsText(s string) string
+	// supportsReturning reports whether INSERT/UPDATE ... RETURNING is
+	// supported.
+	supportsReturning() bool
+	// supportsPartialUniqueIndex reports whether CREATE UNIQUE INDEX IF NOT
+	// EXISTS and partial unique indexes (WHERE deleted_at IS NULL) are
+	// supported.
+	supportsPartialUniqueIndex() bool
+	// migrateLock serialises concurrent startup migrations on db and returns
+	// a function to release any session lock held outside tx.
+	migrateLock(ctx context.Context, db *sql.DB, tx *sql.Tx) (unlock func(), err error)
+	// dropIndexSQL is the statement that drops the index named name on table.
+	dropIndexSQL(table, name string) string
+	// forUpdate is the row-locking clause appended to a SELECT inside a
+	// transaction (e.g. " FOR UPDATE" on PostgreSQL and MySQL, "" on SQLite).
+	forUpdate() string
+	// forShare is the shared row-locking clause appended to a SELECT inside a
+	// transaction (e.g. " FOR SHARE" on PostgreSQL and MySQL, "" on SQLite).
+	forShare() string
+	// addForeignKey makes column of table reference target (id) ON DELETE
+	// RESTRICT, in the transaction q, keeping the table's rows, indexes and
+	// other constraints; where ALTER TABLE cannot (altersConstraints), it
+	// rebuilds the table, which needs a connection whose foreign keys are off.
+	addForeignKey(ctx context.Context, q querier, table, column, target string) error
+	// altersConstraints reports whether ALTER TABLE can add or change a
+	// column's foreign key or NOT NULL; false on SQLite, whose table must be
+	// rebuilt for that.
+	altersConstraints() bool
+	// setForeignKeys turns the checking of foreign keys on conn on or off,
+	// outside any transaction; nothing where no rebuild needs it.
+	setForeignKeys(ctx context.Context, conn *sql.Conn, on bool) error
+	// brokenForeignKey names the first row in the database, in q, whose
+	// foreign key points at no record ("row 7 of products, whose foreign key
+	// to categories points at no record"), or is "" when there is none; it
+	// is asked after a migration that ran with the foreign keys off.
+	brokenForeignKey(ctx context.Context, q querier) (string, error)
+	// inlineReferences reports whether a column's definition carries its
+	// REFERENCES clause; false where the table needs a FOREIGN KEY of its own
+	// (MySQL ignores one in a column).
+	inlineReferences() bool
+	// softColumns are the columns a SoftRecord's table has besides its
+	// fields (MySQL's deleted_flag, which its unique indexes cover).
+	softColumns() []namedColumn
+	// typeMatches reports whether the column the database has, info, holds
+	// what c needs.
+	typeMatches(c *column, info columnInfo) bool
+	// columnRefusal is why the store cannot keep c in the column info of t,
+	// or nil: another type, or what else the engine needs of the column.
+	columnRefusal(t *table, c *column, info columnInfo) error
+	// collationDiff says what the database has and what c needs when the
+	// column info compares text otherwise than the store does.
+	collationDiff(c *column, info columnInfo) (database, model string, differs bool)
+	// renameTableSQL renames the table from to.
+	renameTableSQL(from, to string) string
+	// ddlInTransaction reports whether a transaction holds DDL; false where
+	// each statement commits (MySQL), so a migration records every step.
+	ddlInTransaction() bool
+	// dropForeignKeyClause is the ALTER TABLE clause dropping the foreign
+	// key named name.
+	dropForeignKeyClause(name string) string
+	// rowidColumn reports whether the column info, one of pkCount primary
+	// key columns, is filled by the engine with no default (SQLite's lone
+	// INTEGER PRIMARY KEY).
+	rowidColumn(info columnInfo, pkCount int) bool
+	// dropNotNullSQL lets the column col of table, declared decl, be NULL.
+	dropNotNullSQL(table, col, decl string, info columnInfo) string
+	// columnNote is what advice that defines the column info anew must add,
+	// or "".
+	columnNote(info columnInfo) string
+	// setDefaultSQL gives the column col of table, whose type is base (upper
+	// case, no size), the zero of its type as its default; ok is false for a
+	// type with none.
+	setDefaultSQL(table, col, base, decl string, info columnInfo) (sql string, ok bool)
+	// readOnlyTx reports whether Diff reads in a read-only transaction; false
+	// on SQLite, whose read-only connection needs none.
+	readOnlyTx() bool
+	// joinTableSQL makes the many_to_many join table jt of colA, pointing at
+	// tableA, and colB, at tableB.
+	joinTableSQL(jt, colA, tableA, colB, tableB string) string
+	// rebuildBlockers names what reads table and would break the rebuild
+	// addForeignKey makes of it ("view cheap_products"), in q; none where it
+	// alters the table in place.
+	rebuildBlockers(ctx context.Context, q querier, table string) ([]string, error)
+}
+
+// namedColumn is a column's name and its definition.
+type namedColumn struct{ name, def string }
+
+// typeRefusal is the refusal of a column the database has as another type
+// than the one c needs, want.
+func typeRefusal(t *table, c *column, info columnInfo, want string) error {
+	shown := info.typ
+	if info.rawType != "" {
+		shown = info.rawType
+	}
+	return fmt.Errorf("table %s has column %s as %s, and %s needs %s; change the field back, or alter the column yourself, since Warp never changes or drops a column.",
+		t.name, c.name, shown, c.field, want)
+}
+
+// referencingJoinTableSQL is a join table whose columns carry their
+// REFERENCES, as SQLite and PostgreSQL write it.
+func referencingJoinTableSQL(d dialect, jt, colA, tableA, colB, tableB string) string {
+	typ := d.columnType(&column{kind: kindInteger})
+	return "CREATE TABLE IF NOT EXISTS " + d.quote(jt) + " (" +
+		d.quote(colA) + " " + typ + " NOT NULL REFERENCES " + d.quote(tableA) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
+		d.quote(colB) + " " + typ + " NOT NULL REFERENCES " + d.quote(tableB) + " (" + d.quote("id") + ") ON DELETE CASCADE, " +
+		"UNIQUE (" + d.quote(colA) + ", " + d.quote(colB) + ")" +
+		")"
 }
 
 // columnInfo is what the database says of one column.
 type columnInfo struct {
-	typ     string // the declared type
-	notNull bool
-	dflt    bool // it has a default
-	pk      bool // it is part of the primary key
+	typ       string // the declared type
+	rawType   string // the engine's specific type (e.g. VARCHAR(255) vs LONGTEXT on MySQL)
+	declared  string // the verbatim COLUMN_TYPE as information_schema gives it on MySQL
+	charset   string // the column's character set on MySQL
+	collation string // the column's collation on engines that track it per column
+	comment   string // the column's comment on MySQL
+	notNull   bool
+	dflt      bool // it has a default
+	pk        bool // it is part of the primary key
+	unique    bool // it has a unique index or constraint outside the primary key
 }
 
 // indexInfo is what the database says of one index.
@@ -90,6 +217,14 @@ type indexInfo struct {
 	columns         []string // in order; "" for an expression
 }
 
+// foreignKeyInfo is what the database says of one single-column foreign key.
+type foreignKeyInfo struct {
+	name     string // constraint name ("" on SQLite)
+	target   string // referenced table name
+	column   string // referenced column name ("id" when empty on SQLite)
+	onDelete string // upper-case delete rule: "RESTRICT", "NO ACTION", "CASCADE", "SET NULL", "SET DEFAULT"
+}
+
 // sqlite is the dialect of SQLite.
 type sqlite struct{}
 
@@ -97,8 +232,8 @@ func (sqlite) placeholder(int) string { return "?" }
 
 func (sqlite) quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
-func (sqlite) columnType(k kind) string {
-	switch k {
+func (sqlite) columnType(c *column) string {
+	switch c.kind {
 	case kindInteger, kindBool:
 		return "INTEGER"
 	case kindReal:
@@ -109,8 +244,10 @@ func (sqlite) columnType(k kind) string {
 	return "TEXT" // text and times
 }
 
-func (d sqlite) zero(k kind) string {
-	switch k {
+func (sqlite) columnCollate(*column) string { return "" }
+
+func (d sqlite) zero(c *column) string {
+	switch c.kind {
 	case kindInteger, kindBool, kindReal:
 		return "0"
 	case kindBlob:
@@ -123,11 +260,15 @@ func (d sqlite) zero(k kind) string {
 
 func (sqlite) idColumn() string { return "INTEGER PRIMARY KEY AUTOINCREMENT" }
 
+func (sqlite) tableOptions() string { return "" }
+
 // timeLayout is RFC 3339 with all nine digits of the nanoseconds, so that
 // every time has one width and the text sorts as the times do.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
-func (sqlite) timeValue(t time.Time) any { return t.UTC().Format(timeLayout) }
+func (sqlite) timeValue(t time.Time) any {
+	return t.UTC().Truncate(time.Microsecond).Format(timeLayout)
+}
 
 func (sqlite) scanTime(src any) (time.Time, error) {
 	var s string
@@ -181,6 +322,95 @@ func (sqlite) madeIndexes(ctx context.Context, q querier, table string) ([]strin
 		names = append(names, name)
 	}
 	return names, rows.Err()
+}
+
+func (d sqlite) hasUniquePair(ctx context.Context, q querier, table, colA, colB string) (bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT "name" FROM pragma_index_list(?) WHERE "unique" = 1 AND "partial" = 0`, table)
+	if err != nil {
+		return false, err
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return false, err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	for _, name := range names {
+		crows, err := q.QueryContext(ctx, `SELECT COALESCE("name", '') FROM pragma_index_info(?) ORDER BY "seqno"`, name)
+		if err != nil {
+			return false, err
+		}
+		var cols []string
+		for crows.Next() {
+			var c string
+			if err := crows.Scan(&c); err != nil {
+				crows.Close()
+				return false, err
+			}
+			cols = append(cols, c)
+		}
+		if err := crows.Err(); err != nil {
+			crows.Close()
+			return false, err
+		}
+		crows.Close()
+		if slices.Equal(cols, []string{colA, colB}) || slices.Equal(cols, []string{colB, colA}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (sqlite) foreignKeys(ctx context.Context, q querier, table string) (map[string][]foreignKeyInfo, error) {
+	rows, err := q.QueryContext(ctx, `SELECT "from", "table", COALESCE("to", ''), COALESCE("on_delete", 'NO ACTION') FROM pragma_foreign_key_list(?) ORDER BY "id", "seq"`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	fks := map[string][]foreignKeyInfo{}
+	for rows.Next() {
+		var from, target, to, onDelete string
+		if err := rows.Scan(&from, &target, &to, &onDelete); err != nil {
+			return nil, err
+		}
+		if to == "" {
+			to = "id"
+		}
+		onDelete = strings.ToUpper(strings.TrimSpace(onDelete))
+		if onDelete == "" {
+			onDelete = "NO ACTION"
+		}
+		fks[from] = append(fks[from], foreignKeyInfo{
+			target:   target,
+			column:   to,
+			onDelete: onDelete,
+		})
+	}
+	return fks, rows.Err()
+}
+
+func (sqlite) foreignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) {
+		switch coded.Code() {
+		case 787:
+			return true
+		case 1811:
+			return strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
+		}
+	}
+	return strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
 }
 
 func (sqlite) index(ctx context.Context, q querier, name string) (indexInfo, bool, error) {
@@ -616,7 +846,7 @@ func (sqlite) probeWrite(ctx context.Context, q querier) error {
 	return err
 }
 
-func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string) {
+func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string, err error) {
 	path, query, _ := strings.Cut(url, "?")
 	var kept []string
 	wait := busyTimeout
@@ -664,7 +894,7 @@ func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string) {
 	dsn = path + "?" + strings.Join(kept, "&")
 	values := "&" + query + "&"
 	if path == ":memory:" || path == "file::memory:" || path == "file:" || path == "" || strings.Contains(values, "&mode=memory&") {
-		return dsn, "", true, notes
+		return dsn, "", true, notes, nil
 	}
 	if rest, ok := strings.CutPrefix(path, "file:"); ok { // a URI, percent-escaped
 		path = strings.TrimPrefix(rest, "//") // file:///srv/app.db has no host
@@ -673,7 +903,72 @@ func (sqlite) dsn(url string) (dsn, file string, memory bool, notes []string) {
 		}
 		path = uriFile(path, runtime.GOOS == "windows")
 	}
-	return dsn, path, false, notes
+	return dsn, path, false, notes, nil
+}
+
+// readOnlyDSN builds an SQLite DSN for read-only schema inspection (db.Diff and
+// weft db) without _journal_mode, _txlock, or _foreign_keys so opening an
+// existing database never modifies its journal header or creates -wal/-shm
+// files on a DELETE-mode database.
+func (sqlite) readOnlyDSN(url string) (dsn, file string, memory bool) {
+	path, query, _ := strings.Cut(url, "?")
+	var kept []string
+	wait := busyTimeout
+	for part := range strings.SplitSeq(query, "&") {
+		if part == "" {
+			continue
+		}
+		key, value, _ := strings.Cut(part, "=")
+		if unescaped, err := neturl.QueryUnescape(key); err == nil {
+			key = unescaped
+		}
+		if unescaped, err := neturl.QueryUnescape(value); err == nil {
+			value = unescaped
+		}
+		if _, ok := ownSettings[key]; ok || strings.EqualFold(key, "_txlock") || strings.EqualFold(key, "immutable") {
+			continue
+		}
+		if strings.EqualFold(key, "mode") {
+			if strings.EqualFold(value, "memory") {
+				kept = append(kept, "mode=memory")
+			}
+			continue
+		}
+		given, isBusy := value, slices.Contains(busyKeys, key)
+		if key == "_pragma" {
+			given, isBusy = pragmaBusy(value)
+			if !isBusy {
+				low := strings.ToLower(value)
+				if strings.Contains(low, "journal_mode") || strings.Contains(low, "locking_mode") || strings.Contains(low, "foreign_keys") {
+					continue
+				}
+			}
+		}
+		if isBusy {
+			if n, ok := waitOf(given); ok {
+				wait = max(wait, min(n, maxBusyTimeout))
+			}
+			continue
+		}
+		kept = append(kept, part)
+	}
+	values := "&" + query + "&"
+	if path == ":memory:" || path == "file::memory:" || path == "file:" || path == "" || strings.Contains(values, "&mode=memory&") {
+		kept = append(kept, "_busy_timeout="+strconv.Itoa(wait))
+		return path + "?" + strings.Join(kept, "&"), "", true
+	}
+	filePath := path
+	if rest, ok := strings.CutPrefix(path, "file:"); ok {
+		filePath = strings.TrimPrefix(rest, "//")
+		if unescaped, err := neturl.PathUnescape(filePath); err == nil {
+			filePath = unescaped
+		}
+		filePath = uriFile(filePath, runtime.GOOS == "windows")
+	} else {
+		path = "file:" + path
+	}
+	kept = append([]string{"mode=ro", "_busy_timeout=" + strconv.Itoa(wait)}, kept...)
+	return path + "?" + strings.Join(kept, "&"), filePath, false
 }
 
 // uriFile is the file a file: URI's path names. On Windows SQLite reads a
@@ -697,3 +992,248 @@ func (d sqlite) contains(name string, n int) string {
 var likeEscapes = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 func (sqlite) containsText(s string) string { return "%" + likeEscapes.Replace(s) + "%" }
+
+func (sqlite) supportsReturning() bool { return true }
+
+func (sqlite) supportsPartialUniqueIndex() bool { return true }
+
+func (sqlite) migrateLock(context.Context, *sql.DB, *sql.Tx) (func(), error) {
+	return func() {}, nil
+}
+
+func (d sqlite) dropIndexSQL(_, name string) string { return "DROP INDEX " + d.quote(name) }
+
+func (sqlite) forUpdate() string { return "" }
+
+func (sqlite) forShare() string { return "" }
+
+// addForeignKey rebuilds the table, as SQLite's ALTER TABLE page describes
+// for a change ALTER TABLE cannot make, on a connection whose foreign keys
+// are off: a table of a new name made from the table's own CREATE TABLE
+// with the foreign key added, the rows copied, the old table dropped, the
+// new one renamed to its name, its indexes and triggers made again, its
+// AUTOINCREMENT sequence kept, and then PRAGMA foreign_key_check on it.
+func (s sqlite) addForeignKey(ctx context.Context, q querier, table, column, target string) error {
+	var create string
+	if err := q.QueryRowContext(ctx, `SELECT "sql" FROM sqlite_master WHERE "type" = 'table' AND "name" = ?`, table).Scan(&create); err != nil {
+		return err
+	}
+	open, end := strings.Index(create, "("), strings.LastIndex(create, ")")
+	if open < 0 || end < open {
+		return fmt.Errorf("SQLite gives table %s the definition %q, which has no column list", table, create)
+	}
+	readAll := func(query string, args ...any) ([]string, error) {
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+		return out, rows.Err()
+	}
+	// The indexes and triggers go with the table when it is dropped.
+	again, err := readAll(`SELECT "sql" FROM sqlite_master WHERE "tbl_name" = ? AND "type" IN ('index', 'trigger') AND "sql" IS NOT NULL ORDER BY "type", "name"`, table)
+	if err != nil {
+		return err
+	}
+	// The stored columns, in order: a generated one is not copied.
+	cols, err := readAll(`SELECT "name" FROM pragma_table_xinfo(?) WHERE "hidden" = 0 ORDER BY "cid"`, table)
+	if err != nil {
+		return err
+	}
+	var seq sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT "seq" FROM sqlite_sequence WHERE "name" = ?`, table).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "no such table") {
+		return err
+	}
+	list := make([]string, len(cols))
+	for i, c := range cols {
+		list[i] = s.quote(c)
+	}
+	names := strings.Join(list, ", ")
+	rebuilt := "_warp_rebuild_" + table
+	steps := []string{
+		"CREATE TABLE " + s.quote(rebuilt) + " " + create[open:end] + ", FOREIGN KEY (" + s.quote(column) + ") REFERENCES " + s.quote(target) + " (" + s.quote("id") + ") ON DELETE RESTRICT" + create[end:],
+		"INSERT INTO " + s.quote(rebuilt) + " (" + names + ") SELECT " + names + " FROM " + s.quote(table),
+		"DROP TABLE " + s.quote(table),
+		"ALTER TABLE " + s.quote(rebuilt) + " RENAME TO " + s.quote(table),
+	}
+	for _, st := range append(steps, again...) {
+		if _, err := q.ExecContext(ctx, st); err != nil {
+			return err
+		}
+	}
+	if seq.Valid {
+		if _, err := q.ExecContext(ctx, `UPDATE sqlite_sequence SET "seq" = max("seq", ?) WHERE "name" = ?`, seq.Int64, table); err != nil {
+			return err
+		}
+	}
+	rows, err := q.QueryContext(ctx, `SELECT "rowid", "parent" FROM pragma_foreign_key_check(?)`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		var rowid int64
+		var parent string
+		if err := rows.Scan(&rowid, &parent); err != nil {
+			return err
+		}
+		return fmt.Errorf("row %d of %s points at no record in %s", rowid, table, parent)
+	}
+	return rows.Err()
+}
+
+func (sqlite) altersConstraints() bool { return false }
+
+func (sqlite) inlineReferences() bool { return true }
+
+func (sqlite) softColumns() []namedColumn { return nil }
+
+func (s sqlite) typeMatches(c *column, info columnInfo) bool {
+	return strings.EqualFold(info.typ, s.columnType(c))
+}
+
+func (s sqlite) columnRefusal(t *table, c *column, info columnInfo) error {
+	if !s.typeMatches(c, info) {
+		return typeRefusal(t, c, info, s.columnType(c))
+	}
+	return nil
+}
+
+func (sqlite) collationDiff(*column, columnInfo) (string, string, bool) { return "", "", false }
+
+func (s sqlite) renameTableSQL(from, to string) string {
+	return "ALTER TABLE " + s.quote(from) + " RENAME TO " + s.quote(to)
+}
+
+func (sqlite) ddlInTransaction() bool { return true }
+
+func (s sqlite) dropForeignKeyClause(name string) string { return "DROP CONSTRAINT " + s.quote(name) }
+
+// rebuildBlockers asks SQLite itself. It renames the rebuilt table only once
+// the old one is dropped, and with legacy_alter_table off it refuses while a
+// view, or a trigger of another table, reads a table by that name (a trigger
+// on the table itself goes with it and is made again). So the rebuild's own
+// drop and rename are tried inside a savepoint that is always rolled back:
+// SQLite names the first object in the way ("error in view cheap: no such
+// table: main.products"), which is set aside in the same savepoint, and the
+// rename tried again, until it passes. Nothing is changed.
+func (s sqlite) rebuildBlockers(ctx context.Context, q querier, table string) (blockers []string, err error) {
+	var create string
+	if err := q.QueryRowContext(ctx, `SELECT "sql" FROM sqlite_master WHERE "type" = 'table' AND "name" = ?`, table).Scan(&create); err != nil {
+		return nil, err
+	}
+	open := strings.Index(create, "(")
+	if open < 0 {
+		return nil, fmt.Errorf("SQLite gives table %s the definition %q, which has no column list", table, create)
+	}
+	if _, err := q.ExecContext(ctx, `SAVEPOINT "warp_rebuild_probe"`); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_, rollbackErr := q.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO "warp_rebuild_probe"`)
+		_, releaseErr := q.ExecContext(context.WithoutCancel(ctx), `RELEASE "warp_rebuild_probe"`)
+		if err == nil {
+			err = errors.Join(rollbackErr, releaseErr)
+		}
+	}()
+	rebuilt := "_warp_rebuild_" + table
+	for _, st := range []string{
+		"CREATE TABLE " + s.quote(rebuilt) + " " + create[open:],
+		"DROP TABLE " + s.quote(table),
+	} {
+		if _, err := q.ExecContext(ctx, st); err != nil {
+			return nil, err
+		}
+	}
+	inTheWay := regexp.MustCompile(`error in (view|trigger) (.+?): `)
+	views, triggers := []string{}, []string{}
+	for {
+		_, err := q.ExecContext(ctx, "ALTER TABLE "+s.quote(rebuilt)+" RENAME TO "+s.quote(table))
+		if err == nil {
+			break
+		}
+		m := inTheWay.FindStringSubmatch(err.Error())
+		if m == nil || slices.Contains(views, m[2]) || slices.Contains(triggers, m[2]) {
+			return nil, err
+		}
+		if m[1] == "view" {
+			views = append(views, m[2])
+		} else {
+			triggers = append(triggers, m[2])
+		}
+		if _, err := q.ExecContext(ctx, "DROP "+strings.ToUpper(m[1])+" "+s.quote(m[2])); err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(views)
+	slices.Sort(triggers)
+	for _, v := range views {
+		blockers = append(blockers, "view "+v)
+	}
+	for _, tr := range triggers {
+		blockers = append(blockers, "trigger "+tr)
+	}
+	return blockers, nil
+}
+
+func (sqlite) rowidColumn(info columnInfo, pkCount int) bool {
+	return info.pk && pkCount == 1 && strings.EqualFold(info.typ, "INTEGER")
+}
+
+func (s sqlite) dropNotNullSQL(table, col, _ string, _ columnInfo) string {
+	return "ALTER TABLE " + s.quote(table) + " ALTER COLUMN " + s.quote(col) + " DROP NOT NULL"
+}
+
+func (sqlite) columnNote(columnInfo) string { return "" }
+
+// setDefaultSQL is never asked of SQLite, whose advice is to rebuild.
+func (sqlite) setDefaultSQL(_, _, _, _ string, _ columnInfo) (string, bool) { return "", false }
+
+func (sqlite) readOnlyTx() bool { return false }
+
+func (s sqlite) joinTableSQL(jt, colA, tableA, colB, tableB string) string {
+	return referencingJoinTableSQL(s, jt, colA, tableA, colB, tableB)
+}
+
+func (sqlite) setForeignKeys(ctx context.Context, conn *sql.Conn, on bool) error {
+	want := 0
+	if on {
+		want = 1
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = "+strconv.Itoa(want)); err != nil {
+		return err
+	}
+	var got int
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&got); err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("PRAGMA foreign_keys is %d, not %d", got, want)
+	}
+	return nil
+}
+
+func (sqlite) brokenForeignKey(ctx context.Context, q querier) (string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT "table", "rowid", "parent" FROM pragma_foreign_key_check`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return "", rows.Err()
+	}
+	var table, parent string
+	var rowid sql.NullInt64
+	if err := rows.Scan(&table, &rowid, &parent); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("row %d of %s, whose foreign key to %s points at no record", rowid.Int64, table, parent), nil
+}

@@ -1,8 +1,10 @@
 // Drives an app weft create made, with a products resource weft scaffold
 // wrote (weft scaffold product name:string:required:unique price:float:min=0
-// sale:float:nullable status:enum=draft,live:required), in a real browser (headless Chrome or
-// Chromium, over the DevTools protocol), as a person would: the setup link,
-// the table, New product, the record's page, Edit and Delete. It fails on the
+// sale:float:nullable status:enum=draft,live:required tags:many_to_many
+// launch_on:date ends_at:datetime user:belongs_to:nullable), in a real browser (headless Chrome or
+// Chromium, over the DevTools protocol, in America/New_York), as a person
+// would: the setup link, the table, New product, the record's page, Edit, a
+// datetime's edit undone and a cancelled one, and Delete. It fails on the
 // first step that does not show what it should. cmd/weft/scaffold_test.go
 // (TestScaffoldedPagesInBrowser) runs it against the built binary. The
 // driver is examples/shop/test/browser.mjs's.
@@ -106,6 +108,8 @@ const send = (method, params = {}) => new Promise((resolve, reject) => {
 await send('Runtime.enable')
 await send('Page.enable')
 await send('Network.enable')
+// A zone whose clocks go back an hour on 2026-11-01, so 1:30 AM comes twice.
+await send('Emulation.setTimezoneOverride', { timezoneId: 'America/New_York' })
 
 const helpers = `
   window.__t = {
@@ -154,6 +158,15 @@ async function type(expr, text) {
   await send('Input.insertText', { text })
   await evaluate(`(() => { const el = ${expr}; el.dispatchEvent(new Event('change', { bubbles: true })); el.blur(); return true })()`)
 }
+// press sends a key to the element expr names, as the keyboard would.
+const keyCodes = { ArrowUp: 38, ArrowDown: 40, Backspace: 8 }
+async function press(expr, key) {
+  if (!(await evaluate(`(() => { const el = ${expr}; if (!el) return false; el.focus(); return true })()`))) await fail(`nothing to press ${key} on: ${expr}`)
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: keyCodes[key], nativeVirtualKeyCode: keyCodes[key] })
+  }
+  await sleep(50)
+}
 async function click(expr) {
   if (!(await evaluate(`(() => { const el = ${expr}; if (!el) return false; el.click(); return true })()`))) await fail(`nothing to click: ${expr}`)
 }
@@ -170,19 +183,31 @@ await click(`__t.button('Set up the owner')`)
 await waitFor('the front page after setup', `location.pathname === '/'`)
 
 step('the products table, empty')
+await evaluate(`fetch('/api/tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Lighting' }) }).then((r) => r.json())`)
 await go(`${base}/products`)
 await waitFor('the table', `__t.live('ProductsTable') && __t.text().includes('No products')`)
 await shot('products-empty')
 
-step('New product: Lamp, 30, live')
+// The owner has no name after setup: a user is shown by email then.
+const ownerEmail = await evaluate(`fetch('/api/auth/me').then((r) => r.json()).then((u) => u.name === '' && u.email)`)
+if (!ownerEmail) await fail('the owner has a name, or /api/auth/me did not answer')
+
+step('New product: Lamp, 30, live, with tag Lighting, the owner its user')
 await click(`__t.button('New product')`)
 await waitFor('the dialog', `__t.dialog() && __t.byLabel('Name', __t.dialog())`)
 await sleep(200)
 await type(`__t.byLabel('Name', __t.dialog())`, 'Lamp')
 await type(`__t.byLabel('Price', __t.dialog())`, '30')
 await click(`[...__t.dialog().querySelectorAll('label')].find((l) => l.textContent.trim() === 'Live')`)
+await click(`__t.byLabel('Tags', __t.dialog())`)
+await waitFor('the tags list', `document.querySelector('[role=option]')?.textContent.includes('Lighting')`)
+await click(`[...document.querySelectorAll('[role=option]')].find((o) => o.textContent.includes('Lighting'))`)
+await click(`__t.byLabel('Tags', __t.dialog())`)
+await click(`__t.byLabel('User', __t.dialog())`)
+await waitFor('the users list', `[...document.querySelectorAll('[role=option]')].some((o) => o.textContent.includes('${ownerEmail}'))`)
+await click(`[...document.querySelectorAll('[role=option]')].find((o) => o.textContent.includes('${ownerEmail}'))`)
 await click(submitIn)
-await waitFor('Lamp in the table', `!__t.dialog() && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp')`)
+await waitFor('Lamp in the table, its user by email', `!__t.dialog() && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp') && __t.text().includes('${ownerEmail}')`)
 await shot('products-lamp')
 
 step('a second Lamp is refused on the name field')
@@ -201,19 +226,71 @@ await waitFor('nothing found', `__t.text().includes('No products')`)
 await type(`document.querySelector('input[type=search]')`, 'lam')
 await waitFor('Lamp found', `[...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp')`)
 
-step('Edit Lamp: price 42')
+step('Edit Lamp: price 42, keeping its tags without resending tag_ids')
 // The row's actions are named for their row; their text stays Edit and Delete.
 if (!(await evaluate(`__t.button('Edit Lamp')?.textContent.includes('Edit')`))) await fail('the Edit button is not named Edit Lamp, or does not say Edit')
+const reqCountBeforeEdit = requests.length
 await click(`__t.button('Edit Lamp')`)
 await waitFor('the edit dialog', `__t.dialog() && __t.byLabel('Price', __t.dialog())`)
 await sleep(200)
 await type(`__t.byLabel('Price', __t.dialog())`, '42')
 await click(submitIn)
 await waitFor('the new price', `!__t.dialog() && __t.text().includes((42).toLocaleString()) && !__t.text().includes('30')`)
+const patchReq = requests.slice(reqCountBeforeEdit).find((r) => r.method === 'PATCH' && r.url.includes('/api/products/'))
+if (!patchReq || patchReq.body.includes('tag_ids')) await fail(`expected PATCH /api/products/:id without tag_ids, got: ${JSON.stringify(patchReq)}`)
+
+// Codex's two cases, on a datetime the server keeps to the millisecond, in
+// the second 1:30 AM of the night the clocks go back.
+step('an edit undone on the minute keeps the stored instant, seconds and occurrence')
+if (!(await evaluate(`Intl.DateTimeFormat().resolvedOptions().timeZone`)).includes('New_York')) await fail('the browser is not in America/New_York')
+const stored = '2026-11-01T06:30:45.123Z'
+const lampId = await evaluate(`fetch('/api/products?q=Lamp').then((r) => r.json()).then((l) => l.items[0].id)`)
+const set = await evaluate(`fetch('/api/products/${lampId}', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ends_at: '${stored}' }) }).then((r) => r.status)`)
+if (set !== 200) await fail(`PATCH ends_at answered ${set}`)
+const endsAt = async () => evaluate(`fetch('/api/products/${lampId}').then((r) => r.json()).then((p) => p.ends_at)`)
+const sameInstant = (v) => typeof v === 'string' && Date.parse(v) === Date.parse(stored) && v.includes('06:30:45.123')
+await go(`${base}/products`)
+await waitFor('the table', `__t.live('ProductsTable') && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp')`)
+const minute = `__t.dialog().querySelector('.weft-input-time__segment[data-segment=minute]')`
+const timeShown = `[...__t.dialog().querySelectorAll('.weft-input-time__segment')].map((s) => s.textContent.trim()).join(' ')`
+await click(`__t.button('Edit Lamp')`)
+await waitFor('the edit dialog at 1:30 AM', `__t.dialog() && ${timeShown} === '1 30 AM'`)
+await sleep(200)
+await press(minute, 'ArrowUp')
+await waitFor('the minute up', `${timeShown} === '1 31 AM'`)
+await press(minute, 'ArrowDown')
+await waitFor('the minute back', `${timeShown} === '1 30 AM'`)
+const reqCountBeforeUndo = requests.length
+await type(`__t.byLabel('Price', __t.dialog())`, '43')
+await click(submitIn)
+await waitFor('the price 43', `!__t.dialog() && __t.text().includes((43).toLocaleString())`)
+const undoReq = requests.slice(reqCountBeforeUndo).find((r) => r.method === 'PATCH' && r.url.includes('/api/products/'))
+if (!undoReq || undoReq.body.includes('ends_at') || !undoReq.body.includes('price')) await fail(`expected PATCH /api/products/:id with the price and no ends_at, got: ${JSON.stringify(undoReq)}`)
+const afterUndo = await endsAt()
+if (!sameInstant(afterUndo)) await fail(`ends_at read back as ${afterUndo}, want ${stored}`)
+
+step('a cancelled edit of the minute leaves the stored time shown on reopening')
+await click(`__t.button('Edit Lamp')`)
+await waitFor('the edit dialog at 1:30 AM', `__t.dialog() && ${timeShown} === '1 30 AM'`)
+await sleep(200)
+await press(minute, 'Backspace')
+await press(minute, 'Backspace')
+await waitFor('the minute cleared', `${minute}.dataset.placeholder === 'true'`)
+await click(dialogButton('Cancel'))
+await waitFor('the dialog closed', `!__t.dialog()`)
+await click(`__t.button('Edit Lamp')`)
+await waitFor('the edit dialog', `__t.dialog() && ${minute}`)
+await sleep(500)
+const reopened = await evaluate(timeShown)
+if (reopened !== '1 30 AM') await fail(`the reopened dialog shows the time ${JSON.stringify(reopened)}, want 1 30 AM`)
+await click(dialogButton('Cancel'))
+await waitFor('the dialog closed', `!__t.dialog()`)
+const afterCancel = await endsAt()
+if (!sameInstant(afterCancel)) await fail(`ends_at read back as ${afterCancel} after a cancel, want ${stored}`)
 
 step("Lamp's page")
 await click(`[...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Lamp')`)
-await waitFor('the record page', `/^\\/products\\/[1-9][0-9]*$/.test(location.pathname) && __t.live('ProductView') && __t.text().includes('Price: 42')`)
+await waitFor('the record page with its tag', `/^\\/products\\/[1-9][0-9]*$/.test(location.pathname) && __t.live('ProductView') && __t.text().includes('Price: 43') && __t.text().includes('Tags: Lighting') && __t.text().includes('User: ${ownerEmail}')`)
 await shot('product-lamp')
 await go(`${base}/products/0x2a`)
 await waitFor('no record for an id that only looks like one', `__t.text().includes('No product has that id.')`)

@@ -301,13 +301,25 @@ func TestGalleryWithoutJavaScript(t *testing.T) {
 // HTML, its CSS inlined, any stylesheet it links, the loader and whatever the
 // page or its Early Hints preload; firstView): a component page at most 17 KB,
 // which is the 16 KB its HTML and CSS had before the loader (boot-*.js,
-// about 0.55 KB) was counted, and 1 KB for that;
+// about 0.55 KB) was counted, and 1 KB for that, except the pages in
+// pageBudgets;
 // the index at most 14 KB plus 300 B for each component it
 // shows, since every card draws a live example with its component's CSS
 // (see the Task 4 report: 14 KB alone cannot hold 76 live thumbnails).
 // Island chunks are reported, not budgeted. The gallery's islands load a
 // runtime of their own, so they do not grow the one the rest of the site
 // loads.
+// pageBudgets are the component pages whose first view may pass 17 KB, each
+// with its own limit and who allowed it.
+//
+// /components/data-table: 17664 B, allowed by the owner on 2026-11-30. Its
+// second example, the #<key>-field slot (examples/DataTable/field-slot.vue),
+// costs about 380 B, and the page had 348 B of its 17 KB left; at its
+// smallest the page is 17443 B.
+var pageBudgets = map[string]int{
+	"/components/data-table": 17664,
+}
+
 func TestGalleryBudgets(t *testing.T) {
 	d := dist(t)
 	var m builtFiles
@@ -342,7 +354,11 @@ func TestGalleryBudgets(t *testing.T) {
 			if size > largest {
 				largest, largestPath = size, p.Path
 			}
-			if size > 17*1024 {
+			if limit, ok := pageBudgets[p.Path]; ok {
+				if size > limit {
+					t.Errorf("%s's first view is %d B brotli, over its %d B", p.Path, size, limit)
+				}
+			} else if size > 17*1024 {
 				t.Errorf("%s's first view is %d B brotli, over 17 KB", p.Path, size)
 			}
 			if rt := runtimeOf(html); gallery == "" {

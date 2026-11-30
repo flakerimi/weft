@@ -31,7 +31,7 @@ Then read the guides as you need them:
 - [Warp, the Go side](guides/warp.md): the app, its modules, `.env`, a proxy, cross-site requests and tests.
 - [Typed routes](guides/routes.md): routes, their names and permissions, and their input.
 - [Validation and errors](guides/validation.md): the rules an input is checked by, and the one error shape.
-- [Data](guides/data.md): records in SQLite, and the five routes of a resource.
+- [Data](guides/data.md): records in SQLite, PostgreSQL or MySQL, their relations, and the routes of a resource.
 - [Login](guides/login.md): the owner, sessions, roles, API keys, and who is signed in, in Vue.
 - [Accounts](guides/accounts.md): invitations, sign-up and password reset.
 - [Mail](guides/mail.md): printed to the log, or sent over SMTP.

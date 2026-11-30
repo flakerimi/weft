@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -36,6 +37,12 @@ type Starter interface {
 // Stopper is a module with work to stop after the app has stopped serving.
 type Stopper interface {
 	Stop(ctx context.Context) error
+}
+
+// Differ is a module that compares its storage with the app's registered models
+// when WARP_DB_DIFF=1 is set, without migrating or starting.
+type Differ interface {
+	Diff(ctx context.Context, w io.Writer) (matched bool, err error)
 }
 
 // Route describes one registered route. Module is the name of the module

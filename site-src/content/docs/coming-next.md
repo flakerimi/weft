@@ -10,12 +10,11 @@ Check here whether something you want is built yet: this is what Weft's design p
 
 | Command | What it will do | Phase |
 | --- | --- | --- |
-| `weft db` | Show how the database differs from the app's records | W3 |
 | `weft check` | Run Weft's lint rules and type checks | 6 |
 | `weft mcp` | Serve the catalogue and `check` to agents over MCP | 6 |
 | `weft deploy` | Publish an app | 6b |
 
-The commands that make, run, build and upgrade an app, `weft scaffold`, `weft gen` and `weft routes`, and `weft catalog`, which prints the component catalogue, work today: see the [CLI reference](reference/cli.md).
+The commands that make, run, build and upgrade an app, `weft scaffold`, `weft gen`, `weft routes`, `weft db`, and `weft catalog`, which prints the component catalogue, work today: see the [CLI reference](reference/cli.md).
 
 ## App routes
 
@@ -29,11 +28,9 @@ A client-side router and `layouts/`, for an app whose pages the browser switches
 
 ## Data
 
-`warp/data` works today, with SQLite ([Data](guides/data.md)). Not yet, phase W3:
+`warp/data` works today across SQLite, PostgreSQL and MySQL, with `belongs_to`, `has_many` and `many_to_many` relations, `data.SoftRecord`, `db.Migrate` and `weft db` ([Data](guides/data.md)). Not yet, phase W3 widened:
 
-- PostgreSQL, then MySQL;
-- relations (`belongs_to`, `has_many`, `many_to_many`) and soft delete;
-- `weft db`.
+- an explicit `join=<table_name>` option when a model has more than one `many_to_many` relation to the same target table.
 
 ## Login and permissions
 

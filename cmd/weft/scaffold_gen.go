@@ -11,11 +11,13 @@ import (
 // resource is a scaffoldSpec with every name weft scaffold writes.
 type resource struct {
 	scaffoldSpec
-	Module      string // the app's module path
-	Type        string // Product
-	API         string // products, as weft gen names api.products
-	Table, View string // ProductsTable, ProductView
-	Auth        bool   // app/modules.go lists auth.Module(): the pages show by permission
+	Module       string            // the app's module path
+	Type         string            // Product
+	API          string            // products, as weft gen names api.products
+	Table, View  string            // ProductsTable, ProductView
+	Auth         bool              // app/modules.go lists auth.Module(): the pages show by permission
+	SeedOrder    []string          // target plurals in topological dependency order for story()
+	TargetBodies map[string]string // target plural -> Go literal for seeding a target record in story()
 }
 
 func newResource(s scaffoldSpec) *resource {
@@ -44,7 +46,7 @@ func (r *resource) usesTime() bool {
 
 func (r *resource) model() ([]byte, error) {
 	var b strings.Builder
-	b.WriteString(wrap("// ", fmt.Sprintf("Package %s keeps the %s: the model, kept in the %s table, and its five routes under /api/%s. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural), r.Plural, r.Plural)))
+	b.WriteString(wrap("// ", fmt.Sprintf("Package %s keeps the %s: the model, kept in the %s table, and its six routes under /api/%s. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural), r.Plural, r.Plural)))
 	fmt.Fprintf(&b, "package %s\n\n", r.Plural)
 	if r.usesTime() {
 		b.WriteString("import (\n\t\"time\"\n\n\t\"github.com/flakerimi/weft/warp/data\"\n)\n\n")
@@ -54,7 +56,14 @@ func (r *resource) model() ([]byte, error) {
 	b.WriteString(wrap("// ", fmt.Sprintf("%s is one %s. Its id and two times come from data.Record and are set by the store.", r.Type, human(r.Name))))
 	fmt.Fprintf(&b, "type %s struct {\n\tdata.Record\n", r.Type)
 	for _, f := range r.Fields {
-		fmt.Fprintf(&b, "\t%s %s `%s`\n", pascal(f.Name), f.goType(), f.tag())
+		fmt.Fprintf(&b, "\t%s %s `%s`\n", f.goName(), f.goType(), f.tag())
+		switch f.Type {
+		case "belongs_to":
+			fmt.Fprintf(&b, "\t%s *data.Ref `json:%q warp:\"readonly\"`\n", pascal(f.Name), f.Name+",omitempty")
+		case "many_to_many":
+			plural := pluralOf(singularOf(f.Name))
+			fmt.Fprintf(&b, "\t%s []data.Ref `json:%q warp:\"readonly\"`\n", pascal(plural), plural)
+		}
 	}
 	b.WriteString("}\n")
 	return format.Source([]byte(b.String()))
@@ -69,9 +78,9 @@ func (r *resource) routes() ([]byte, error) {
 	b.WriteString("\t\"github.com/flakerimi/weft/warp/data\"\n)\n\ntype module struct{}\n\n")
 	fmt.Fprintf(&b, "func (module) Name() string { return %q }\n\n", r.Plural)
 	if r.Auth {
-		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the five routes of the %[1]s, each behind its permission: %[2]s:read to list and show, %[2]s:create, %[2]s:edit and %[2]s:delete.", human(r.Plural), r.Plural)))
+		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the six routes of the %[1]s, each behind its permission: %[2]s:read to list, all and show, %[2]s:create, %[2]s:edit and %[2]s:delete.", human(r.Plural), r.Plural)))
 	} else {
-		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the five routes of the %s, open to anyone, since app/modules.go lists no login module.", human(r.Plural))))
+		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the six routes of the %s, open to anyone, since app/modules.go lists no login module.", human(r.Plural))))
 	}
 	fmt.Fprintf(&b, "func (module) Register(app *warp.App) error {\n\tstore := data.NewStore[%s](data.For(app), %q)\n", r.Type, r.Plural)
 	if r.Auth {
@@ -87,7 +96,10 @@ func (r *resource) routes() ([]byte, error) {
 func (r *resource) body(all [][3]sample, i int) string {
 	var parts []string
 	for k, f := range r.Fields {
-		parts = append(parts, fmt.Sprintf("%q: %s", f.Name, all[k][i].lit))
+		if f.Type == "has_many" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%q: %s", f.jsonName(), all[k][i].lit))
 	}
 	return "map[string]any{" + strings.Join(parts, ", ") + "}"
 }
@@ -103,20 +115,59 @@ func (r *resource) story() ([]byte, error) {
 	}
 	// The field the PATCH changes: the first whose third value differs from
 	// the first record's and, when unique, from the second's.
-	patch := 0
+	patch := -1
 	for k, f := range r.Fields {
+		if relationTypes[f.Type] {
+			continue
+		}
 		s := all[k]
 		if s[2].lit != s[0].lit && (!f.Unique || s[2].lit != s[1].lit) {
 			patch = k
 			break
 		}
 	}
+	if patch < 0 {
+		for k, f := range r.Fields {
+			if !relationTypes[f.Type] {
+				patch = k
+				break
+			}
+		}
+	}
+	if patch < 0 {
+		patch = 0
+	}
 	pf := r.Fields[patch]
 	usesTime := pf.Type == "date" || pf.Type == "datetime"
 	pkg, typ, api := r.Plural, r.Plural+"."+r.Type, "/api/"+r.Plural
 
+	seedTargets := r.SeedOrder
+	if len(seedTargets) == 0 {
+		seenSeed := map[string]bool{}
+		for _, f := range r.Fields {
+			switch f.Type {
+			case "belongs_to", "many_to_many":
+				target := f.targetTable()
+				if !seenSeed[target] {
+					seenSeed[target] = true
+					seedTargets = append(seedTargets, target)
+				}
+			}
+		}
+	}
+	for k, f := range r.Fields {
+		if f.Type == "belongs_to" {
+			target := f.targetTable()
+			v := "seed_" + target + ".ID"
+			for i := range all[k] {
+				all[k][i].lit = v
+			}
+		}
+	}
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "package %s_test\n\nimport (\n\t\"net/http\"\n\t\"path/filepath\"\n\t\"slices\"\n\t\"strconv\"\n\t\"testing\"\n", pkg)
+	fmt.Fprintf(&b, "package %s_test\n\nimport (\n", pkg)
+	b.WriteString("\t\"net/http\"\n\t\"path/filepath\"\n\t\"slices\"\n\t\"strconv\"\n\t\"testing\"\n")
 	if usesTime {
 		b.WriteString("\t\"time\"\n")
 	}
@@ -143,10 +194,34 @@ func (r *resource) story() ([]byte, error) {
 	if r.Auth {
 		b.WriteString("\tauthtest.Owner(t, c)\n")
 	}
+	for _, target := range seedTargets {
+		v := "seed_" + target
+		if target == "users" {
+			fmt.Fprintf(&b, "\t%s := data.Ref{ID: 1}\n", v)
+			continue
+		}
+		seedBody := r.TargetBodies[target]
+		if seedBody == "" {
+			seedBody = `map[string]any{"name": "alpha"}`
+		}
+		fmt.Fprintf(&b, "\tvar %s data.Ref\n", v)
+		fmt.Fprintf(&b, "\tc.Post(%q, %s).Want(http.StatusCreated).JSON(&%s)\n", "/api/"+target, seedBody, v)
+	}
 	fmt.Fprintf(&b, "\n\tvar first, second %s\n", typ)
 	fmt.Fprintf(&b, "\tc.Post(%q, %s).Want(http.StatusCreated).JSON(&first)\n", api, r.body(all, 0))
 	fmt.Fprintf(&b, "\tc.Post(%q, %s).Want(http.StatusCreated).JSON(&second)\n", api, r.body(all, 1))
-	b.WriteString("\tif first.ID == 0 || second.ID == 0 || first.ID == second.ID || first.CreatedAt.IsZero() {\n\t\tt.Fatalf(\"POST answered %+v and %+v\", first, second)\n\t}\n\n")
+	b.WriteString("\tif first.ID == 0 || second.ID == 0 || first.ID == second.ID || first.CreatedAt.IsZero() {\n\t\tt.Fatalf(\"POST answered %+v and %+v\", first, second)\n\t}\n")
+	for _, f := range r.Fields {
+		switch f.Type {
+		case "belongs_to":
+			target := f.targetTable()
+			refGo := pascal(f.Name)
+			fmt.Fprintf(&b, "\tif first.%s == nil || first.%s.ID != seed_%s.ID {\n\t\tt.Fatalf(\"first.%s = %%+v, want id %%d\", first.%s, seed_%s.ID)\n\t}\n", refGo, refGo, target, refGo, refGo, target)
+		case "has_many":
+			fmt.Fprintf(&b, "\tif first.%s == nil || len(first.%s) != 0 {\n\t\tt.Fatalf(\"first.%s = %%v, want []\", first.%s)\n\t}\n", f.goName(), f.goName(), f.goName(), f.goName())
+		}
+	}
+	b.WriteString("\n")
 
 	// The lists: by id both ways, then the first search field's and the
 	// first filter field's value of the second record.
@@ -162,7 +237,7 @@ func (r *resource) story() ([]byte, error) {
 	}
 	lists := []list{{"?sort=id", "[]int64{first.ID, second.ID}"}, {"?sort=-id", "[]int64{second.ID, first.ID}"}}
 	for k, f := range r.Fields {
-		if f.listTags() == "sort" || f.Type == "enum" || f.Type == "bool" {
+		if relationTypes[f.Type] || f.listTags() == "sort" || f.Type == "enum" || f.Type == "bool" {
 			continue
 		}
 		q := all[k][1].query
@@ -191,12 +266,22 @@ func (r *resource) story() ([]byte, error) {
 	fmt.Fprintf(&b, "\t} {\n\t\tvar l data.List[%s]\n\t\tc.Get(%q + tc.query).Want(http.StatusOK).JSON(&l)\n", typ, api)
 	fmt.Fprintf(&b, "\t\tif got := idsOf(l); !slices.Equal(got, tc.want) || l.Total != len(tc.want) {\n\t\t\tt.Errorf(\"GET %s%%s = %%v of %%d, want %%v\", tc.query, got, l.Total, tc.want)\n\t\t}\n\t}\n\n", api)
 
-	field := "changed." + pascal(pf.Name)
-	fmt.Fprintf(&b, "\t// Only %s changes.\n\tvar changed %s\n", pf.Name, typ)
-	fmt.Fprintf(&b, "\tc.Patch(%q+idOf(first), map[string]any{%q: %s}).Want(http.StatusOK).JSON(&changed)\n", api+"/", pf.Name, all[patch][2].lit)
-	fmt.Fprintf(&b, "\tif %s || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {\n\t\tt.Errorf(\"PATCH %s answered %%+v\", changed)\n\t}\n", all[patch][2].differs(field), pf.Name)
+	field := "changed." + pf.goName()
+	fmt.Fprintf(&b, "\t// Only %s changes.\n\tvar changed %s\n", pf.jsonName(), typ)
+	fmt.Fprintf(&b, "\tc.Patch(%q+idOf(first), map[string]any{%q: %s}).Want(http.StatusOK).JSON(&changed)\n", api+"/", pf.jsonName(), all[patch][2].lit)
+	fmt.Fprintf(&b, "\tif %s || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {\n\t\tt.Errorf(\"PATCH %s answered %%+v\", changed)\n\t}\n", all[patch][2].differs(field), pf.jsonName())
 	fmt.Fprintf(&b, "\tvar shown %s\n\tc.Get(%q + idOf(first)).Want(http.StatusOK).JSON(&shown)\n", typ, api+"/")
-	fmt.Fprintf(&b, "\tif %s {\n\t\tt.Errorf(\"GET after the PATCH = %%+v\", shown)\n\t}\n\n", all[patch][2].differs("shown."+pascal(pf.Name)))
+	fmt.Fprintf(&b, "\tif %s {\n\t\tt.Errorf(\"GET after the PATCH = %%+v\", shown)\n\t}\n", all[patch][2].differs("shown."+pf.goName()))
+	for _, f := range r.Fields {
+		if f.Type == "many_to_many" {
+			target := f.targetTable()
+			idsGo := f.goName()
+			refsGo := pascal(pluralOf(singularOf(f.Name)))
+			fmt.Fprintf(&b, "\tc.Patch(%q+idOf(first), map[string]any{%q: []int64{seed_%s.ID}}).Want(http.StatusOK).JSON(&changed)\n", api+"/", f.jsonName(), target)
+			fmt.Fprintf(&b, "\tif !slices.Equal(changed.%s, []int64{seed_%s.ID}) || len(changed.%s) != 1 || changed.%s[0].ID != seed_%s.ID {\n\t\tt.Errorf(\"PATCH %s answered %%+v\", changed)\n\t}\n", idsGo, target, refsGo, refsGo, target, f.jsonName())
+		}
+	}
+	b.WriteString("\n")
 
 	fmt.Fprintf(&b, "\tc.Delete(%q + idOf(second)).Want(http.StatusNoContent)\n", api+"/")
 	fmt.Fprintf(&b, "\tc.Get(%q + idOf(second)).Want(http.StatusNotFound)\n", api+"/")
@@ -208,7 +293,7 @@ func (r *resource) story() ([]byte, error) {
 		fmt.Fprintf(&b, "\t\t\"list\": anon.Get(%q),\n", api)
 		fmt.Fprintf(&b, "\t\t\"show\": anon.Get(%q + idOf(first)),\n", api+"/")
 		fmt.Fprintf(&b, "\t\t\"create\": anon.Post(%q, %s),\n", api, r.body(all, 1))
-		fmt.Fprintf(&b, "\t\t\"update\": anon.Patch(%q+idOf(first), map[string]any{%q: %s}),\n", api+"/", pf.Name, all[patch][0].lit)
+		fmt.Fprintf(&b, "\t\t\"update\": anon.Patch(%q+idOf(first), map[string]any{%q: %s}),\n", api+"/", pf.jsonName(), all[patch][0].lit)
 		fmt.Fprintf(&b, "\t\t\"remove\": anon.Delete(%q + idOf(first)),\n", api+"/")
 		b.WriteString("\t} {\n\t\tif e := r.Want(http.StatusUnauthorized).Error(); e.Code != \"unauthorized\" {\n\t\t\tt.Errorf(\"%s without a session: %+v\", name, e)\n\t\t}\n\t}\n")
 	}
@@ -243,20 +328,54 @@ func ts(s string) string {
 func (r *resource) tableVue() string {
 	label := r.labelField()
 	var columns, filters, fields []string
+	var relTargets []string
+	seenRelTarget := map[string]bool{}
+	hasM2M := false
 	used := map[string]bool{}
 	times := false // a column is a date or a datetime, written with wireTimeText
+	// A belongs_to warp/auth's users, named by name or email, which the
+	// session may or may not read.
+	var userField *scaffoldField
+	for i, f := range r.Fields {
+		if r.Auth && f.Type == "belongs_to" && f.targetTable() == "users" {
+			userField = &r.Fields[i]
+		}
+	}
 	if label == "id" {
 		columns = append(columns, "{ key: 'id', label: 'Id', sortable: true, rowHeader: true },")
 	}
 	for _, f := range r.Fields {
-		name := ts(f.Name)
+		if f.Type == "has_many" {
+			continue
+		}
+		if f.Type == "belongs_to" || f.Type == "many_to_many" {
+			target := f.targetTable()
+			if f.Type == "many_to_many" {
+				hasM2M = true
+			}
+			if target != "users" && !seenRelTarget[target] {
+				seenRelTarget[target] = true
+				relTargets = append(relTargets, target)
+			}
+		}
+		name := ts(f.jsonName())
 		lbl := ts(capital(human(f.Name)))
+		if f.Type == "many_to_many" {
+			// A list of ids, which EntityDialog draws only through its slot.
+			fields = append(fields, "{ name: "+name+", label: "+lbl+" },")
+			continue
+		}
 		cfg := "{ name: " + name + ", label: " + lbl
 		switch f.Type {
 		case "text":
 			cfg += ", control: 'textarea'"
 		case "int":
 			cfg += ", step: 1"
+		case "belongs_to":
+			target := f.targetTable()
+			if target != "users" {
+				cfg += ", control: 'select', items: " + camel(target) + "Options.value"
+			}
 		}
 		fields = append(fields, cfg+" },")
 		if f.Type == "text" {
@@ -267,6 +386,12 @@ func (r *resource) tableVue() string {
 		case "int", "float":
 			col += ", align: 'end', format: number"
 			used["number"] = true
+		case "belongs_to":
+			if userField != nil && f.Name == userField.Name {
+				col += ", format: (_, row) => userLabel(row." + f.jsonName() + ", row." + f.Name + "?.name)"
+			} else {
+				col += ", format: (_, row) => row." + f.Name + "?.name ?? ''"
+			}
 		case "date", "datetime":
 			col += ", format: (v) => wireTimeText(v, '" + f.Type + "')"
 			times = true
@@ -290,6 +415,10 @@ func (r *resource) tableVue() string {
 	var b strings.Builder
 	b.WriteString("<script setup vapor lang=\"ts\">\n")
 	b.WriteString(wrap("// ", fmt.Sprintf("An island on /%s: the %s from the server, searched, sorted, filtered and paged there, through DataTable, which makes, changes and deletes them in its dialog with the rules the server has. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural))))
+	mounts := len(relTargets) > 0 || userField != nil // asks the server once mounted
+	if mounts {
+		b.WriteString("import { computed, onMounted, ref } from 'vue'\n")
+	}
 	imports := "TableColumn"
 	if len(filters) > 0 {
 		imports = "DataTableFilter, EntityFieldConfig, TableColumn"
@@ -297,22 +426,69 @@ func (r *resource) tableVue() string {
 		imports = "EntityFieldConfig, TableColumn"
 	}
 	var values []string
+	if r.Auth && mounts {
+		values = append(values, "requireSession")
+	}
 	if r.Auth {
 		values = append(values, "sessionEnded")
 	}
 	if times {
-		values = append(values, "useDateFields", "wireTimeText")
+		values = append(values, "useDateFields")
+	}
+	if userField != nil {
+		values = append(values, "useSession")
+	}
+	if times {
+		values = append(values, "wireTimeText")
 	}
 	if len(values) > 0 {
 		fmt.Fprintf(&b, "import { %s, type %s } from '@weft/ui'\n", strings.Join(values, ", "), strings.ReplaceAll(imports, ", ", ", type "))
 	} else {
 		fmt.Fprintf(&b, "import type { %s } from '@weft/ui'\n", imports)
 	}
+	apiImports := "api, schema, type " + r.Type
 	if r.Auth {
-		fmt.Fprintf(&b, "import { api, ApiError, schema, type %s } from '../.weft-types/api.ts'\n\n", r.Type)
+		apiImports = "api, ApiError, schema, type " + r.Type
+	}
+	if hasM2M {
+		apiImports += ", type " + r.Type + "Input"
+	}
+	fmt.Fprintf(&b, "import { %s } from '../.weft-types/api.ts'\n\n", apiImports)
+	if r.Auth {
 		b.WriteString("// The session can end while the list is open (signed out in another tab):\n// the next page, sort or search is a 401, so the session is asked again\n// and the visitor sent to sign in and back.\nfunction listFailed(e: unknown) {\n  if (e instanceof ApiError && e.status === 401) void sessionEnded()\n}\n\n")
-	} else {
-		fmt.Fprintf(&b, "import { api, schema, type %s } from '../.weft-types/api.ts'\n\n", r.Type)
+	}
+	if len(relTargets) > 0 {
+		b.WriteString("// The choices of each relation, the records' names from /all.\n")
+		for _, target := range relTargets {
+			fmt.Fprintf(&b, "const %sOptions = ref<{ label: string; value: number }[]>([])\n", camel(target))
+		}
+	}
+	if userField != nil {
+		jn := userField.jsonName()
+		b.WriteString("// The users, each by name or, when they have none, email: every user when\n// the session may read users, else the visitor alone. The dialog's field\n// picks one of them, or, without that permission, shows the user read-only;\n// a new record is the visitor's.\n")
+		b.WriteString("const usersOptions = ref<{ label: string; value: number }[]>([])\nconst canReadUsers = ref(false)\nconst me = ref<number | null>(null)\n")
+		b.WriteString("function userLabel(id: number | null | undefined, name?: string) {\n  if (id == null) return ''\n  return name || usersOptions.value.find((o) => o.value === id)?.label || `User ${id}`\n}\n")
+		b.WriteString("async function allUsers() {\n  const out: { label: string; value: number }[] = []\n  for (let page = 1; ; page++) {\n    const l = await api.auth.users({ page, per_page: 100, sort: 'email' })\n    for (const u of l.items) out.push({ label: u.name || u.email, value: u.id })\n    if (l.items.length === 0 || out.length >= l.total) return out\n  }\n}\n")
+		fmt.Fprintf(&b, "const userDefaults = () => ({ %s: me.value ?? undefined })\n", jn)
+	}
+	if mounts {
+		b.WriteString("onMounted(async () => {\n")
+		if r.Auth {
+			fmt.Fprintf(&b, "  // Asked only once the visitor is known to read the %s.\n", human(r.Plural))
+			if userField != nil {
+				fmt.Fprintf(&b, "  const visitor = await requireSession({ perm: '%s:read' })\n  if (!visitor) return\n", r.Plural)
+			} else {
+				fmt.Fprintf(&b, "  if (!(await requireSession({ perm: '%s:read' }))) return\n", r.Plural)
+			}
+		}
+		for _, target := range relTargets {
+			tAPI := camel(target)
+			fmt.Fprintf(&b, "  %sOptions.value = (await api.%s.all()).map((r) => ({ label: r.name, value: r.id }))\n", tAPI, tAPI)
+		}
+		if userField != nil {
+			b.WriteString("  me.value = visitor.id\n  canReadUsers.value = useSession().can('users:read')\n  usersOptions.value = canReadUsers.value ? await allUsers() : [{ label: visitor.name || visitor.email, value: visitor.id }]\n")
+		}
+		b.WriteString("})\n\n")
 	}
 	if times {
 		b.WriteString("// The dialog's date and time controls: a DatePicker, and an InputTime beside it.\nuseDateFields()\n\n")
@@ -335,15 +511,43 @@ func (r *resource) tableVue() string {
 		}
 		b.WriteString("]\n")
 	}
-	b.WriteString("const fields: EntityFieldConfig[] = [\n")
-	for _, f := range fields {
-		b.WriteString("  " + f + "\n")
+	if len(relTargets) > 0 {
+		b.WriteString("const fields = computed<EntityFieldConfig[]>(() => [\n")
+		for _, f := range fields {
+			b.WriteString("  " + f + "\n")
+		}
+		b.WriteString("])\n")
+	} else {
+		b.WriteString("const fields: EntityFieldConfig[] = [\n")
+		for _, f := range fields {
+			b.WriteString("  " + f + "\n")
+		}
+		b.WriteString("]\n")
 	}
-	b.WriteString("]\n</script>\n\n<template>\n")
+	if hasM2M {
+		var m2mTargets []string
+		for _, f := range r.Fields {
+			if f.Type == "many_to_many" {
+				m2mTargets = append(m2mTargets, f.jsonName())
+			}
+		}
+		b.WriteString("\n// The record the dialog edits, which its many_to_many field gives, so an\n// update leaves out a list of ids that did not change.\n")
+		fmt.Fprintf(&b, "let editingRecord: %s | null = null\nfunction bindRecord(rec: %s | null) {\n  editingRecord = rec\n  return true\n}\nfunction sameIDs(a: number[] | undefined, b: number[] | undefined) {\n  return !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i])\n}\n", r.Type, r.Type)
+		fmt.Fprintf(&b, "const resource = {\n  ...api.%s,\n  update: async (id: number, body: Partial<%sInput>) => {\n    const patch: Partial<%sInput> = { ...body }\n", r.API, r.Type, r.Type)
+		for _, jn := range m2mTargets {
+			fmt.Fprintf(&b, "    if (editingRecord && sameIDs(patch.%s, editingRecord.%s)) delete patch.%s\n", jn, jn, jn)
+		}
+		fmt.Fprintf(&b, "    if (editingRecord && Object.keys(patch).length === 0) return editingRecord\n    return api.%s.update(id, patch)\n  },\n}\n", r.API)
+	}
+	b.WriteString("</script>\n\n<template>\n")
 	// The table, which a Guard holds when the routes have permissions.
 	var t strings.Builder
 	t.WriteString("  <DataTable\n")
-	fmt.Fprintf(&t, "    :resource=\"api.%s\"\n    :schema=\"schema.%sInput\"\n    :columns=\"columns\"\n", r.API, r.Type)
+	resExpr := "api." + r.API
+	if hasM2M {
+		resExpr = "resource"
+	}
+	fmt.Fprintf(&t, "    :resource=%q\n    :schema=\"schema.%sInput\"\n    :columns=\"columns\"\n", resExpr, r.Type)
 	if r.Auth {
 		fmt.Fprintf(&t, "    perm=%q\n", r.Plural)
 	}
@@ -351,6 +555,9 @@ func (r *resource) tableVue() string {
 		t.WriteString("    :filter-defs=\"filterDefs\"\n")
 	}
 	t.WriteString("    :fields=\"fields\"\n")
+	if userField != nil {
+		t.WriteString("    :defaults=\"userDefaults\"\n")
+	}
 	fmt.Fprintf(&t, "    name=%q\n", human(r.Name))
 	if label != "name" {
 		fmt.Fprintf(&t, "    label-key=%q\n", label)
@@ -360,6 +567,18 @@ func (r *resource) tableVue() string {
 		t.WriteString("    @error=\"listFailed\"\n")
 	}
 	t.WriteString("  >\n")
+	// A many_to_many is a list of ids, which EntityDialog draws only through
+	// its slot; every other field, dates included, is EntityDialog's own.
+	for _, f := range r.Fields {
+		if f.Type == "many_to_many" {
+			jn := f.jsonName()
+			fmt.Fprintf(&t, "    <template #%s-field=\"{ state, record }\">\n      <Select v-if=\"bindRecord(record)\" v-model=\"state.%s\" :items=\"%sOptions\" multiple placeholder=%q />\n    </template>\n", jn, jn, camel(f.targetTable()), capital(human(f.Name)))
+		}
+	}
+	if userField != nil {
+		jn := userField.jsonName()
+		fmt.Fprintf(&t, "    <template #%s-field=\"{ state, record }\">\n      <Select v-if=\"canReadUsers\" v-model=\"state.%s\" :items=\"usersOptions\" placeholder=%q />\n      <Input v-else :model-value=\"userLabel(state.%s, record?.%s?.name)\" readonly />\n    </template>\n", jn, jn, capital(human(userField.Name)), jn, userField.Name)
+	}
 	fmt.Fprintf(&t, "    <template #%s-cell=\"{ row }\">\n      <Link :to=\"`/%s/${row.id}`\">{{ row.%s }}</Link>\n    </template>\n", label, r.Plural, label)
 	for _, f := range r.Fields {
 		switch f.Type {
@@ -384,9 +603,18 @@ func (r *resource) viewVue() string {
 	var b strings.Builder
 	b.WriteString("<script setup vapor lang=\"ts\">\n")
 	b.WriteString(wrap("// ", fmt.Sprintf("An island on the run-time page /%s/[id]: reads the id from the address, asks api.%s.show, and shows the %s, or that there is none with that id. weft scaffold wrote it; it is yours to change.", r.Plural, r.API, human(r.Name))))
+	var userField *scaffoldField
+	for i, f := range r.Fields {
+		if r.Auth && f.Type == "belongs_to" && f.targetTable() == "users" {
+			userField = &r.Fields[i]
+		}
+	}
 	ui := "entityProblem, useParams"
 	if r.Auth {
 		ui = "entityProblem, requireSession, useParams"
+	}
+	if userField != nil {
+		ui += ", useSession"
 	}
 	for _, f := range r.Fields {
 		if f.isTime() {
@@ -394,15 +622,29 @@ func (r *resource) viewVue() string {
 			break
 		}
 	}
+	if userField != nil {
+		ui += ", type SessionUser"
+	}
 	b.WriteString("import { onMounted, ref } from 'vue'\nimport { " + ui + " } from '@weft/ui'\n")
 	fmt.Fprintf(&b, "import { api, ApiError, type %s } from '../.weft-types/api.ts'\n", r.Type)
 	fmt.Fprintf(&b, "\nconst record = ref<%s | null>(null)\nconst missing = ref(false)\nconst problem = ref('')\nconst loading = ref(true)\n\n", r.Type)
 	b.WriteString("// Only an id as the server writes one: digits with no leading zero, so\n// /" + r.Plural + "/0x2a is not record 42.\nfunction idOf(raw: string | undefined): number | null {\n  if (!raw || !/^[1-9][0-9]*$/.test(raw)) return null\n  const id = Number(raw)\n  return Number.isSafeInteger(id) ? id : null\n}\n\n")
+	if userField != nil {
+		b.WriteString("// The user's name or, when they have none, their email: the visitor's from\n// the session, another's from /api/auth/users when the session may read\n// users, else \"User <id>\".\nconst userName = ref('')\n")
+		b.WriteString("async function userNameOf(id: number | null | undefined, name: string | undefined, visitor: SessionUser) {\n  if (id == null) return ''\n  if (name) return name\n  if (id === visitor.id) return visitor.email\n  if (useSession().can('users:read')) {\n    for (let page = 1; ; page++) {\n      const l = await api.auth.users({ page, per_page: 100 })\n      const u = l.items.find((x) => x.id === id)\n      if (u) return u.name || u.email\n      if (l.items.length === 0 || page * 100 >= l.total) break\n    }\n  }\n  return `User ${id}`\n}\n\n")
+	}
 	b.WriteString("onMounted(async () => {\n  try {\n")
-	if r.Auth {
+	switch {
+	case userField != nil:
+		fmt.Fprintf(&b, "    const visitor = await requireSession({ perm: '%s:read' })\n    if (!visitor) return\n", r.Plural)
+	case r.Auth:
 		fmt.Fprintf(&b, "    if (!(await requireSession({ perm: '%s:read' }))) return\n", r.Plural)
 	}
-	fmt.Fprintf(&b, "    const id = idOf(useParams('/%s/:id').id)\n    if (id === null) missing.value = true\n    else record.value = await api.%s.show(id)\n", r.Plural, r.API)
+	if userField != nil {
+		fmt.Fprintf(&b, "    const id = idOf(useParams('/%s/:id').id)\n    if (id === null) missing.value = true\n    else {\n      record.value = await api.%s.show(id)\n      userName.value = await userNameOf(record.value.%s, record.value.%s?.name, visitor)\n    }\n", r.Plural, r.API, userField.jsonName(), userField.Name)
+	} else {
+		fmt.Fprintf(&b, "    const id = idOf(useParams('/%s/:id').id)\n    if (id === null) missing.value = true\n    else record.value = await api.%s.show(id)\n", r.Plural, r.API)
+	}
 	b.WriteString("  } catch (e) {\n    if (e instanceof ApiError && e.status === 404) missing.value = true\n")
 	b.WriteString("    // Said as the components say it: no answer, a non-Warp answer, or a bug.\n    else problem.value = entityProblem(e, new Set()).message\n")
 	b.WriteString("  } finally {\n    loading.value = false\n  }\n})\n\n")
@@ -420,14 +662,21 @@ func (r *resource) viewVue() string {
 	}
 	v.WriteString("      <Stack :gap=\"2\">\n")
 	for _, f := range r.Fields {
-		show := "shown(record." + f.Name + ")"
+		show := "shown(record." + f.jsonName() + ")"
 		switch f.Type {
+		case "belongs_to":
+			show = "record." + f.Name + "?.name ?? ''"
+			if userField != nil && f.Name == userField.Name {
+				show = "userName"
+			}
+		case "many_to_many":
+			show = "record." + pluralOf(singularOf(f.Name)) + ".map((r) => r.name).join(', ')"
 		case "int", "float":
-			show = "number(record." + f.Name + ")"
+			show = "number(record." + f.jsonName() + ")"
 		case "bool":
-			show = "yesNo(record." + f.Name + ")"
+			show = "yesNo(record." + f.jsonName() + ")"
 		case "date", "datetime":
-			show = "wireTimeText(record." + f.Name + ", '" + f.Type + "')"
+			show = "wireTimeText(record." + f.jsonName() + ", '" + f.Type + "')"
 		}
 		fmt.Fprintf(&v, "        <span>%s: {{ %s }}</span>\n", capital(human(f.Name)), show)
 	}

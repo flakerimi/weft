@@ -45,6 +45,10 @@ func (a *App) Serve(dist fs.FS, opts ...ServeOption) error {
 	if os.Getenv("WARP_DESCRIBE") == "1" {
 		return a.describeTo(describeOut)
 	}
+	if os.Getenv("WARP_DB_DIFF") == "1" {
+		a.runDiffAndExit(context.Background())
+		return nil
+	}
 	if err := a.Err(); err != nil {
 		return err
 	}
@@ -107,6 +111,53 @@ var describeOut io.Writer = os.Stdout
 
 // exit ends the process; a test puts another in its place.
 var exit = os.Exit
+
+// runDiffAndExit runs every Differ module and exits the process with 0 when all
+// matched, or 1 when differences exist, no Differ module is registered, or an
+// error occurs.
+func (a *App) runDiffAndExit(ctx context.Context) {
+	if err := a.Err(); err != nil {
+		fmt.Fprintln(describeErr, err)
+		exit(1)
+		return
+	}
+	a.mu.Lock()
+	modules := slices.Clone(a.modules)
+	a.mu.Unlock()
+	found := false
+	allMatched := true
+	for _, m := range modules {
+		d, ok := m.(Differ)
+		if !ok {
+			continue
+		}
+		found = true
+		matched, err := d.Diff(ctx, describeOut)
+		if err != nil {
+			var rm interface{ IsRegistrationMistake() bool }
+			if errors.As(err, &rm) && rm.IsRegistrationMistake() {
+				fmt.Fprintln(describeErr, err)
+			} else {
+				fmt.Fprintf(describeErr, "warp: %v\n", err)
+			}
+			exit(1)
+			return
+		}
+		if !matched {
+			allMatched = false
+		}
+	}
+	if !found {
+		fmt.Fprintln(describeErr, "warp: app/modules.go does not list data.Module(); add it before running weft db.")
+		exit(1)
+		return
+	}
+	if !allMatched {
+		exit(1)
+		return
+	}
+	exit(0)
+}
 
 // describeTo writes the description to w as indented JSON, unless the app has
 // a registration mistake or Describe one.
@@ -175,6 +226,13 @@ func (a *App) Run(ctx context.Context, ln net.Listener, dist fs.FS, opts ...Serv
 		}
 		return a.describeTo(describeOut)
 	}
+	if os.Getenv("WARP_DB_DIFF") == "1" {
+		if ln != nil {
+			ln.Close()
+		}
+		a.runDiffAndExit(ctx)
+		return nil
+	}
 	if ln == nil {
 		return errors.New("warp: Run needs a listener; call Serve, or pass one from net.Listen.")
 	}
@@ -233,6 +291,10 @@ func (a *App) Start(ctx context.Context) error {
 		}
 		exit(0)
 	}
+	if os.Getenv("WARP_DB_DIFF") == "1" {
+		a.runDiffAndExit(ctx)
+		return nil
+	}
 	if err := a.Err(); err != nil {
 		return err
 	}
@@ -260,6 +322,10 @@ func (a *App) Start(ctx context.Context) error {
 	for i, m := range modules {
 		if mg, ok := m.(Migrator); ok {
 			if err := mg.Migrate(ctx); err != nil {
+				var rm interface{ IsRegistrationMistake() bool }
+				if errors.As(err, &rm) && rm.IsRegistrationMistake() {
+					return failed(err)
+				}
 				return failed(fmt.Errorf("warp: module %q could not migrate: %w", m.Name(), err))
 			}
 			done[i] = true

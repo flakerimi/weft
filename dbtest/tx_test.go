@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,148 +19,165 @@ import (
 func count(t *testing.T, db *data.DB) int {
 	t.Helper()
 	var n int
-	if err := db.SQL().QueryRow(`SELECT count(*) FROM "products"`).Scan(&n); err != nil {
+	if err := db.SQL().QueryRow("SELECT count(*) FROM products").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
 func TestTxCommitsAndRollsBack(t *testing.T) {
-	c, s := shop[Product](t, dbFile(t))
-	db := data.For(c.App)
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, s := shopAt[Product](t, vars)
+		db := data.For(c.App)
 
-	err := db.Tx(ctx, func(ctx context.Context) error {
-		if err := s.Create(ctx, &Product{Name: "Lamp"}); err != nil {
-			return err
-		}
-		// Inside, the transaction's own write is seen.
-		if _, err := s.Get(ctx, 1); err != nil {
-			return err
-		}
-		return s.Create(ctx, &Product{Name: "Desk"})
-	})
-	if err != nil || count(t, db) != 2 {
-		t.Fatalf("Tx = %v, %d rows", err, count(t, db))
-	}
-
-	failed := errors.New("the payment was declined")
-	err = db.Tx(ctx, func(ctx context.Context) error {
-		if err := s.Create(ctx, &Product{Name: "Chair"}); err != nil {
-			return err
-		}
-		if _, err := s.Update(ctx, 1, &Product{Name: "Lamp 2"}, []string{"name"}); err != nil {
-			return err
-		}
-		if err := s.Delete(ctx, 2); err != nil {
-			return err
-		}
-		return failed
-	})
-	if !errors.Is(err, failed) {
-		t.Fatalf("Tx = %v, want the function's error", err)
-	}
-	if n := count(t, db); n != 2 {
-		t.Fatalf("%d rows after a rollback, want 2", n)
-	}
-	if lamp, _ := s.Get(ctx, 1); lamp.Name != "Lamp" {
-		t.Fatalf("the update was kept: %+v", lamp)
-	}
-
-	// A unique violation inside rolls back the rest.
-	err = db.Tx(ctx, func(ctx context.Context) error {
-		if err := s.Create(ctx, &Product{Name: "Stool"}); err != nil {
-			return err
-		}
-		return s.Create(ctx, &Product{Name: "Lamp"})
-	})
-	if err == nil || count(t, db) != 2 {
-		t.Fatalf("Tx = %v, %d rows", err, count(t, db))
-	}
-}
-
-func TestTxNested(t *testing.T) {
-	c, s := shop[Product](t, dbFile(t))
-	db := data.For(c.App)
-
-	inner := errors.New("inner failed")
-	err := db.Tx(ctx, func(ctx context.Context) error {
-		if err := s.Create(ctx, &Product{Name: "Lamp"}); err != nil {
-			return err
-		}
-		// The inner Tx joins: it neither commits nor rolls back by itself.
-		if err := db.Tx(ctx, func(ctx context.Context) error {
-			if err := s.Create(ctx, &Product{Name: "Desk"}); err != nil {
-				return err
-			}
-			return inner
-		}); !errors.Is(err, inner) {
-			t.Errorf("inner Tx = %v", err)
-		}
-		return db.Tx(ctx, func(ctx context.Context) error { return s.Create(ctx, &Product{Name: "Chair"}) })
-	})
-	if err != nil || count(t, db) != 3 {
-		t.Fatalf("Tx = %v, %d rows; the outer commit keeps all three", err, count(t, db))
-	}
-
-	err = db.Tx(ctx, func(ctx context.Context) error {
-		if err := db.Tx(ctx, func(ctx context.Context) error { return s.Create(ctx, &Product{Name: "Stool"}) }); err != nil {
-			return err
-		}
-		return inner
-	})
-	if !errors.Is(err, inner) || count(t, db) != 3 {
-		t.Fatalf("Tx = %v, %d rows; the outer rollback undoes the inner write", err, count(t, db))
-	}
-}
-
-func TestTxPanicRollsBack(t *testing.T) {
-	c, s := shop[Product](t, dbFile(t))
-	db := data.For(c.App)
-	func() {
-		defer func() {
-			if v := recover(); v != "boom" {
-				t.Fatalf("recovered %v, want the panic again", v)
-			}
-		}()
-		db.Tx(ctx, func(ctx context.Context) error {
+		err := db.Tx(ctx, func(ctx context.Context) error {
 			if err := s.Create(ctx, &Product{Name: "Lamp"}); err != nil {
 				return err
 			}
-			panic("boom")
+			// Inside, the transaction's own write is seen.
+			if _, err := s.Get(ctx, 1); err != nil {
+				return err
+			}
+			return s.Create(ctx, &Product{Name: "Desk"})
 		})
-	}()
-	if n := count(t, db); n != 0 {
-		t.Fatalf("%d rows after a panic, want 0", n)
-	}
-	// The connection went back to the pool usable.
-	if err := s.Create(ctx, &Product{Name: "Lamp"}); err != nil {
-		t.Fatal(err)
-	}
+		if err != nil || count(t, db) != 2 {
+			t.Fatalf("Tx = %v, %d rows", err, count(t, db))
+		}
+
+		failed := errors.New("the payment was declined")
+		err = db.Tx(ctx, func(ctx context.Context) error {
+			if err := s.Create(ctx, &Product{Name: "Chair"}); err != nil {
+				return err
+			}
+			if _, err := s.Update(ctx, 1, &Product{Name: "Lamp 2"}, []string{"name"}); err != nil {
+				return err
+			}
+			if err := s.Delete(ctx, 2); err != nil {
+				return err
+			}
+			return failed
+		})
+		if !errors.Is(err, failed) {
+			t.Fatalf("Tx = %v, want the function's error", err)
+		}
+		if n := count(t, db); n != 2 {
+			t.Fatalf("%d rows after a rollback, want 2", n)
+		}
+		if lamp, _ := s.Get(ctx, 1); lamp.Name != "Lamp" {
+			t.Fatalf("the update was kept: %+v", lamp)
+		}
+
+		// A unique violation inside rolls back the rest.
+		err = db.Tx(ctx, func(ctx context.Context) error {
+			if err := s.Create(ctx, &Product{Name: "Stool"}); err != nil {
+				return err
+			}
+			return s.Create(ctx, &Product{Name: "Lamp"})
+		})
+		if err == nil || count(t, db) != 2 {
+			t.Fatalf("Tx = %v, %d rows", err, count(t, db))
+		}
+	})
+}
+
+func TestTxNested(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, s := shopAt[Product](t, vars)
+		db := data.For(c.App)
+
+		inner := errors.New("inner failed")
+		err := db.Tx(ctx, func(ctx context.Context) error {
+			if err := s.Create(ctx, &Product{Name: "Lamp"}); err != nil {
+				return err
+			}
+			// The inner Tx joins: it neither commits nor rolls back by itself.
+			if err := db.Tx(ctx, func(ctx context.Context) error {
+				if err := s.Create(ctx, &Product{Name: "Desk"}); err != nil {
+					return err
+				}
+				return inner
+			}); !errors.Is(err, inner) {
+				t.Errorf("inner Tx = %v", err)
+			}
+			return db.Tx(ctx, func(ctx context.Context) error { return s.Create(ctx, &Product{Name: "Chair"}) })
+		})
+		if err != nil || count(t, db) != 3 {
+			t.Fatalf("Tx = %v, %d rows; the outer commit keeps all three", err, count(t, db))
+		}
+
+		err = db.Tx(ctx, func(ctx context.Context) error {
+			if err := db.Tx(ctx, func(ctx context.Context) error { return s.Create(ctx, &Product{Name: "Stool"}) }); err != nil {
+				return err
+			}
+			return inner
+		})
+		if !errors.Is(err, inner) || count(t, db) != 3 {
+			t.Fatalf("Tx = %v, %d rows; the outer rollback undoes the inner write", err, count(t, db))
+		}
+	})
+}
+
+func TestTxPanicRollsBack(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, s := shopAt[Product](t, vars)
+		db := data.For(c.App)
+		func() {
+			defer func() {
+				if v := recover(); v != "boom" {
+					t.Fatalf("recovered %v, want the panic again", v)
+				}
+			}()
+			db.Tx(ctx, func(ctx context.Context) error {
+				if err := s.Create(ctx, &Product{Name: "Lamp"}); err != nil {
+					return err
+				}
+				panic("boom")
+			})
+		}()
+		if n := count(t, db); n != 0 {
+			t.Fatalf("%d rows after a panic, want 0", n)
+		}
+		// The connection went back to the pool usable.
+		if err := s.Create(ctx, &Product{Name: "Lamp"}); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // A transaction of one app is not used by another app's store.
 func TestTxOfAnotherDB(t *testing.T) {
-	c1, s1 := shop[Product](t, dbFile(t))
-	_, s2 := shop[Product](t, dbFile(t))
-	db1 := data.For(c1.App)
-	err := db1.Tx(ctx, func(ctx context.Context) error {
-		if err := s1.Create(ctx, &Product{Name: "Lamp"}); err != nil {
-			return err
+	engines(t, func(t *testing.T, vars map[string]string) {
+		var vars2 map[string]string
+		switch vars["DB_DRIVER"] {
+		case "postgres":
+			vars2 = pgEnv(t)
+		case "mysql":
+			vars2 = mysqlEnv(t)
+		default:
+			vars2 = env(dbFile(t))
 		}
-		if err := s2.Create(ctx, &Product{Name: "Lamp"}); err != nil {
-			return err
+		c1, s1 := shopAt[Product](t, vars)
+		_, s2 := shopAt[Product](t, vars2)
+		db1 := data.For(c1.App)
+		err := db1.Tx(ctx, func(ctx context.Context) error {
+			if err := s1.Create(ctx, &Product{Name: "Lamp"}); err != nil {
+				return err
+			}
+			if err := s2.Create(ctx, &Product{Name: "Lamp"}); err != nil {
+				return err
+			}
+			return errors.New("roll back")
+		})
+		if err == nil {
+			t.Fatal("Tx = nil")
 		}
-		return errors.New("roll back")
+		if _, err := s2.Get(ctx, 1); err != nil {
+			t.Fatalf("the other database's write was rolled back with this one: %v", err)
+		}
+		if count(t, db1) != 0 {
+			t.Fatal("the transaction was not rolled back")
+		}
 	})
-	if err == nil {
-		t.Fatal("Tx = nil")
-	}
-	if _, err := s2.Get(ctx, 1); err != nil {
-		t.Fatalf("the other database's write was rolled back with this one: %v", err)
-	}
-	if count(t, db1) != 0 {
-		t.Fatal("the transaction was not rolled back")
-	}
 }
 
 // A Tx whose request ends, at any moment, never loses a database in memory,
@@ -284,74 +302,85 @@ func TestTxStopsWaitingWhenTheRequestEnds(t *testing.T) {
 // and refuses new ones once it has begun; past the deadline it closes the
 // database and says how many were still running.
 func TestStopWaitsForTx(t *testing.T) {
-	start := func(t *testing.T) (*warp.App, *data.DB, *data.Store[Product]) {
-		t.Helper()
-		app := warp.New(warp.ConfigFrom(env(dbFile(t))))
-		var s *data.Store[Product]
-		app.Use(data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[Product](db, "products") }})
-		if err := app.Start(ctx); err != nil {
-			t.Fatal(err)
+	engines(t, func(t *testing.T, vars map[string]string) {
+		start := func(t *testing.T) (*warp.App, *data.DB, *data.Store[Product]) {
+			t.Helper()
+			var subVars map[string]string
+			switch vars["DB_DRIVER"] {
+			case "postgres":
+				subVars = pgEnv(t)
+			case "mysql":
+				subVars = mysqlEnv(t)
+			default:
+				subVars = env(dbFile(t))
+			}
+			app := warp.New(warp.ConfigFrom(subVars))
+			var s *data.Store[Product]
+			app.Use(data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[Product](db, "products") }})
+			if err := app.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return app, data.For(app), s
 		}
-		return app, data.For(app), s
-	}
 
-	t.Run("in flight commits before Stop returns", func(t *testing.T) {
-		app, db, s := start(t)
-		inside, release := make(chan struct{}), make(chan struct{})
-		committed := make(chan error, 1)
-		go func() {
-			committed <- db.Tx(ctx, func(ctx context.Context) error {
+		t.Run("in flight commits before Stop returns", func(t *testing.T) {
+			app, db, s := start(t)
+			inside, release := make(chan struct{}), make(chan struct{})
+			committed := make(chan error, 1)
+			go func() {
+				committed <- db.Tx(ctx, func(ctx context.Context) error {
+					close(inside)
+					<-release
+					return s.Create(ctx, &Product{Name: "Lamp"})
+				})
+			}()
+			<-inside
+			done := make(chan error, 1)
+			go func() { done <- app.Stop(ctx) }()
+			time.Sleep(200 * time.Millisecond)
+			select {
+			case err := <-done:
+				t.Fatalf("Stop returned %v with a Tx in flight", err)
+			default:
+			}
+			// A Tx begun now is refused.
+			err := db.Tx(ctx, func(ctx context.Context) error { return nil })
+			var e *warp.Error
+			if !errors.As(err, &e) || e.Status != 503 || e.Code != "unavailable" || e.Message != "warp/data: the app is stopping." {
+				t.Errorf("a Tx after Stop began = %v", err)
+			}
+			close(release)
+			if err := <-committed; err != nil {
+				t.Fatalf("the Tx in flight = %v", err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("Stop = %v", err)
+			}
+		})
+
+		t.Run("one that never returns", func(t *testing.T) {
+			app, db, _ := start(t)
+			_, warns := captureLevels(t)
+			inside, release := make(chan struct{}), make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			go db.Tx(ctx, func(ctx context.Context) error {
 				close(inside)
 				<-release
-				return s.Create(ctx, &Product{Name: "Lamp"})
+				return nil
 			})
-		}()
-		<-inside
-		done := make(chan error, 1)
-		go func() { done <- app.Stop(ctx) }()
-		time.Sleep(200 * time.Millisecond)
-		select {
-		case err := <-done:
-			t.Fatalf("Stop returned %v with a Tx in flight", err)
-		default:
-		}
-		// A Tx begun now is refused.
-		err := db.Tx(ctx, func(ctx context.Context) error { return nil })
-		var e *warp.Error
-		if !errors.As(err, &e) || e.Status != 503 || e.Code != "unavailable" || e.Message != "warp/data: the app is stopping." {
-			t.Errorf("a Tx after Stop began = %v", err)
-		}
-		close(release)
-		if err := <-committed; err != nil {
-			t.Fatalf("the Tx in flight = %v", err)
-		}
-		if err := <-done; err != nil {
-			t.Fatalf("Stop = %v", err)
-		}
-	})
-
-	t.Run("one that never returns", func(t *testing.T) {
-		app, db, _ := start(t)
-		_, warns := captureLevels(t)
-		inside, release := make(chan struct{}), make(chan struct{})
-		t.Cleanup(func() { close(release) })
-		go db.Tx(ctx, func(ctx context.Context) error {
-			close(inside)
-			<-release
-			return nil
+			<-inside
+			stopCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+			defer cancel()
+			began := time.Now()
+			app.Stop(stopCtx)
+			if took := time.Since(began); took > 2*time.Second {
+				t.Fatalf("Stop took %v past a deadline of 300 ms", took)
+			}
+			want := "data: 1 transaction was still running when the app had to stop, so the database was closed under it."
+			if !strings.Contains(warns.String(), strconv.Quote(want)) {
+				t.Errorf("warn lines %q, want %q", warns, want)
+			}
 		})
-		<-inside
-		stopCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-		defer cancel()
-		began := time.Now()
-		app.Stop(stopCtx)
-		if took := time.Since(began); took > 2*time.Second {
-			t.Fatalf("Stop took %v past a deadline of 300 ms", took)
-		}
-		want := "data: 1 transaction was still running when the app had to stop, so the database was closed under it."
-		if !strings.Contains(warns.String(), strconv.Quote(want)) {
-			t.Errorf("warn lines %q, want %q", warns, want)
-		}
 	})
 }
 
@@ -359,19 +388,64 @@ func TestStopWaitsForTx(t *testing.T) {
 // outlived the drain makes, is the 503 of a stopping app, not the driver's
 // words.
 func TestCallAfterStopIsUnavailable(t *testing.T) {
-	app := warp.New(warp.ConfigFrom(env(dbFile(t))))
-	var s *data.Store[Product]
-	app.Use(data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[Product](db, "products") }})
-	if err := app.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	app.Stop(ctx)
-	_, err := s.List(ctx, data.Query{})
-	var e *warp.Error
-	if !errors.As(err, &e) || e.Status != 503 || e.Message != "warp/data: the app is stopping." {
-		t.Errorf("List after Stop = %v", err)
-	}
-	if err := s.Create(ctx, &Product{Name: "Lamp"}); !errors.As(err, &e) || e.Status != 503 {
-		t.Errorf("Create after Stop = %v", err)
-	}
+	engines(t, func(t *testing.T, vars map[string]string) {
+		app := warp.New(warp.ConfigFrom(vars))
+		var s *data.Store[Product]
+		app.Use(data.Module(), stores{"products", func(db *data.DB) { s = data.NewStore[Product](db, "products") }})
+		if err := app.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		app.Stop(ctx)
+		_, err := s.List(ctx, data.Query{})
+		var e *warp.Error
+		if !errors.As(err, &e) || e.Status != 503 || e.Message != "warp/data: the app is stopping." {
+			t.Errorf("List after Stop = %v", err)
+		}
+		if err := s.Create(ctx, &Product{Name: "Lamp"}); !errors.As(err, &e) || e.Status != 503 {
+			t.Errorf("Create after Stop = %v", err)
+		}
+	})
+}
+
+// GetForUpdate in a transaction holds the record until the transaction
+// ends: a change to it from another waits, and then is read after it.
+func TestGetForUpdateHoldsTheRecord(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		c, s := shopAt[Product](t, vars)
+		db := data.For(c.App)
+		p := Product{Name: "Lamp", Price: 10, Status: "live"}
+		if err := s.Create(ctx, &p); err != nil {
+			t.Fatal(err)
+		}
+		held := make(chan struct{})
+		var released, changed time.Time
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			err := db.Tx(ctx, func(ctx context.Context) error {
+				got, err := s.GetForUpdate(ctx, p.ID)
+				if err != nil || got.Price != 10 {
+					return fmt.Errorf("GetForUpdate = %+v, %v", got, err)
+				}
+				close(held)
+				time.Sleep(300 * time.Millisecond)
+				released = time.Now()
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+		<-held
+		if _, err := s.Update(ctx, p.ID, &Product{Price: 20}, []string{"price"}); err != nil {
+			t.Fatal(err)
+		}
+		changed = time.Now()
+		wg.Wait()
+		if changed.Before(released) {
+			t.Fatalf("the change ended %v before the transaction holding the record did", released.Sub(changed))
+		}
+		if _, err := s.GetForUpdate(ctx, 999); !isNotFound(err) {
+			t.Fatalf("GetForUpdate of no record = %v, want 404", err)
+		}
+	})
 }

@@ -33,6 +33,7 @@ import {
   type DataTableFilter,
   type DataTableLabels,
   type EntityFieldConfig,
+  type EntityFieldRule,
   type EntitySchema,
 } from './entity.ts'
 import Table from './Table.vue'
@@ -176,6 +177,8 @@ defineSlots<{
   'toolbar-actions'?: () => unknown
   /** Custom form body forwarded to the built-in `EntityDialog`'s default slot. */
   dialog?: (props: { state: TInput; record: T | null; schema: EntitySchema }) => unknown
+  /** Forwarded to the built-in `EntityDialog`: the control of one field, inside its `FormField`. */
+  [field: `${string}-field`]: ((props: { state: TInput; record: T | null; rule: EntityFieldRule; field: EntityFieldConfig }) => unknown) | undefined
   /** Custom empty state forwarded to `Table`. */
   empty?: () => unknown
   /** Forwarded to `Table` for custom column cells. */
@@ -269,6 +272,8 @@ const hasToolbar = computed(() =>
 const dialogOpen = ref(false)
 const editing = shallowRef<T | null>(null)
 const dialogSchema = computed<EntitySchema>(() => props.schema ?? {})
+// The fields whose control the page gives, as #<key>-field, for EntityDialog.
+const fieldSlots = computed(() => Object.keys(slots).filter((n) => n.endsWith('-field')).map((n) => n.slice(0, -'-field'.length)))
 
 function edit(record: T | null) {
   editing.value = record
@@ -488,6 +493,9 @@ defineExpose({
     >
       <template v-if="$slots.dialog" #default="{ state, record: rec, schema: s }">
         <slot name="dialog" :state="state as TInput" :record="(rec ?? null) as T | null" :schema="s" />
+      </template>
+      <template v-for="key in fieldSlots" :key="`f-${key}`" #[`${key}-field`]="{ state, record: rec, rule, field }">
+        <slot :name="`${key}-field`" :state="state as TInput" :record="(rec ?? null) as T | null" :rule="rule" :field="field" />
       </template>
     </EntityDialog>
 

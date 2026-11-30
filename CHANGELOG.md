@@ -7,6 +7,20 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 0.0.12 have no GitHub Release: they were published at weft.base.al, and
 `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+- `warp/data` supports PostgreSQL 18 (`DB_DRIVER=postgres` with `github.com/jackc/pgx/v5/stdlib`) and MySQL 8.4 (`DB_DRIVER=mysql` with `github.com/go-sql-driver/mysql`) alongside SQLite behind the same `Store[T]`, `Resource`, and `Tx` API, answering 503 (`warp.Unavailable`) on database lock contention or deadlocks and masking any password in `DB_URL` as `xxxxx` in errors and log lines.
+- Soft delete via `data.SoftRecord` (`deleted_at`), hiding deleted records from `Get`, `First`, `List`, `All`, `Count`, `Update`, and `Delete` while releasing unique values for new records (partial unique indexes on SQLite and PostgreSQL; virtual `deleted_flag` column on MySQL).
+- Relations in `warp/data` and `weft scaffold`: `belongs_to=<table>` (`ON DELETE RESTRICT` foreign keys, 409 Conflict when deleting a referenced parent, and batch-populated `*data.Ref`), `many_to_many=<table>` (alphabetical `<tableA>_<tableB>` join table with `ON DELETE CASCADE` and batch-populated `[]data.Ref`), `has_many=<child_table>` (`[]int64` or `[]data.Ref`), `GET /api/<plural>/all` (`Store.All`, `data.AllQuery`) for relation pickers, and `weft scaffold` support for `<name>:belongs_to` (a `Select` field, and a column showing the target's name), `<name>:many_to_many` (a `Select multiple` field), and `<name>:has_many`.
+- Explicit migrations with `db.Migrate` (`data.Migration`, `data.RenameTable`, `data.DropTable`, `data.RenameColumn`, `data.DropColumn`, `data.AddForeignKey`), recorded in `_warp_migrations` with fresh-database baselining, projected-schema preflight checks, per-step digests, and MySQL per-step crash recovery.
+- Apps from 0.0.25 kept a relation as a plain `<name>_id` (`category_id:int`). To make it a `belongs_to`, tag the field and add `data.AddForeignKey("products", "category_id")` to `db.Migrate`; on SQLite, start refuses until you do, and prints the line. It keeps the rows, and refuses while one points at no record.
+- `weft upgrade` keeps an app's `AGENTS.md` (an app from 0.0.25 has one that says five routes and no `weft db`), writes the new template's to `.weft/AGENTS.md`, and says to compare them.
+- `db.Diff`, `data.FormatDiff`, `WARP_DB_DIFF=1`, and `weft db` to compare the live database read-only against the app's registered stores and `db.Migrate` list.
+- The login works on PostgreSQL and MySQL as on SQLite: its users, sessions, mailed tokens, invitations, API keys and failed-login count, tested on all three. A sign-in holds its user's row, so a password changed or reset at the same moment ends that session on every engine; register's and forgot's mail, sent after the answer, is tried again while the database is busy (two transactions making tokens at once can deadlock on MySQL); `authtest.As` runs no SQL of its own.
+- `Store.GetForUpdate` holds a record until the transaction ends; `data.Busy(err)` reports a busy database's 503.
+- A change from 0.0.25: `DeleteBy` and `DeleteBefore` now soft-delete on a store of `data.SoftRecord`, marking the records deleted as `Delete` does, where they removed the rows; and on any store they answer 409, deleting nothing, for a parent that still has records belonging to it. They delete only the records they checked, so one another transaction moves into their condition meanwhile stays.
+- `DataTable` passes each `#<key>-field` slot to its `EntityDialog`. `weft scaffold` gives a `many_to_many` only its `#<singular>_ids-field` slot, so `EntityDialog` draws every other field, its dates through `useDateFields()`: an edit undone keeps the stored instant, and a cancelled one is forgotten.
+
 ## 0.0.25
 
 - Accounts (0.2.0). The login has four roles, owner, administrator, member

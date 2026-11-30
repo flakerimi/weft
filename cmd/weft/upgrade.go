@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"text/template"
 
 	"github.com/flakerimi/weft"
 )
@@ -106,6 +107,12 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if err := keepDist(appDir); err != nil {
 		return fail(stderr, "upgrade", err)
 	}
+	// AGENTS.md is the app's own, written over by nothing: the new
+	// template's goes into .weft, for the author to compare.
+	ownAgents, err := writeTemplateAgents(bundle, appDir, name)
+	if err != nil {
+		return fail(stderr, "upgrade", err)
+	}
 	// mail.Module(), checked above, and the pages for the links it mails.
 	if addedMail {
 		if err := os.WriteFile(modulesGo, moduleList, 0o644); err != nil {
@@ -135,6 +142,9 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintf(stdout, "Moved %s from Weft %s to %s\n", name, cfg.Version, weft.Version)
+	if ownAgents {
+		fmt.Fprintf(stdout, "AGENTS.md is the app's own, so it was kept; compare it with Weft %s's, in .weft/AGENTS.md.\n", weft.Version)
+	}
 	if login && !middleware {
 		fmt.Fprintln(stdout, `Next: list middleware.Module() in app/modules.go, first, so the lines the other modules log are in its format, with the import "github.com/flakerimi/weft/warp/middleware"; it adds security headers, a request log and a rate limit on /api.`)
 	}
@@ -315,4 +325,31 @@ func compareNumbers(a, b string) int {
 		return c
 	}
 	return strings.Compare(a, b)
+}
+
+// writeTemplateAgents writes the template's AGENTS.md, rendered for the app
+// named name at this weft's version, into the app's .weft/AGENTS.md, and says
+// whether the app has an AGENTS.md of its own. A bundle with no AGENTS.md in
+// its template writes nothing.
+func writeTemplateAgents(bundle fs.FS, appDir, name string) (own bool, err error) {
+	src, err := fs.ReadFile(bundle, "template/AGENTS.md.tmpl")
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, unreadableBundle(err)
+	}
+	t, err := template.New("AGENTS.md.tmpl").Delims("[[", "]]").Option("missingkey=error").Parse(string(src))
+	if err != nil {
+		return false, err
+	}
+	var b strings.Builder
+	if err := t.Execute(&b, templateData{Name: name, Version: weft.Version, LocalGo: localModule(weft.Version)}); err != nil {
+		return false, err
+	}
+	if err := os.WriteFile(filepath.Join(appDir, ".weft", "AGENTS.md"), []byte(b.String()), 0o644); err != nil {
+		return false, err
+	}
+	_, err = os.Stat(filepath.Join(appDir, "AGENTS.md"))
+	return err == nil, nil
 }

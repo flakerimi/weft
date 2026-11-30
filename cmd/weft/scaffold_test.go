@@ -79,22 +79,26 @@ func TestScaffoldTypes(t *testing.T) {
 		"live:bool":                   {"bool", `json:"live" data:"sort,filter"`},
 		"live:bool:nullable":          {"*bool", `json:"live" data:"sort,filter"`},
 		// A date or datetime that is not required is a pointer, so emptied it is null.
-		"on:date":                {"*time.Time", `json:"on" warp:"date" data:"sort"`},
-		"on:date:required":       {"time.Time", `json:"on" warp:"required,date" data:"sort"`},
-		"at:datetime":            {"*time.Time", `json:"at" data:"sort"`},
-		"at:datetime:nullable":   {"*time.Time", `json:"at" data:"sort"`},
-		"at:datetime:required":   {"time.Time", `json:"at" warp:"required" data:"sort"`},
-		"kind:enum=a,b,c":        {"string", `json:"kind" warp:"enum=a|b|c" data:"sort,filter"`},
-		"kind:enum=a,b:nullable": {"*string", `json:"kind" warp:"enum=a|b" data:"sort,filter"`},
-		"code:string:unique":     {"string", `json:"code" warp:"unique" data:"sort,search"`},
-		"n:int:unique:min=1":     {"int64", `json:"n" warp:"min=1,unique" data:"sort"`},
+		"on:date":                   {"*time.Time", `json:"on" warp:"date" data:"sort"`},
+		"on:date:required":          {"time.Time", `json:"on" warp:"required,date" data:"sort"`},
+		"at:datetime":               {"*time.Time", `json:"at" data:"sort"`},
+		"at:datetime:nullable":      {"*time.Time", `json:"at" data:"sort"`},
+		"at:datetime:required":      {"time.Time", `json:"at" warp:"required" data:"sort"`},
+		"kind:enum=a,b,c":           {"string", `json:"kind" warp:"enum=a|b|c" data:"sort,filter"`},
+		"kind:enum=a,b:nullable":    {"*string", `json:"kind" warp:"enum=a|b" data:"sort,filter"`},
+		"code:string:unique":        {"string", `json:"code" warp:"unique" data:"sort,search"`},
+		"n:int:unique:min=1":        {"int64", `json:"n" warp:"min=1,unique" data:"sort"`},
+		"category:belongs_to":       {"int64", `json:"category_id" warp:"required" data:"sort,filter,belongs_to=categories"`},
+		"brand:belongs_to:nullable": {"*int64", `json:"brand_id" data:"sort,filter,belongs_to=brands"`},
+		"tags:many_to_many":         {"[]int64", `json:"tag_ids" data:"many_to_many=tags"`},
+		"products:has_many":         {"[]int64", `json:"product_ids" warp:"readonly" data:"has_many=products"`},
 	} {
-		s, err := parseScaffold([]string{"thing", arg, "--api"})
+		s, err := parseScaffold([]string{"thing", "name", arg, "--api"})
 		if err != nil {
 			t.Errorf("%s: %s", arg, err.msg)
 			continue
 		}
-		if f := s.Fields[0]; f.goType() != want.goType || f.tag() != want.tag {
+		if f := s.Fields[1]; f.goType() != want.goType || f.tag() != want.tag {
 			t.Errorf("%s: %s `%s`, want %s `%s`", arg, f.goType(), f.tag(), want.goType, want.tag)
 		}
 	}
@@ -105,7 +109,7 @@ func TestScaffoldTypes(t *testing.T) {
 func TestScaffoldRefuses(t *testing.T) {
 	t.Chdir(t.TempDir())
 	usage := "usage is weft scaffold <name> <field[:type[:modifier...]]>... [--plural <word>] [--api]."
-	types := "use string, text, email, url, int, float, bool, date, datetime or enum=a,b"
+	types := "use string, text, email, url, int, float, bool, date, datetime, enum=a,b, belongs_to, has_many or many_to_many"
 	for _, c := range []struct {
 		args []string
 		code int
@@ -172,13 +176,15 @@ func TestScaffoldRefuses(t *testing.T) {
 		{[]string{"product", "name", "--nope"}, 2, "weft scaffold: flag provided but not defined: -nope; " + usage},
 		{[]string{"product", "name", "--plural"}, 2, "weft scaffold: flag needs an argument: -plural; " + usage},
 		// Types of later milestones: exit 1, and the milestone named.
-		{[]string{"product", "maker:belongs_to"}, 1, `weft scaffold: field "maker" has type "belongs_to", and relations land in Weft 0.3.0 (W3); use a scalar type for now.`},
-		{[]string{"product", "parts:has_many"}, 1, `weft scaffold: field "parts" has type "has_many", and relations land in Weft 0.3.0 (W3); use a scalar type for now.`},
-		{[]string{"product", "tags:many_to_many"}, 1, `weft scaffold: field "tags" has type "many_to_many", and relations land in Weft 0.3.0 (W3); use a scalar type for now.`},
 		{[]string{"product", "photo:image"}, 1, `weft scaffold: field "photo" has type "image", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`},
 		{[]string{"product", "manual:file:nullable"}, 1, `weft scaffold: field "manual" has type "file", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`},
 		{[]string{"product", "extra:json"}, 1, `weft scaffold: field "extra" has type "json", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
 		{[]string{"product", "title:translated"}, 1, `weft scaffold: field "title" has type "translated", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
+		// Relation JSON-key collisions and resources with no text field: exit 2 before writing any file.
+		{[]string{"ticket", "title:string", "tag_ids:string", "tags:many_to_many", "--api"}, 2, `weft scaffold: fields "tag_ids" and "tags" would both use the JSON key "tag_ids"; rename one.`},
+		{[]string{"ticket", "title:string", "category_id:int", "category:belongs_to", "--api"}, 2, `weft scaffold: fields "category_id" and "category" would both use the JSON key "category_id"; rename one.`},
+		{[]string{"counter", "n:int", "--api"}, 2, `weft scaffold: resource "counter" has no text field to name its records in /all; add one, such as name:string.`},
+		{[]string{"team", "tickets:has_many", "--api"}, 2, `weft scaffold: resource "team" has no text field to name its records in /all; add one, such as name:string.`},
 	} {
 		code, out, errs := scaffold(t, c.args...)
 		if code != c.code || errs != c.want+"\n" || out != "" {
@@ -416,6 +422,10 @@ func TestScaffoldPreflight(t *testing.T) {
 		{"modules.go does not parse", "package app\n\nfunc Modules( {\n", "", nil, "weft scaffold: app/modules.go does not parse (app/modules.go:3:15: expected ')', found '{'); fix it, then run weft scaffold again."},
 		{"no data module", strings.Replace(templateModules, "\t\tdata.Module(),\n", "", 1), "", nil, "weft scaffold: app/modules.go does not list data.Module(), which keeps the records; add it first in Modules(), import a database driver in main.go as weft create's template does, then run weft scaffold again."},
 		{"a package of that name is imported", strings.Replace(templateModules, "\"myapp/app/hello\"", "\"myapp/app/hello\"\n\t\"example.com/products\"", 1), "", nil, "weft scaffold: app/modules.go imports a package named products already; choose another resource name, or give another with --plural."},
+		{"belongs_to target not scaffolded yet", templateModules, "", []string{"category:belongs_to"}, `weft scaffold: field "category" belongs_to categories, which app/modules.go does not list; run weft scaffold category name:string first.`},
+		{"belongs_to user without auth module", strings.Replace(strings.Replace(templateModules, "\t\"github.com/flakerimi/weft/warp/auth\"\n", "", 1), "\t\tauth.Module(),\n", "", 1), "", []string{"user:belongs_to"}, `weft scaffold: field "user" belongs_to users, which warp/auth keeps; add auth.Module() to app/modules.go first.`},
+		{"many_to_many target not scaffolded yet", templateModules, "", []string{"tags:many_to_many"}, `weft scaffold: field "tags" is many_to_many with tags, which app/modules.go does not list; run weft scaffold tag name:string first.`},
+		{"has_many target not scaffolded yet", templateModules, "", []string{"items:has_many"}, "weft scaffold: field \"items\" is has_many with items, which app/modules.go does not list; scaffold product without items:has_many first, then run weft scaffold item name:string product:belongs_to, then add ItemIDs []int64 `json:\"item_ids\" warp:\"readonly\" data:\"has_many=items\"` to app/products/model.go."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			app := fakeApp(t, c.modules, true)
@@ -580,6 +590,36 @@ func TestScaffoldWritesGo(t *testing.T) {
 	}
 }
 
+func TestScaffoldWritesRelationFields(t *testing.T) {
+	relModules := strings.Replace(strings.Replace(templateModules,
+		"\t\"myapp/app/hello\"\n", "\t\"myapp/app/hello\"\n\t\"myapp/app/brands\"\n\t\"myapp/app/categories\"\n\t\"myapp/app/tags\"\n", 1),
+		"\t\thello.Module(), // the public route\n", "\t\thello.Module(), // the public route\n\t\tbrands.Module(),\n\t\tcategories.Module(),\n\t\ttags.Module(),\n", 1)
+	files, _ := planned(t, relModules, true, "product", "name:string:required:unique", "category:belongs_to", "brand:belongs_to:nullable", "tags:many_to_many", "--api")
+	model := files["app/products/model.go"]
+	for _, want := range []string{
+		"\tCategoryID int64      `json:\"category_id\" warp:\"required\" data:\"sort,filter,belongs_to=categories\"`\n",
+		"\tCategory   *data.Ref  `json:\"category,omitempty\" warp:\"readonly\"`\n",
+		"\tBrandID    *int64     `json:\"brand_id\" data:\"sort,filter,belongs_to=brands\"`\n",
+		"\tBrand      *data.Ref  `json:\"brand,omitempty\" warp:\"readonly\"`\n",
+		"\tTagIDs     []int64    `json:\"tag_ids\" data:\"many_to_many=tags\"`\n",
+		"\tTags       []data.Ref `json:\"tags\" warp:\"readonly\"`\n",
+	} {
+		if !strings.Contains(model, want) {
+			t.Errorf("product model.go lacks %q:\n%s", want, model)
+		}
+	}
+
+	catModules := strings.Replace(strings.Replace(templateModules,
+		"\t\"myapp/app/hello\"\n", "\t\"myapp/app/hello\"\n\t\"myapp/app/products\"\n", 1),
+		"\t\thello.Module(), // the public route\n", "\t\thello.Module(), // the public route\n\t\tproducts.Module(),\n", 1)
+	catFiles, _ := planned(t, catModules, true, "category", "name:string:required:unique", "products:has_many", "--api")
+	catModel := catFiles["app/categories/model.go"]
+	wantHM := "\tProductIDs []int64 `json:\"product_ids\" warp:\"readonly\" data:\"has_many=products\"`\n"
+	if !strings.Contains(catModel, wantHM) {
+		t.Errorf("category model.go lacks %q:\n%s", wantHM, catModel)
+	}
+}
+
 // With no auth in app/modules.go the routes are open, and the plan says so.
 func TestScaffoldWithoutAuth(t *testing.T) {
 	modules := strings.Replace(strings.Replace(templateModules, "\t\"github.com/flakerimi/weft/warp/auth\"\n", "", 1), "\t\tauth.Module(),\n", "", 1)
@@ -733,9 +773,150 @@ func TestScaffoldPagesUsePerm(t *testing.T) {
 	}
 }
 
-// A model with no string field links its rows from the id.
+// A model with no string field (only text) links its rows from the id.
+// A table with relations is guarded as any other, asks for its choices only
+// once the session may read it, and its many_to_many gets a field slot of its
+// own, so EntityDialog draws every other field, its dates with useDateFields.
+func TestScaffoldRelationPagesUsePermAndDates(t *testing.T) {
+	s, err := parseScaffold([]string{"product", "name", "category:belongs_to", "tags:many_to_many", "on:date", "at:datetime:required"})
+	if err != nil {
+		t.Fatal(err.msg)
+	}
+	r := newResource(s)
+	r.Auth = true
+	table, view := r.tableVue(), r.viewVue()
+	for _, want := range []string{
+		"<Guard perm=\"products:read\">", "perm=\"products\"", "@error=\"listFailed\"",
+		"import { requireSession, sessionEnded, useDateFields, wireTimeText, type EntityFieldConfig, type TableColumn } from '@weft/ui'",
+		"  if (!(await requireSession({ perm: 'products:read' }))) return\n  categoriesOptions.value = (await api.categories.all())",
+		"\nuseDateFields()\n",
+		"  { name: 'tag_ids', label: 'Tags' },\n",
+		`<template #tag_ids-field="{ state, record }">
+      <Select v-if="bindRecord(record)" v-model="state.tag_ids" :items="tagsOptions" multiple placeholder="Tags" />
+    </template>`,
+	} {
+		if !strings.Contains(unindented(table), unindented(want)) {
+			t.Errorf("ProductsTable.vue lacks %q:\n%s", want, table)
+		}
+	}
+	// No copy of EntityDialog's date handling, and no form of its own.
+	for _, copied := range []string{"#dialog", "setDate", "setLocal", "localOf", "halves", "reactive", "<DatePicker", "<InputTime", "wireToLocal", "localToWire", "wireToDate", "dateToWire"} {
+		if strings.Contains(table, copied) {
+			t.Errorf("ProductsTable.vue has %q:\n%s", copied, table)
+		}
+	}
+	// Never the browser's own controls, which a Weft component replaces.
+	for _, raw := range []string{"<input", `type="date"`, `type="datetime-local"`, "datetime-local"} {
+		if strings.Contains(table, raw) {
+			t.Errorf("ProductsTable.vue has %q:\n%s", raw, table)
+		}
+	}
+	for _, want := range []string{"<Guard perm=\"products:read\">", "Category: {{ record.category?.name ?? '' }}", "Tags: {{ record.tags.map((r) => r.name).join(', ') }}", "On: {{ wireTimeText(record.on, 'date') }}"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("ProductView.vue lacks %q:\n%s", want, view)
+		}
+	}
+	r.Auth = false
+	if table := r.tableVue(); strings.Contains(table, "ession") || strings.Contains(table, "Guard") || !strings.Contains(table, "onMounted(async () => {\n  categoriesOptions.value") {
+		t.Errorf("ProductsTable.vue without auth:\n%s", table)
+	}
+}
+
+// A user:belongs_to is named by the user's name or, when it is empty, their
+// email, in the table and on the record's page; the dialog's field is a Select
+// of the users when the session may read them, and the user, read-only,
+// otherwise, with the visitor as the new record's user.
+func TestScaffoldUserBelongsToPages(t *testing.T) {
+	s, err := parseScaffold([]string{"note", "title", "user:belongs_to:nullable"})
+	if err != nil {
+		t.Fatal(err.msg)
+	}
+	r := newResource(s)
+	r.Auth = true
+	table, view := r.tableVue(), r.viewVue()
+	for _, want := range []string{
+		"import { computed, onMounted, ref } from 'vue'",
+		"import { requireSession, sessionEnded, useSession, type EntityFieldConfig, type TableColumn } from '@weft/ui'",
+		"  const visitor = await requireSession({ perm: 'notes:read' })\n  if (!visitor) return\n",
+		"  canReadUsers.value = useSession().can('users:read')\n",
+		"  usersOptions.value = canReadUsers.value ? await allUsers() : [{ label: visitor.name || visitor.email, value: visitor.id }]\n",
+		"const l = await api.auth.users({ page, per_page: 100, sort: 'email' })",
+		"for (const u of l.items) out.push({ label: u.name || u.email, value: u.id })",
+		"{ key: 'user_id', label: 'User', sortable: true, format: (_, row) => userLabel(row.user_id, row.user?.name) },",
+		"  { name: 'user_id', label: 'User' },\n",
+		"const userDefaults = () => ({ user_id: me.value ?? undefined })",
+		":defaults=\"userDefaults\"",
+		`<template #user_id-field="{ state, record }">
+      <Select v-if="canReadUsers" v-model="state.user_id" :items="usersOptions" placeholder="User" />
+      <Input v-else :model-value="userLabel(state.user_id, record?.user?.name)" readonly />
+    </template>`,
+	} {
+		if !strings.Contains(unindented(table), unindented(want)) {
+			t.Errorf("NotesTable.vue lacks %q:\n%s", want, table)
+		}
+	}
+	for _, gone := range []string{"InputNumber", "step: 1", "row.user?.name ?? ''"} {
+		if strings.Contains(table, gone) {
+			t.Errorf("NotesTable.vue has %q:\n%s", gone, table)
+		}
+	}
+	for _, want := range []string{
+		"import { entityProblem, requireSession, useParams, useSession, type SessionUser } from '@weft/ui'",
+		"    const visitor = await requireSession({ perm: 'notes:read' })\n    if (!visitor) return\n",
+		"      userName.value = await userNameOf(record.value.user_id, record.value.user?.name, visitor)\n",
+		"  if (id === visitor.id) return visitor.email\n",
+		"  if (useSession().can('users:read')) {\n",
+		"<span>User: {{ userName }}</span>",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("NoteView.vue lacks %q:\n%s", want, view)
+		}
+	}
+}
+
+// data.Resource registers six routes, and the generated comments say so,
+// with all among the routes :read opens.
+func TestScaffoldCommentsSaySixRoutes(t *testing.T) {
+	s, err := parseScaffold([]string{"product", "name"})
+	if err != nil {
+		t.Fatal(err.msg)
+	}
+	r := newResource(s)
+	model, err2 := r.model()
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	if got := strings.Join(strings.Fields(strings.ReplaceAll(string(model), "//", "")), " "); !strings.Contains(got, "its six routes under /api/products") {
+		t.Errorf("model.go:\n%s", model)
+	}
+	for _, auth := range []bool{true, false} {
+		r.Auth = auth
+		routes, err := r.routes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(strings.Fields(strings.ReplaceAll(string(routes), "//", "")), " ")
+		want := "Register adds the six routes of the products, open to anyone"
+		if auth {
+			want = "Register adds the six routes of the products, each behind its permission: products:read to list, all and show,"
+		}
+		if !strings.Contains(got, want) {
+			t.Errorf("routes.go with auth %v lacks %q:\n%s", auth, want, routes)
+		}
+	}
+}
+
+// unindented is text with each line's leading spaces taken away.
+func unindented(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimLeft(l, " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
 func TestScaffoldLinksFromTheID(t *testing.T) {
-	files, _ := planned(t, templateModules, true, "reading", "value:float:required")
+	files, _ := planned(t, templateModules, true, "reading", "notes:text", "value:float:required")
 	table := files["web/components/ReadingsTable.vue"]
 	if !strings.Contains(table, "{ key: 'id', label: 'Id', sortable: true, rowHeader: true },") || !strings.Contains(table, "<template #id-cell=\"{ row }\">") || !strings.Contains(table, "label-key=\"id\"") {
 		t.Errorf("ReadingsTable.vue:\n%s", table)
@@ -765,7 +946,7 @@ func goIn(t *testing.T, dir string, args ...string) string {
 
 // In a created app: weft scaffold writes the resource, its Go vets and its
 // story test passes over SQLite, weft gen has run, and the client has the
-// five routes and the schema.
+// six routes and the schema.
 func TestScaffoldInACreatedApp(t *testing.T) {
 	app := scaffoldedApp(t)
 	code, out, errs := scaffold(t, "product", "name:string:required:max=120:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required")
@@ -831,6 +1012,153 @@ func TestScaffoldEveryTypeAPI(t *testing.T) {
 	}
 }
 
+func TestScaffoldRelationsInACreatedApp(t *testing.T) {
+	app := scaffoldedApp(t)
+
+	// 1. Both out-of-order attempts on a fresh app refuse before writing anything.
+	before := tree(t, filepath.Join(app, "app"))
+	if code, _, errs := scaffold(t, "category", "name:string:required:unique", "products:has_many"); code != 1 ||
+		!strings.Contains(errs, "weft scaffold: field \"products\" is has_many with products, which app/modules.go does not list; scaffold category without products:has_many first, then run weft scaffold product name:string category:belongs_to, then add ProductIDs []int64 `json:\"product_ids\" warp:\"readonly\" data:\"has_many=products\"` to app/categories/model.go.") {
+		t.Fatalf("out-of-order category has_many: exit %d, %q", code, errs)
+	}
+	if code, _, errs := scaffold(t, "product", "name:string:required:unique", "category:belongs_to"); code != 1 ||
+		!strings.Contains(errs, `weft scaffold: field "category" belongs_to categories, which app/modules.go does not list; run weft scaffold category name:string first.`) {
+		t.Fatalf("out-of-order product belongs_to: exit %d, %q", code, errs)
+	}
+	if after := tree(t, filepath.Join(app, "app")); !mapsEqual(before, after) {
+		t.Fatal("refused relation scaffolds changed app/")
+	}
+
+	// 2. Working order: three-level belongs_to chain (section -> category -> product),
+	// custom --plural (brand --plural makers), user:belongs_to (targeting auth's users),
+	// and target with min constraints (team name:string:required:min=8 rank:int:required:min=10 -> ticket).
+	if code, out, errs := scaffold(t, "section", "name:string:required:unique"); code != 0 {
+		t.Fatalf("scaffold section: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "category", "name:string:required:unique", "section:belongs_to"); code != 0 {
+		t.Fatalf("scaffold category: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "tag", "name:string:required:unique"); code != 0 {
+		t.Fatalf("scaffold tag: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "brand", "name:string:required:unique", "--plural", "makers"); code != 0 {
+		t.Fatalf("scaffold brand --plural makers: exit %d: %s%s", code, out, errs)
+	}
+	// R4-M4: Put a helper struct ABOVE Brand in app/makers/model.go and verify inspectModelSingular still resolves brand:belongs_to to makers.
+	makerModelPath := filepath.Join(app, "app", "makers", "model.go")
+	makerModelBytes, err := os.ReadFile(makerModelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makerWithHelper := strings.Replace(string(makerModelBytes),
+		"type Brand struct {\n",
+		"type MakerMeta struct {\n\tNote string `json:\"note\"`\n}\n\ntype Brand struct {\n",
+		1)
+	if err := os.WriteFile(makerModelPath, []byte(makerWithHelper), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The dates beside many_to_many: the dialog the table draws itself has date and time controls too.
+	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "category:belongs_to", "brand:belongs_to:nullable", "user:belongs_to:nullable", "tags:many_to_many", "launch_on:date", "ends_at:datetime:required"); code != 0 {
+		t.Fatalf("scaffold product: exit %d: %s%s", code, out, errs)
+	}
+	// R3-I1: --plural parent with has_many (vendor --plural suppliers -> item vendor:belongs_to -> paste printed ItemIDs line with :vendor_id).
+	if code, _, errs := scaffold(t, "vendor", "name:string:required:unique", "items:has_many", "--plural", "suppliers", "--api"); code != 1 ||
+		!strings.Contains(errs, `ItemIDs []int64 `+"`"+`json:"item_ids" warp:"readonly" data:"has_many=items:vendor_id"`+"`") {
+		t.Fatalf("out-of-order --plural vendor has_many: exit %d, %q", code, errs)
+	}
+	if code, out, errs := scaffold(t, "vendor", "name:string:required:unique", "--plural", "suppliers", "--api"); code != 0 {
+		t.Fatalf("scaffold vendor --plural suppliers: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "item", "name:string:required:unique", "vendor:belongs_to", "--api"); code != 0 {
+		t.Fatalf("scaffold item: exit %d: %s%s", code, out, errs)
+	}
+	supModelPath := filepath.Join(app, "app", "suppliers", "model.go")
+	supModelBytes, err := os.ReadFile(supModelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedSupModel := strings.Replace(string(supModelBytes),
+		"\tName string `json:\"name\" warp:\"required,unique\" data:\"sort,search\"`\n}",
+		"\tName    string  `json:\"name\" warp:\"required,unique\" data:\"sort,search\"`\n\tItemIDs []int64 `json:\"item_ids\" warp:\"readonly\" data:\"has_many=items:vendor_id\"`\n}",
+		1)
+	if err := os.WriteFile(supModelPath, []byte(updatedSupModel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := scaffold(t, "team", "name:string:required:min=8", "rank:int:required:min=10", "--api"); code != 0 {
+		t.Fatalf("scaffold team: exit %d: %s%s", code, out, errs)
+	}
+	// R3-M1: A helper struct in app/teams/model.go is ignored by parseTargetModelFields,
+	// whereas a required field on Team with an unsamplable type (such as int32) refuses up front naming the file and field.
+	teamModelPath := filepath.Join(app, "app", "teams", "model.go")
+	teamModelOrig, err := os.ReadFile(teamModelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamWithUnsamplable := strings.Replace(string(teamModelOrig),
+		"type Team struct {\n\tdata.Record\n",
+		"type TeamStats struct {\n\tCount int64 `json:\"count\" warp:\"required\"`\n}\n\ntype Team struct {\n\tdata.Record\n\tSize int32 `json:\"size\" warp:\"required\"`\n",
+		1)
+	if err := os.WriteFile(teamModelPath, []byte(teamWithUnsamplable), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := scaffold(t, "ticket", "name:string:required", "team:belongs_to", "user:belongs_to", "--api"); code != 1 ||
+		!strings.Contains(errs, "app/teams/model.go") || !strings.Contains(errs, "Team.Size") {
+		t.Fatalf("unsamplable required field on target Team: exit %d, %q", code, errs)
+	}
+	teamWithHelperOnly := strings.Replace(string(teamModelOrig),
+		"type Team struct {\n\tdata.Record\n",
+		"type TeamStats struct {\n\tCount int64 `json:\"count\" warp:\"required\"`\n}\n\ntype Team struct {\n\tdata.Record\n",
+		1)
+	if err := os.WriteFile(teamModelPath, []byte(teamWithHelperOnly), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := scaffold(t, "ticket", "name:string:required", "team:belongs_to", "user:belongs_to", "--api"); code != 0 {
+		t.Fatalf("scaffold ticket with helper struct in teams/model.go: exit %d: %s%s", code, out, errs)
+	}
+
+	// Verify ProductsTable.vue renders the many_to_many picker in DataTable's #tag_ids-field slot (never #toolbar)
+	// and does not override resource.update with a toolbar ref that wipes tags on edit.
+	prodTableBytes, err := os.ReadFile(filepath.Join(app, "web", "components", "ProductsTable.vue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prodTable := string(prodTableBytes)
+	if strings.Contains(prodTable, "#toolbar") || strings.Contains(prodTable, "selectedM2M") || !strings.Contains(prodTable, "<template #tag_ids-field=\"{ state, record }\">") || !strings.Contains(prodTable, "v-model=\"state.tag_ids\"") || !strings.Contains(prodTable, "delete patch.tag_ids") {
+		t.Fatalf("ProductsTable.vue must bind state.tag_ids in #tag_ids-field and omit unchanged tag_ids on update:\n%s", prodTable)
+	}
+
+	// 3. Step 3 of the documented sequence: add the printed ProductIDs line to app/categories/model.go, and regenerate types.
+	catModelPath := filepath.Join(app, "app", "categories", "model.go")
+	catModelBytes, err := os.ReadFile(catModelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedCatModel := strings.Replace(string(catModelBytes),
+		"\tSection   *data.Ref `json:\"section,omitempty\" warp:\"readonly\"`\n}",
+		"\tSection    *data.Ref `json:\"section,omitempty\" warp:\"readonly\"`\n\tProductIDs []int64   `json:\"product_ids\" warp:\"readonly\" data:\"has_many=products\"`\n}",
+		1)
+	if err := os.WriteFile(catModelPath, []byte(updatedCatModel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var gout, gerr bytes.Buffer
+	if code := run([]string{"gen"}, &gout, &gerr); code != 0 {
+		t.Fatalf("weft gen after adding ProductIDs: exit %d: %s%s", code, &gout, &gerr)
+	}
+
+	// 4. Verify Go vet, all story tests (including real target seeding, min constraints, 3-level chain, user:belongs_to, and relation assertions), and pnpm typecheck on the generated relation pages!
+	goIn(t, app, "vet", "-tags", "dev", "./...")
+	for _, pkg := range []string{"./app/sections", "./app/categories", "./app/tags", "./app/makers", "./app/products", "./app/suppliers", "./app/items", "./app/teams", "./app/tickets"} {
+		if test := goIn(t, app, "test", "-count=1", "-tags", "dev", pkg); !strings.Contains(test, "ok  \t") {
+			t.Errorf("go test %s:\n%s", pkg, test)
+		}
+	}
+	cmd := exec.Command("pnpm", "typecheck")
+	cmd.Dir = app
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("pnpm typecheck on relation pages: %v\n%s", err, out)
+	}
+}
+
 // An app whose modules have no auth gets open routes, a one-line note, and
 // a story with no login in it, which passes.
 func TestScaffoldWithoutAuthInACreatedApp(t *testing.T) {
@@ -856,8 +1184,11 @@ func TestScaffoldWithoutAuthInACreatedApp(t *testing.T) {
 // pages, weft build, the type check, and the pages driven in a browser.
 func TestScaffoldedPagesInBrowser(t *testing.T) {
 	app := scaffoldedApp(t)
-	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required"); code != 0 {
-		t.Fatalf("weft scaffold: exit %d: %s%s", code, out, errs)
+	if code, out, errs := scaffold(t, "tag", "name:string:required:unique"); code != 0 {
+		t.Fatalf("weft scaffold tag: exit %d: %s%s", code, out, errs)
+	}
+	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required", "tags:many_to_many", "launch_on:date", "ends_at:datetime", "user:belongs_to:nullable"); code != 0 {
+		t.Fatalf("weft scaffold product: exit %d: %s%s", code, out, errs)
 	}
 	if out, err := exec.Command("pnpm", "typecheck").CombinedOutput(); err != nil {
 		t.Fatalf("pnpm typecheck: %v\n%s", err, out)

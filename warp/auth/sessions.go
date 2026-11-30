@@ -99,9 +99,10 @@ func (m *module) signedIn(r *http.Request) (User, int64, error) {
 
 // expired removes every session, mailed token, invitation and API key that
 // has ended. Each ends at its expires_at, so one ending now is removed too: the
-// store keeps times to the nanosecond.
+// store keeps times to the microsecond, on every engine, so the first time
+// after now that it can keep is a microsecond on.
 func (m *module) expired(ctx context.Context, now time.Time) error {
-	end := now.Add(time.Nanosecond)
+	end := now.Add(time.Microsecond)
 	if _, err := m.sessions.DeleteBefore(ctx, "expires_at", end); err != nil {
 		return err
 	}
@@ -135,9 +136,10 @@ func (m *module) signIn(ctx context.Context, u userRow) error {
 	err := m.db.Tx(ctx, func(ctx context.Context) error {
 		// The password checked may have changed, or the user gone, since it
 		// was read: a sign-in under way while a password changes or is reset
-		// keeps no session. In this transaction, a change after it ends the
-		// session as it ends the others.
-		stored, err := m.users.Get(ctx, u.ID)
+		// keeps no session. The user is held until this transaction ends, so
+		// a change under way is waited for and read, and a change after it
+		// sees this session and ends it as it ends the others.
+		stored, err := m.users.GetForUpdate(ctx, u.ID)
 		if isNotFound(err) || err == nil && stored.PasswordHash != u.PasswordHash {
 			return warp.Unauthorized(errNoMatch)
 		}

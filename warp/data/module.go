@@ -10,9 +10,11 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 )
 
@@ -35,12 +38,23 @@ type dataModule struct{ db *DB }
 func (m *dataModule) Name() string { return "data" }
 
 func (m *dataModule) Register(app *warp.App) error {
-	m.db = &DB{app: app, names: map[string]bool{}, indexes: map[string]*indexOwner{}}
+	m.db = &DB{app: app, names: map[string]bool{}, indexes: map[string]*indexOwner{}, joins: map[string]*joinOwner{}, migNames: map[string]bool{}, migClashReported: map[string]bool{}}
 	warp.Provide(app, m.db)
 	return nil
 }
 
 func (m *dataModule) Migrate(ctx context.Context) error { return m.db.open(ctx) }
+
+func (m *dataModule) Diff(ctx context.Context, w io.Writer) (bool, error) {
+	diffs, err := m.db.Diff(ctx)
+	if err != nil {
+		return false, err
+	}
+	if _, err := io.WriteString(w, FormatDiff(diffs)); err != nil {
+		return false, err
+	}
+	return len(diffs) == 0, nil
+}
 
 // Stop waits for the transactions in flight to end, up to ctx's deadline,
 // refusing new ones from the moment it begins, then closes the database.
@@ -79,20 +93,45 @@ func For(app *warp.App) *DB { return warp.Need[*DB](app, "data") }
 type DB struct {
 	app *warp.App
 
-	mu      sync.Mutex
-	sql     *sql.DB
-	dialect dialect
-	tables  []*table
-	names   map[string]bool        // the tables stores keep
-	indexes map[string]*indexOwner // the unique indexes they need, by name
-	started bool                   // Migrate ran: no store may be made now
-	clock   func() time.Time
+	mu               sync.Mutex
+	sql              *sql.DB
+	dialect          dialect
+	tables           []*table
+	names            map[string]bool        // the tables stores keep
+	indexes          map[string]*indexOwner // the unique indexes they need, by name
+	joins            map[string]*joinOwner  // the many_to_many join tables they need, by name
+	migrations       []Migration            // explicit migrations registered via db.Migrate
+	migNames         map[string]bool        // names of registered migrations
+	moduleOrder      []string               // the modules that made a store or a migration, in the order they registered
+	migClashReported map[string]bool        // deduplicates migration/store clash mistakes
+	started          bool                   // Migrate ran: no store may be made now
+	clock            func() time.Time
 	// stopping is set once Stop begins: no Tx begins after it. txs counts
 	// the Tx calls running, running how many, for Stop to wait for.
 	stopping bool
 	txs      sync.WaitGroup
 	running  int
 	closed   bool // Stop closed the database
+}
+
+type hookedQuerier struct {
+	base querier
+	hook func(string)
+}
+
+func (h hookedQuerier) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	h.hook(query)
+	return h.base.ExecContext(ctx, query, args...)
+}
+
+func (h hookedQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	h.hook(query)
+	return h.base.QueryContext(ctx, query, args...)
+}
+
+func (h hookedQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	h.hook(query)
+	return h.base.QueryRowContext(ctx, query, args...)
 }
 
 // SQL returns the database's pool, for queries of the app's own that need it
@@ -112,12 +151,14 @@ func (db *DB) SetClock(now func() time.Time) {
 	db.clock = now
 }
 
-// Now is the time by the database's clock, in UTC: the one the stores write
-// created_at and updated_at by, and the one SetClock sets. A module that
-// keeps times of its own reads it, so a test moves every clock at once.
+// Now is the time by the database's clock, in UTC, truncated to
+// microseconds: the one the stores write created_at and updated_at by, and
+// the one SetClock sets. A module that keeps times of its own reads it, so a
+// test moves every clock at once.
 func (db *DB) Now() time.Time { return db.now() }
 
-// now is the time by the clock, in UTC.
+// now is the time by the clock, in UTC, truncated to microseconds so that
+// SQLite, PostgreSQL and MySQL keep identical precision.
 func (db *DB) now() time.Time {
 	db.mu.Lock()
 	clock := db.clock
@@ -125,7 +166,7 @@ func (db *DB) now() time.Time {
 	if clock == nil {
 		clock = time.Now
 	}
-	return clock().UTC()
+	return clock().UTC().Truncate(time.Microsecond)
 }
 
 // handle returns the open database and its dialect, nil before start.
@@ -137,7 +178,9 @@ func (db *DB) handle() (*sql.DB, dialect) {
 
 // add records a store's table, or reports why it cannot be kept.
 func (db *DB) add(t *table) bool {
+	t.module = db.app.Module()
 	db.mu.Lock()
+	db.seeModule(t.module)
 	started, taken := db.started, db.names[t.name]
 	// Index names join the table and the column with _, which either may
 	// hold, so two stores can ask for one name. Tables and indexes share one
@@ -147,6 +190,10 @@ func (db *DB) add(t *table) bool {
 	if other := db.indexes[t.name]; other != nil {
 		clashes = append(clashes, fmt.Sprintf("%s: the table would be named like the unique index for %s of the %s store; rename the table.",
 			t.name, other.col.field, other.table))
+	}
+	if other := db.joins[t.name]; other != nil {
+		clashes = append(clashes, fmt.Sprintf("%s: the table would be named like the many_to_many join table for %s of the %s store; rename the table.",
+			t.name, other.field, other.table))
 	}
 	for _, c := range t.cols {
 		if !c.unique {
@@ -162,6 +209,20 @@ func (db *DB) add(t *table) bool {
 				t.name, c.field, name, name))
 		}
 	}
+	for _, rel := range t.manyToMany {
+		jt, _, _ := joinTableInfo(t.name, rel.target)
+		pairA, pairB := t.name, rel.target
+		if pairA > pairB {
+			pairA, pairB = pairB, pairA
+		}
+		if db.names[jt] || jt == t.name {
+			clashes = append(clashes, fmt.Sprintf("%s: the many_to_many join table for %s would be named %s, which is the %s store's table; rename one table.",
+				t.name, rel.field, jt, jt))
+		} else if other := db.joins[jt]; other != nil && (other.pairA != pairA || other.pairB != pairB) {
+			clashes = append(clashes, fmt.Sprintf("%s: the many_to_many join table for %s would be named %s, which the %s store's %s already uses for (%s, %s); rename one table.",
+				t.name, rel.field, jt, other.table, other.field, other.pairA, other.pairB))
+		}
+	}
 	ok := !started && !taken && len(clashes) == 0
 	if ok {
 		db.names[t.name] = true
@@ -171,8 +232,21 @@ func (db *DB) add(t *table) bool {
 				db.indexes[t.indexName(c)] = &indexOwner{t.name, c}
 			}
 		}
+		for _, rel := range t.manyToMany {
+			jt, _, _ := joinTableInfo(t.name, rel.target)
+			pairA, pairB := t.name, rel.target
+			if pairA > pairB {
+				pairA, pairB = pairB, pairA
+			}
+			if db.joins[jt] == nil {
+				db.joins[jt] = &joinOwner{table: t.name, field: rel.field, pairA: pairA, pairB: pairB}
+			}
+		}
 	}
 	db.mu.Unlock()
+	if ok {
+		db.validateRelationTargets()
+	}
 	switch {
 	case started:
 		db.app.Mistake("the %s store was made after the app started; make it in a module's Register.", t.name)
@@ -216,34 +290,73 @@ type indexOwner struct {
 	col   *column
 }
 
+// joinOwner is the first many_to_many relation that claimed a join table name.
+type joinOwner struct {
+	table        string
+	field        string
+	pairA, pairB string
+}
+
 // open reads DB_DRIVER and DB_URL, opens the database and migrates every
 // table.
 func (db *DB) open(ctx context.Context) error {
 	db.mu.Lock()
 	db.started = true
 	tables := slices.Clone(db.tables)
+	migrations := slices.Clone(db.migrations)
+	moduleOrder := slices.Clone(db.moduleOrder)
 	db.mu.Unlock()
+
+	if err := checkStartupRelations(tables); err != nil {
+		return err
+	}
 
 	cfg := db.app.Config()
 	driver, url := cfg.Get("DB_DRIVER"), cfg.Get("DB_URL")
-	switch {
-	case driver == "":
+	var d dialect
+	sqlDriver := driver
+	switch driver {
+	case "":
 		return errors.New("DB_DRIVER is not set; add DB_DRIVER=sqlite and DB_URL=file:data/app.db to .env.")
-	case driver != "sqlite":
-		return fmt.Errorf("DB_DRIVER is %q, and this version of Warp speaks sqlite alone; set DB_DRIVER=sqlite in .env.", driver)
-	case !slices.Contains(sql.Drivers(), driver):
-		return fmt.Errorf("no database driver is named %q; import one in main.go, such as _ \"modernc.org/sqlite\".", driver)
-	case url == "":
+	case "sqlite":
+		d = sqlite{}
+		if !slices.Contains(sql.Drivers(), "sqlite") {
+			return errors.New(`no database driver is named "sqlite"; import one in main.go, such as _ "modernc.org/sqlite".`)
+		}
+	case "postgres":
+		d = postgres{}
+		switch {
+		case slices.Contains(sql.Drivers(), "pgx"):
+			sqlDriver = "pgx"
+		case slices.Contains(sql.Drivers(), "postgres"):
+			sqlDriver = "postgres"
+		default:
+			return errors.New(`no database driver is named "postgres"; import one in main.go, such as _ "github.com/jackc/pgx/v5/stdlib".`)
+		}
+	case "mysql":
+		d = mysql{}
+		if !slices.Contains(sql.Drivers(), "mysql") {
+			return errors.New(`no database driver is named "mysql"; import one in main.go, such as _ "github.com/go-sql-driver/mysql".`)
+		}
+	default:
+		return fmt.Errorf("DB_DRIVER is %q, and Warp speaks sqlite, postgres and mysql; set DB_DRIVER to one of those in .env.", driver)
+	}
+	if url == "" {
 		return errors.New("DB_URL is not set; add DB_URL=file:data/app.db to .env.")
 	}
-	var d dialect = sqlite{}
+	safeURL := redactURL(url)
 	cannot := func(err error) error {
-		return fmt.Errorf("the database at %s cannot be opened (%v); check DB_URL in .env.", url, err)
+		return fmt.Errorf("the database at %s cannot be opened (%v); check DB_URL in .env.", safeURL, err)
 	}
-	if path, query, _ := strings.Cut(url, "?"); path == "file:" && !strings.Contains("&"+query+"&", "&mode=memory&") {
-		return errors.New("DB_URL is file: with no file name, which SQLite opens as a temporary database lost when the app stops; name a file, as file:data/app.db, or write :memory: for a database in memory.")
+	if driver == "sqlite" {
+		if path, query, _ := strings.Cut(url, "?"); path == "file:" && !strings.Contains("&"+query+"&", "&mode=memory&") {
+			return errors.New("DB_URL is file: with no file name, which SQLite opens as a temporary database lost when the app stops; name a file, as file:data/app.db, or write :memory: for a database in memory.")
+		}
 	}
-	dsn, file, memory, notes := d.dsn(url)
+	dsn, file, memory, notes, err := d.dsn(url)
+	if err != nil {
+		return err
+	}
 	for _, note := range notes {
 		slog.Warn("data: " + note)
 	}
@@ -264,7 +377,7 @@ func (db *DB) open(ctx context.Context) error {
 			}
 		}
 	}
-	conn, err := sql.Open(driver, dsn)
+	conn, err := sql.Open(sqlDriver, dsn)
 	if err != nil {
 		return cannot(err)
 	}
@@ -274,7 +387,7 @@ func (db *DB) open(ctx context.Context) error {
 	if err := ping(ctx, conn, d); err != nil {
 		conn.Close()
 		if d.busy(err) {
-			return fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", url)
+			return fmt.Errorf("the database at %s is locked by another process; stop that process, or wait and start again.", safeURL)
 		}
 		return cannot(err)
 	}
@@ -282,7 +395,12 @@ func (db *DB) open(ctx context.Context) error {
 		conn.Close()
 		return err
 	}
-	dropped, err := migrate(ctx, conn, d, tables, url)
+	now := db.now()
+	if err := runExplicitMigrations(ctx, conn, d, tables, migrations, now, url); err != nil {
+		conn.Close()
+		return err
+	}
+	dropped, err := migrate(ctx, conn, d, tables, url, func(t *table) string { return migrationModule(t, migrations, moduleOrder) })
 	if err != nil {
 		conn.Close()
 		return err
@@ -294,6 +412,115 @@ func (db *DB) open(ctx context.Context) error {
 	db.sql, db.dialect = conn, d
 	db.mu.Unlock()
 	return nil
+}
+
+// redactURL masks the password in a database URL or MySQL DSN before it is
+// written into an error message or log line.
+func redactURL(raw string) string {
+	if strings.Contains(raw, "://") {
+		if u, err := neturl.Parse(raw); err == nil {
+			redacted := raw
+			if u.User != nil {
+				if _, hasPass := u.User.Password(); hasPass {
+					redacted = u.Redacted()
+				}
+			}
+			return redactQueryPassword(redacted)
+		}
+		// Fallback for an invalid URL that still contains user:pass@ before the host.
+		scheme, rest, _ := strings.Cut(raw, "://")
+		if at := strings.IndexByte(rest, '@'); at >= 0 {
+			if colon := strings.IndexByte(rest[:at], ':'); colon >= 0 {
+				return redactQueryPassword(scheme + "://" + rest[:colon] + ":xxxxx" + rest[at:])
+			}
+		}
+		return redactQueryPassword(raw)
+	}
+	// Go MySQL DSN form: user:password@tcp(host:port)/dbname?params
+	if tcpIdx := strings.Index(raw, "@tcp("); tcpIdx >= 0 {
+		if colon := strings.IndexByte(raw[:tcpIdx], ':'); colon >= 0 {
+			return redactQueryPassword(raw[:colon] + ":xxxxx" + raw[tcpIdx:])
+		}
+	} else if at := strings.LastIndexByte(raw, '@'); at >= 0 && !strings.HasPrefix(raw, "file:") {
+		if colon := strings.IndexByte(raw[:at], ':'); colon >= 0 {
+			return redactQueryPassword(raw[:colon] + ":xxxxx" + raw[at:])
+		}
+	}
+	return redactKeywordPassword(redactQueryPassword(raw))
+}
+
+func redactQueryPassword(raw string) string {
+	before, query, hasQ := strings.Cut(raw, "?")
+	if !hasQ {
+		return raw
+	}
+	parts := strings.Split(query, "&")
+	changed := false
+	for i, p := range parts {
+		k, _, hasEq := strings.Cut(p, "=")
+		key := strings.TrimSpace(k)
+		if hasEq && (strings.EqualFold(key, "password") || strings.EqualFold(key, "sslpassword")) {
+			parts[i] = k + "=xxxxx"
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	return before + "?" + strings.Join(parts, "&")
+}
+
+func redactKeywordPassword(raw string) string {
+	for _, kw := range []string{"sslpassword", "password"} {
+		raw = redactOneKeyword(raw, kw)
+	}
+	return raw
+}
+
+func redactOneKeyword(raw, kw string) string {
+	lower := strings.ToLower(raw)
+	idx := strings.Index(lower, kw)
+	if idx < 0 {
+		return raw
+	}
+	afterKw := idx + len(kw)
+	if idx > 0 && raw[idx-1] != ' ' && raw[idx-1] != '\t' {
+		return raw[:afterKw] + redactOneKeyword(raw[afterKw:], kw)
+	}
+	eqIdx := afterKw
+	for eqIdx < len(raw) && (raw[eqIdx] == ' ' || raw[eqIdx] == '\t') {
+		eqIdx++
+	}
+	if eqIdx >= len(raw) || raw[eqIdx] != '=' {
+		return raw[:afterKw] + redactOneKeyword(raw[afterKw:], kw)
+	}
+	valStart := eqIdx + 1
+	for valStart < len(raw) && (raw[valStart] == ' ' || raw[valStart] == '\t') {
+		valStart++
+	}
+	if valStart >= len(raw) {
+		return raw
+	}
+	if raw[valStart] == '\'' {
+		end := valStart + 1
+		for end < len(raw) {
+			if raw[end] == '\\' && end+1 < len(raw) {
+				end += 2
+				continue
+			}
+			if raw[end] == '\'' {
+				end++
+				break
+			}
+			end++
+		}
+		return raw[:valStart] + "xxxxx" + redactOneKeyword(raw[end:], kw)
+	}
+	end := valStart
+	for end < len(raw) && raw[end] != ' ' && raw[end] != '\t' {
+		end++
+	}
+	return raw[:valStart] + "xxxxx" + redactOneKeyword(raw[end:], kw)
 }
 
 func (db *DB) close() error {
@@ -470,16 +697,27 @@ type txState struct {
 // returned, from a goroutine that outlived it or a context kept past it.
 var errTxDone = errors.New("data: the transaction this context carries has ended; use Tx's context only inside its fn.")
 
+// inTx reports whether ctx carries an active transaction on db.
+func (db *DB) inTx(ctx context.Context) bool {
+	st, ok := ctx.Value(txKey{db}).(*txState)
+	return ok && !st.done.Load()
+}
+
 // q is what a store call on ctx runs on: the transaction on ctx, else the
 // database.
 func (db *DB) q(ctx context.Context, conn *sql.DB) (querier, error) {
+	var out querier = conn
 	if st, ok := ctx.Value(txKey{db}).(*txState); ok {
 		if st.done.Load() {
 			return nil, errTxDone
 		}
-		return st.tx, nil
+		out = st.tx
 	}
-	return conn, nil
+	// The hook a test set with datahook.SetQuery, to count the queries.
+	if hook := datahook.Query(db); hook != nil {
+		out = hookedQuerier{base: out, hook: hook}
+	}
+	return out, nil
 }
 
 // Tx runs fn in a transaction, which it commits when fn returns nil and rolls
@@ -616,8 +854,23 @@ func settle(ctx context.Context, conn *sql.Conn, d dialect) {
 	}
 }
 
+// Busy reports whether err is, or wraps, the 503 a busy database answers:
+// on SQLite a lock held past the busy timeout, on PostgreSQL and MySQL a
+// deadlock, a serialization failure or a lock wait past its timeout. The
+// call was refused or rolled back whole, so work that no request waits on,
+// such as mail sent after the answer, may run it again.
+func Busy(err error) bool { return isUnavailable(err) }
+
 // isUnavailable reports whether err is the busy database's 503.
 func isUnavailable(err error) bool {
 	var e *warp.Error
 	return errors.As(err, &e) && e.Status == http.StatusServiceUnavailable && e.Message == busyMessage
+}
+
+// seeModule records module in the order modules register, which is
+// app/modules.go's; db.mu is held.
+func (db *DB) seeModule(module string) {
+	if !slices.Contains(db.moduleOrder, module) {
+		db.moduleOrder = append(db.moduleOrder, module)
+	}
 }

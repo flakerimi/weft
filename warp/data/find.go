@@ -14,8 +14,8 @@ import (
 // with the lowest id when several do. ok is false when none does.
 //
 // value is compared as the store writes the field: a pointer is what it
-// points to, a named type is its kind, and a time is the store's text for it
-// (to the nanosecond, in UTC). Text is compared exactly, case included, and a
+// points to, a named type is its kind, and a time is what the store writes
+// for it (to the microsecond, in UTC). Text is compared exactly, case included, and a
 // number as a number, so 40 finds a price of 40.0. nil and a nil pointer,
 // which no value equals, and a value of a kind the column does not hold (a
 // struct, a list, text for a number) are a plain error naming the field.
@@ -32,7 +32,8 @@ func (s *Store[T]) First(ctx context.Context, field string, value any) (v T, ok 
 	if err != nil {
 		return v, false, err
 	}
-	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.firstSQL(d, c), arg), reflect.ValueOf(&v).Elem())
+	rv := reflect.ValueOf(&v).Elem()
+	err = s.t.scan(d, q.QueryRowContext(ctx, s.t.firstSQL(d, c), arg), rv)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		var zero T
@@ -40,6 +41,10 @@ func (s *Store[T]) First(ctx context.Context, field string, value any) (v T, ok 
 	case err != nil:
 		var zero T
 		return zero, false, unavailable(ctx, d, err)
+	}
+	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv}); err != nil {
+		var zero T
+		return zero, false, err
 	}
 	return v, true, nil
 }
@@ -102,6 +107,6 @@ func (t *table) lookupValue(d dialect, c *column, value any) (any, error) {
 }
 
 func (t *table) firstSQL(d dialect, c *column) string {
-	return "SELECT " + t.names(d) + " FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + " = " + d.placeholder(1) +
+	return "SELECT " + t.names(d) + " FROM " + d.quote(t.name) + " WHERE " + d.quote(c.name) + " = " + d.placeholder(1) + t.activeClause(d) +
 		" ORDER BY " + d.quote("id") + " LIMIT 1"
 }
