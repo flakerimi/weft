@@ -3,6 +3,7 @@ package dbtest
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -106,6 +107,32 @@ func TestTxRunsHooksAfterCommitAllEngines(t *testing.T) {
 			t.Fatalf("auditRow = %+v, %v; want created:Lamp item 1", auditRow, err)
 		}
 
+		// N3: Even when the outer request context is cancelled after the commit
+		// completes (as when a handler returns or the client disconnects while
+		// after-commit hooks run), the hook's ctx survives and can still write an
+		// audit row in a transaction of its own.
+		reqCancelCtx, cancelReq := context.WithCancel(ctx)
+		if err := db.Tx(reqCancelCtx, func(txCtx context.Context) error {
+			warp.AfterCommit(txCtx, func(hookCtx context.Context) {
+				cancelReq()
+				if hookCtx.Err() != nil {
+					t.Errorf("hookCtx.Err() = %v after outer request context cancelled, want nil", hookCtx.Err())
+				}
+				if err := db.Tx(hookCtx, func(auditTxCtx context.Context) error {
+					return audits.Create(auditTxCtx, &AuditEntry{Action: "after-req-cancel", ItemID: createdID})
+				}); err != nil {
+					t.Errorf("hook writing audit row after outer request context cancelled: %v", err)
+				}
+			})
+			return nil
+		}); err != nil {
+			t.Fatalf("Tx with outer request context cancelled in hook = %v", err)
+		}
+		auditRow2, err := audits.Get(ctx, 2)
+		if err != nil || auditRow2.Action != "after-req-cancel" {
+			t.Fatalf("auditRow2 = %+v, %v; want after-req-cancel", auditRow2, err)
+		}
+
 		// 2. After fn returns an error, the hook never runs.
 		boom := errors.New("rollback please")
 		ranOnError := false
@@ -189,7 +216,6 @@ func TestStopDrainsWriteAndEndsStreamAllEngines(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {
 		var s *data.Store[Product]
 		writeEntered := make(chan struct{})
-		streamEntered := make(chan struct{})
 
 		app := warp.New(warp.ConfigFrom(vars))
 		app.Use(data.Module(), moduleFunc{"slow_test", func(a *warp.App) {
@@ -213,8 +239,8 @@ func TestStopDrainsWriteAndEndsStreamAllEngines(t *testing.T) {
 			}, warp.Status(http.StatusNoContent))
 			a.Handle("GET /stream", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("s"))
 				http.NewResponseController(w).Flush()
-				close(streamEntered)
 				<-r.Context().Done()
 			}), warp.Streaming())
 		}})
@@ -228,15 +254,27 @@ func TestStopDrainsWriteAndEndsStreamAllEngines(t *testing.T) {
 		// Wait until server is ready.
 		waitForServer(t, ln.Addr().String())
 
+		// N1: Keep the stream response body open and read the first byte before
+		// stopping, so the server stream stays active until stopStreams cancels it.
+		streamOpened := make(chan struct{})
 		streamDone := make(chan error, 1)
 		go func() {
 			resp, err := http.Get(baseURL + "/api/stream")
-			if err == nil {
-				resp.Body.Close()
+			if err != nil {
+				streamDone <- err
+				return
 			}
-			streamDone <- err
+			defer resp.Body.Close()
+			var b [1]byte
+			if _, err := io.ReadFull(resp.Body, b[:]); err != nil {
+				streamDone <- err
+				return
+			}
+			close(streamOpened)
+			_, _ = io.Copy(io.Discard, resp.Body)
+			streamDone <- nil
 		}()
-		<-streamEntered
+		<-streamOpened
 
 		type writeResult struct {
 			status int

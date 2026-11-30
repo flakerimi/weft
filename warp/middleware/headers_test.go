@@ -216,12 +216,49 @@ func TestStreamingRouteHasNoTimeout(t *testing.T) {
 			t.Fatalf("REQUEST_TIMEOUT=%q Start = %v, want REQUEST_TIMEOUT mistake", bad, err)
 		}
 	}
-	for _, good := range []string{"1s", "45s", "off"} {
-		goodApp := warp.New(warp.ConfigFrom(map[string]string{"LOG": "off", "RATE_LIMIT": "off", "REQUEST_TIMEOUT": good}))
-		goodApp.Use(Module(LogTo(io.Discard)))
-		if err := goodApp.Start(context.Background()); err != nil {
-			t.Fatalf("REQUEST_TIMEOUT=%q Start = %v, want nil", good, err)
+
+	// N2: Test what REQUEST_TIMEOUT's configured value and "off" actually do at runtime.
+	// 1. REQUEST_TIMEOUT=2s overrides requestTimeout (1s) so a 1.3s handler succeeds
+	//    and a 2.5s handler is cut with 503.
+	app2s := warp.New(warp.ConfigFrom(map[string]string{"LOG": "off", "RATE_LIMIT": "off", "REQUEST_TIMEOUT": "2s"}))
+	app2s.Use(Module(LogTo(io.Discard)))
+	warp.Get(app2s, "/medium", func(ctx context.Context, _ warp.None) (string, error) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(1300 * time.Millisecond):
+			return "ok", nil
 		}
-		goodApp.Stop(context.Background())
+	})
+	warp.Get(app2s, "/too_slow", func(ctx context.Context, _ warp.None) (string, error) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(2500 * time.Millisecond):
+			return "ok", nil
+		}
+	})
+	url2s := run(t, app2s, nil)
+	if rMed := get(t, "GET", url2s+"/api/medium"); rMed.StatusCode != http.StatusOK {
+		t.Fatalf("1.3s handler under REQUEST_TIMEOUT=2s answered %d, want 200", rMed.StatusCode)
+	}
+	if rSlow := get(t, "GET", url2s+"/api/too_slow"); rSlow.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("2.5s handler under REQUEST_TIMEOUT=2s answered %d, want 503", rSlow.StatusCode)
+	}
+
+	// 2. REQUEST_TIMEOUT=off disables the timeout so a 1.3s handler (past requestTimeout=1s) succeeds.
+	appOff := warp.New(warp.ConfigFrom(map[string]string{"LOG": "off", "RATE_LIMIT": "off", "REQUEST_TIMEOUT": "off"}))
+	appOff.Use(Module(LogTo(io.Discard)))
+	warp.Get(appOff, "/past_default", func(ctx context.Context, _ warp.None) (string, error) {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(1300 * time.Millisecond):
+			return "ok", nil
+		}
+	})
+	urlOff := run(t, appOff, nil)
+	if rOff := get(t, "GET", urlOff+"/api/past_default"); rOff.StatusCode != http.StatusOK {
+		t.Fatalf("1.3s handler under REQUEST_TIMEOUT=off answered %d, want 200", rOff.StatusCode)
 	}
 }

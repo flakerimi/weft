@@ -275,12 +275,9 @@ func (a *App) serve(ctx context.Context, ln net.Listener, dist fs.FS, opts ...Se
 }
 
 func (a *App) closeStreamStop() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.streamStop != nil {
+	a.streamOnce.Do(func() {
 		close(a.streamStop)
-		a.streamStop = nil
-	}
+	})
 }
 
 // Start starts the app without listening: it migrates every Migrator, then

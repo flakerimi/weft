@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -136,18 +135,20 @@ func IsStreamingRequest(r *http.Request) bool {
 	return ok
 }
 
-// stopStreams cancels the context of a Streaming route when a.streamStop is closed.
+// stopStreams cancels the context of a Streaming route when a.streamStop is
+// closed (including when the request begins after a stop has already started).
 func (a *App) stopStreams(h http.Handler) http.Handler {
+	stopCh := a.streamStop
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a.mu.Lock()
-		stopCh := a.streamStop
-		a.mu.Unlock()
-		if stopCh == nil {
-			h.ServeHTTP(w, r)
-			return
-		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
+		select {
+		case <-stopCh:
+			cancel()
+			h.ServeHTTP(w, r.WithContext(ctx))
+			return
+		default:
+		}
 		done := make(chan struct{})
 		defer close(done)
 		go func() {
@@ -200,7 +201,7 @@ type App struct {
 	needs      []routeNeed          // the modules routes need, by Requires
 	routes     []Route
 	plans      []*plan                           // each route's binding plan, beside routes; nil for Handle
-	streaming  map[string]bool                   // patterns of routes marked with Streaming
+	streaming  map[string]bool                   // exact method+path or path of routes marked with Streaming
 	wraps      []func(http.Handler) http.Handler // around the API, by Wrap
 	wrapsAll   []func(http.Handler) http.Handler // around everything, by WrapAll
 	provided   map[reflect.Type]any
@@ -209,6 +210,7 @@ type App struct {
 	started    bool
 	running    []Module      // the modules Start started, which Stop stops
 	streamStop chan struct{} // closed when a stop begins, to end Streaming routes at once
+	streamOnce sync.Once
 }
 
 // New returns an app configured by cfg, with no modules. A mistake in cfg is
@@ -635,26 +637,79 @@ func (a *App) api() http.Handler {
 }
 
 // aroundAll puts every WrapAll around h, the first outermost, and marks
-// requests matching a Streaming route before any WrapAll runs.
+// requests matching a Streaming route before any WrapAll runs, using a fixed
+// read-only matcher built once from the registered Streaming patterns.
 func (a *App) aroundAll(h http.Handler) http.Handler {
 	a.mu.Lock()
 	wraps := slices.Clone(a.wrapsAll)
-	streaming := maps.Clone(a.streaming)
+	patterns := make([]string, 0, len(a.streaming))
+	for p := range a.streaming {
+		patterns = append(patterns, p)
+	}
 	a.mu.Unlock()
 	for i := len(wraps) - 1; i >= 0; i-- {
 		h = wraps[i](h)
 	}
-	if len(streaming) == 0 {
+	if len(patterns) == 0 {
 		return h
 	}
+	exact := make(map[string]bool, len(patterns))
+	var wild []streamRule
+	for _, p := range patterns {
+		if !strings.Contains(p, "{") {
+			exact[p] = true
+			continue
+		}
+		method, path, ok := strings.Cut(p, " ")
+		if !ok {
+			method, path = "", p
+		}
+		wild = append(wild, streamRule{method: method, segs: strings.Split(path, "/")})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.URL.Path) >= 4 && r.URL.Path[:4] == "/api" {
-			if _, pattern := a.mux.Handler(r); streaming[pattern] {
-				r = r.WithContext(context.WithValue(r.Context(), streamingKey{}, true))
-			}
+		if exact[r.Method+" "+r.URL.Path] || exact[r.URL.Path] || matchesStreamWild(r.Method, r.URL.Path, wild) {
+			r = r.WithContext(context.WithValue(r.Context(), streamingKey{}, true))
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+type streamRule struct {
+	method string
+	segs   []string
+}
+
+func matchesStreamWild(method, path string, rules []streamRule) bool {
+	if len(rules) == 0 {
+		return false
+	}
+	for _, rule := range rules {
+		if rule.method != "" && rule.method != method {
+			continue
+		}
+		if matchSegs(rule.segs, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchSegs(segs []string, path string) bool {
+	i := 0
+	for s := range strings.SplitSeq(path, "/") {
+		if i >= len(segs) {
+			return false
+		}
+		seg := segs[i]
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "...}") {
+			return true
+		}
+		if !(strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") && s != "") && seg != s {
+			return false
+		}
+		i++
+	}
+	return i == len(segs)
 }
 
 // noStore sets Cache-Control: no-store on the answer before h runs, which h

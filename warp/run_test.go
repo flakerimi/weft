@@ -1154,6 +1154,25 @@ func TestStopEndsOpenRequestsAtOnce(t *testing.T) {
 		t.Fatalf("in-flight non-streaming request during Stop answered %d, want 204", got)
 	}
 
+	// N5: A Streaming request that starts after a stop has already begun ends at
+	// once (its r.Context().Done() is already closed).
+	app2 := New(Config{})
+	lateDone := make(chan error, 1)
+	app2.Handle("GET /stream", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			lateDone <- r.Context().Err()
+		case <-time.After(2 * time.Second):
+			lateDone <- nil
+		}
+	}), Streaming())
+	app2.closeStreamStop()
+	reqLate, _ := http.NewRequest(http.MethodGet, "http://warptest.local/api/stream", nil)
+	app2.Handler().ServeHTTP(&probe{header: http.Header{}}, reqLate)
+	if err := <-lateDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Streaming request started after stop began: ctx.Err() = %v, want context.Canceled", err)
+	}
+
 	// drain reports Shutdown's real error when it is not DeadlineExceeded,
 	// with a sentence that says what to do.
 	closeBoom := errors.New("listener close failed")

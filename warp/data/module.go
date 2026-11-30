@@ -703,25 +703,6 @@ func (db *DB) inTx(ctx context.Context) bool {
 	return ok && !st.done.Load()
 }
 
-type noTxContext struct {
-	context.Context
-	db *DB
-}
-
-func (c noTxContext) Value(key any) any {
-	if key == (txKey{c.db}) {
-		return nil
-	}
-	return c.Context.Value(key)
-}
-
-func (db *DB) stripTx(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(txKey{db}).(*txState); ok {
-		return noTxContext{Context: ctx, db: db}
-	}
-	return ctx
-}
-
 // q is what a store call on ctx runs on: the transaction on ctx, else the
 // database.
 func (db *DB) q(ctx context.Context, conn *sql.DB) (querier, error) {
@@ -768,8 +749,7 @@ func (db *DB) Tx(ctx context.Context, fn func(ctx context.Context) error) error 
 		}
 		return fn(ctx)
 	}
-	baseCtx := db.stripTx(ctx)
-	ctx, finishHooks := warp.WithCommitHooks(baseCtx, db)
+	ctx, finishHooks := warp.WithCommitHooks(ctx, db)
 	committed := false
 	defer func() { finishHooks(committed) }()
 	db.mu.Lock()
