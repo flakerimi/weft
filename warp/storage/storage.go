@@ -263,20 +263,34 @@ func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, siz
 
 // ListOldKeys returns the keys of stored files in STORAGE_DIR whose modification
 // time is before cutoff, and removes any <2 hex>/<32 hex>.tmp files whose
-// modification time is before cutoff. It looks only inside the 256 two-hex
-// folders and never touches files or folders that do not match warp's own
-// <2 hex>/<32 hex> or <2 hex>/<32 hex>.tmp shape.
+// modification time is before cutoff. It looks only inside real (non-symlink)
+// two-hex directories confined to STORAGE_DIR through os.OpenRoot, and never
+// touches files or folders that do not match warp's own <2 hex>/<32 hex> or
+// <2 hex>/<32 hex>.tmp shape.
 func (m *module) ListOldKeys(cutoff time.Time) ([]string, error) {
 	dir, err := m.rootDir()
 	if err != nil {
 		return nil, err
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	var keys []string
 	for b := range 256 {
 		sub := fmt.Sprintf("%02x", b)
-		subDir := filepath.Join(dir, sub)
-		entries, err := os.ReadDir(subDir)
+		subInfo, err := root.Lstat(sub)
+		if err != nil || subInfo.Mode()&os.ModeSymlink != 0 || !subInfo.IsDir() {
+			continue
+		}
+		subFile, err := root.Open(sub)
 		if err != nil {
+			continue
+		}
+		entries, readErr := subFile.ReadDir(-1)
+		_ = subFile.Close()
+		if readErr != nil {
 			continue
 		}
 		for _, d := range entries {
@@ -294,7 +308,7 @@ func (m *module) ListOldKeys(cutoff time.Time) ([]string, error) {
 				continue
 			}
 			if isTmp {
-				_ = os.Remove(filepath.Join(subDir, base))
+				_ = root.Remove(sub + "/" + base)
 				continue
 			}
 			keys = append(keys, key)
@@ -312,7 +326,12 @@ func (m *module) Open(key string) (io.ReadSeekCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return os.Open(filepath.Join(dir, key[:2], key))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(key[:2] + "/" + key)
 }
 
 // Remove deletes the file stored at <dir>/<key[0:2]>/<key>. A missing file is
@@ -325,7 +344,15 @@ func (m *module) Remove(key string) error {
 	if err != nil {
 		return err
 	}
-	err = os.Remove(filepath.Join(dir, key[:2], key))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer root.Close()
+	err = root.Remove(key[:2] + "/" + key)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

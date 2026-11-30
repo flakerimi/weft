@@ -160,7 +160,7 @@ func countDiskFiles(t *testing.T, dir string) int {
 	t.Helper()
 	count := 0
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
+		if err == nil && d.Type().IsRegular() {
 			count++
 		}
 		return nil
@@ -798,6 +798,18 @@ func TestPendingSweep(t *testing.T) {
 			}
 			_ = os.Chtimes(p, now, now)
 		}
+		// Codex symlink shard check: a two-hex shard directory ("cc") that is a
+		// symbolic link pointing outside STORAGE_DIR must never be traversed or
+		// have files inside its target removed by Sweep.
+		outsideDir := t.TempDir()
+		outsideFile := filepath.Join(outsideDir, "cccccccccccccccccccccccccccccccc.tmp")
+		if err := os.WriteFile(outsideFile, []byte("outside-storage-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(outsideFile, now, now)
+		symlinkShard := filepath.Join(fa.storageDir, "cc")
+		_ = os.Symlink(outsideDir, symlinkShard)
+
 		// Non-warp files that must survive the sweep even when 25h old:
 		foreignTopTmp := filepath.Join(fa.storageDir, "notes.tmp")
 		foreignDir := filepath.Join(fa.storageDir, "backups")
@@ -841,6 +853,10 @@ func TestPendingSweep(t *testing.T) {
 			}
 			_ = os.Remove(p)
 		}
+		if _, err := os.Stat(outsideFile); err != nil {
+			t.Fatalf("sweep deleted a file outside STORAGE_DIR through a symlink shard: %s (%v)", outsideFile, err)
+		}
+		_ = os.Remove(symlinkShard)
 		if countDiskFiles(t, fa.storageDir) != 1 {
 			t.Fatalf("disk files after 25h sweep = %d, want 1", countDiskFiles(t, fa.storageDir))
 		}
