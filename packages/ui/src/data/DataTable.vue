@@ -7,8 +7,11 @@
 // present), `EntityDialog` for create and edit, and `ConfirmDialog` for
 // delete. With `perm`, a resource name, New, Edit and Delete are each drawn
 // only for a user with `<perm>:create`, `<perm>:edit` and `<perm>:delete`,
-// and the Actions column only when one of the row actions is left.
-import { computed, nextTick, ref, shallowRef, useSlots, useTemplateRef } from 'vue'
+// and the Actions column only when one of the row actions is left. With
+// `live`, topics of the app's events, it reads its page again on each event
+// or reset, at most once per 300 ms; the stream's code (live/load.ts) is
+// loaded only once a live table has mounted, so the server never runs it.
+import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, useSlots, useTemplateRef, watch } from 'vue'
 import { useWeft } from '../adaptive/context.ts'
 import { useLocale } from '../adaptive/locale.ts'
 import { useWidth } from '../adaptive/useWidth.ts'
@@ -114,6 +117,8 @@ const props = withDefaults(
     labels?: Partial<DataTableLabels>
     /** Resource name; New, Edit and Delete need its create, edit and delete permissions. */
     perm?: string
+    /** Topics of the app's events (as `useLive` takes them); on each, the page is read again. */
+    live?: string | string[]
   }>(),
   {
     resource: undefined,
@@ -148,6 +153,7 @@ const props = withDefaults(
     emptyIcon: undefined,
     size: 'md',
     perm: undefined,
+    live: undefined,
   },
 )
 
@@ -193,7 +199,7 @@ const locale = useLocale(() => undefined)
 const t = computed<DataTableLabels>(() => ({ ...DATA_TABLE_LABELS, ...props.labels }))
 const root = useTemplateRef<HTMLElement>('root')
 const width = useWidth(root, { prepaint: false })
-const table = useTemplateRef<{ refresh(): Promise<void> }>('table')
+const table = useTemplateRef<{ refresh(opts?: { quiet?: boolean }): Promise<void> }>('table')
 const actionSize = computed<Size>(() => (weft.input.value === 'touch' ? 'md' : 'sm'))
 
 const search = useControllable<{ search?: string }, 'search'>(props, 'search', emit, () => props.defaultSearch)
@@ -352,6 +358,39 @@ function onRemoveError(e: unknown) {
   removeProblem.value = entityProblem(e, new Set(), t.value).message
 }
 
+// Live: subscribed once mounted, to the topics `live` names then; each
+// event or reset asks for one quiet re-read, 300 ms after the first of a
+// burst, so a burst reads once and a stream reads at most every 300 ms.
+const mounted = ref(false)
+onMounted(() => (mounted.value = true))
+const liveTopics = computed(() => (mounted.value ? [props.live ?? []].flat().map((t) => t.trim()).filter(Boolean).join(' ') : ''))
+let unsubscribe: (() => void) | undefined
+let subscribing = 0
+let rereading: ReturnType<typeof setTimeout> | undefined
+function reread() {
+  rereading ??= setTimeout(() => {
+    rereading = undefined
+    void table.value?.refresh({ quiet: true })
+  }, 0)
+}
+watch(liveTopics, (topics) => {
+  const mine = ++subscribing
+  unsubscribe?.()
+  unsubscribe = undefined
+  if (!topics) return
+  import('../live/load.ts').then(
+    (m) => {
+      if (mine === subscribing) unsubscribe = m.subscribe(topics.split(' '), reread, { onReset: reread })
+    },
+    () => {},
+  )
+})
+onScopeDispose(() => {
+  subscribing++
+  unsubscribe?.()
+  clearTimeout(rereading)
+})
+
 function formatCell(column: TableColumn<T>, row: T): string {
   const val = valueOf(column, row)
   if (column.format) return column.format(val, row)
@@ -362,8 +401,8 @@ function formatCell(column: TableColumn<T>, row: T): string {
 }
 
 defineExpose({
-  /** Reload the current page from `fetch` / `resource.list`. */
-  refresh: () => table.value?.refresh() ?? Promise.resolve(),
+  /** Reload the current page from `fetch` / `resource.list`; with `{ quiet: true }`, keeping the rows shown until the answer comes. */
+  refresh: (opts?: { quiet?: boolean }) => table.value?.refresh(opts) ?? Promise.resolve(),
   /** Open the built-in `EntityDialog` for `record` (or `null` for create mode). */
   edit,
   /** Open the built-in delete `ConfirmDialog` for `record`. */

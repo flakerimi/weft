@@ -56,6 +56,7 @@ const props = withDefaults(
     input?: Input
     locale?: string
     perm?: string
+    live?: string | string[]
   }>(),
   {
     columns: undefined,
@@ -89,6 +90,7 @@ const props = withDefaults(
     input: undefined,
     locale: undefined,
     perm: undefined,
+    live: undefined,
   },
 )
 
@@ -168,6 +170,7 @@ defineExpose({
       :empty-icon="emptyIcon"
       :labels="labels"
       :perm="perm"
+      :live="live"
       @saved="savedRecords.push($event)"
       @deleted="deletedRecords.push($event)"
       @error="errors.push($event)"
