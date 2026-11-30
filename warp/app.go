@@ -211,6 +211,39 @@ type App struct {
 	running    []Module      // the modules Start started, which Stop stops
 	streamStop chan struct{} // closed when a stop begins, to end Streaming routes at once
 	streamOnce sync.Once
+	// Pending resource topic declarations (from data.Resource before events.Module
+	// is registered), drained by warp/events.
+	pendingTopics []PendingTopic
+}
+
+// PendingTopic is a resource topic declaration recorded on an App before or
+// after events.Module is registered.
+type PendingTopic struct {
+	Topic      string
+	Permission string
+}
+
+// AddPendingTopic records a resource topic declaration on a.
+func (a *App) AddPendingTopic(topic, permission string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.pendingTopics = append(a.pendingTopics, PendingTopic{Topic: topic, Permission: permission})
+	a.mu.Unlock()
+}
+
+// DrainPendingTopics returns and clears any pending resource topic declarations
+// recorded on a.
+func (a *App) DrainPendingTopics() []PendingTopic {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	out := a.pendingTopics
+	a.pendingTopics = nil
+	a.mu.Unlock()
+	return out
 }
 
 // New returns an app configured by cfg, with no modules. A mistake in cfg is
@@ -446,6 +479,10 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 	}
 	if rc.nameSet && rc.name == "" {
 		a.fail(`Name("") is empty; give the route a name.`)
+		ok = false
+	}
+	if rc.streaming && (strings.Contains(path, "{") || strings.Contains(path, "}") || strings.HasSuffix(path, "/")) {
+		a.fail("route %q has Streaming() on a pattern with a wildcard or trailing slash; streaming routes are plain paths.", name)
 		ok = false
 	}
 	for _, m := range rc.mistakes {
@@ -685,63 +722,19 @@ func (a *App) aroundAll(h http.Handler) http.Handler {
 	if len(patterns) == 0 {
 		return h
 	}
-	exact := make(map[string]bool, len(patterns))
-	var wild []streamRule
+	exact := make(map[string]bool, len(patterns)+1)
 	for _, p := range patterns {
-		if !strings.Contains(p, "{") {
-			exact[p] = true
-			continue
+		exact[p] = true
+		if rest, ok := strings.CutPrefix(p, "GET "); ok {
+			exact["HEAD "+rest] = true
 		}
-		method, path, ok := strings.Cut(p, " ")
-		if !ok {
-			method, path = "", p
-		}
-		wild = append(wild, streamRule{method: method, segs: strings.Split(path, "/")})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if exact[r.Method+" "+r.URL.Path] || exact[r.URL.Path] || matchesStreamWild(r.Method, r.URL.Path, wild) {
+		if exact[r.Method+" "+r.URL.Path] || exact[r.URL.Path] {
 			r = r.WithContext(context.WithValue(r.Context(), streamingKey{}, true))
 		}
 		h.ServeHTTP(w, r)
 	})
-}
-
-type streamRule struct {
-	method string
-	segs   []string
-}
-
-func matchesStreamWild(method, path string, rules []streamRule) bool {
-	if len(rules) == 0 {
-		return false
-	}
-	for _, rule := range rules {
-		if rule.method != "" && rule.method != method {
-			continue
-		}
-		if matchSegs(rule.segs, path) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchSegs(segs []string, path string) bool {
-	i := 0
-	for s := range strings.SplitSeq(path, "/") {
-		if i >= len(segs) {
-			return false
-		}
-		seg := segs[i]
-		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "...}") {
-			return true
-		}
-		if !(strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") && s != "") && seg != s {
-			return false
-		}
-		i++
-	}
-	return i == len(segs)
 }
 
 // noStore sets Cache-Control: no-store on the answer before h runs, which h

@@ -1277,4 +1277,40 @@ func TestStreamingRouteHasNoTimeout(t *testing.T) {
 	if resp.StatusCode != 200 || string(body) != "part1-part2" {
 		t.Fatalf("authenticated slow upload = %d %q, want 200 \"part1-part2\"", resp.StatusCode, body)
 	}
+
+	// R1: Streaming() on a pattern with a wildcard or trailing slash is a
+	// registration mistake, and aroundAll marks HEAD on a Streaming GET while
+	// leaving a plain route beside it untouched.
+	for _, pat := range []string{"GET /live/{id}", "GET /live/{rest...}", "GET /live/"} {
+		badApp := New(Config{})
+		badApp.Handle(pat, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), Streaming())
+		if err := badApp.Err(); err == nil || !strings.Contains(err.Error(), "streaming routes are plain paths.") {
+			t.Fatalf("Streaming on %q: Err() = %v, want plain paths mistake", pat, err)
+		}
+	}
+	appHead := New(Config{})
+	var sawStreaming bool
+	appHead.WrapAll(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			sawStreaming = IsStreamingRequest(req)
+			next.ServeHTTP(w, req)
+		})
+	})
+	appHead.Handle("GET /live", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {}), Streaming())
+	appHead.Handle("GET /other", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {}))
+	h := appHead.Handler()
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		sawStreaming = false
+		reqM, _ := http.NewRequest(method, "http://warptest.local/api/live", nil)
+		h.ServeHTTP(&probe{header: http.Header{}}, reqM)
+		if !sawStreaming {
+			t.Fatalf("%s /api/live: IsStreamingRequest = false, want true", method)
+		}
+	}
+	sawStreaming = true
+	reqOther, _ := http.NewRequest(http.MethodGet, "http://warptest.local/api/other", nil)
+	h.ServeHTTP(&probe{header: http.Header{}}, reqOther)
+	if sawStreaming {
+		t.Fatal("GET /api/other beside Streaming route: IsStreamingRequest = true, want false")
+	}
 }

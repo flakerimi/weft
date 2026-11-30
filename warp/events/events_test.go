@@ -43,8 +43,8 @@ func TestNilBusIsSafe(t *testing.T) {
 	if err := b.Emit(context.Background(), "products.created", map[string]any{"id": 1}); err != nil {
 		t.Fatalf("nil Bus.Emit = %v, want nil", err)
 	}
-	if b.Boot() != "" {
-		t.Fatalf("nil Bus.Boot = %q, want empty", b.Boot())
+	if b.Boot() != "" || b.Head() != 0 || b.HeadWireID() != "" {
+		t.Fatalf("nil Bus.Boot/Head/HeadWireID = %q/%d/%q, want empty/0/empty", b.Boot(), b.Head(), b.HeadWireID())
 	}
 	if _, ok := b.ParseWireID("abcd1234-1"); ok {
 		t.Fatal("nil Bus.ParseWireID = true, want false")
@@ -265,6 +265,55 @@ func TestOnPatternsAndBreadthFirstEmit(t *testing.T) {
 		t.Fatalf("breadth-first order = %v, want %v", bfOrder, wantBF)
 	}
 
+	// R2-I1: An Emit from a goroutine spawned by a handler, using the handler's
+	// ctx after the handler has returned, is delivered as a new top-level emit
+	// without racing or being lost.
+	_, bAsync := newBus(t)
+	handlerReturned := make(chan struct{})
+	asyncDone := make(chan events.Event, 1)
+	bAsync.On("a.start", func(hCtx context.Context, _ events.Event) {
+		go func() {
+			<-handlerReturned
+			if err := bAsync.Emit(hCtx, "a.async", map[string]int{"id": 7}); err != nil {
+				t.Errorf("async Emit with handler ctx: %v", err)
+			}
+		}()
+	})
+	bAsync.On("a.async", func(_ context.Context, e events.Event) {
+		asyncDone <- e
+	})
+	if err := bAsync.Emit(context.Background(), "a.start", map[string]int{"id": 1}); err != nil {
+		t.Fatal(err)
+	}
+	close(handlerReturned)
+	select {
+	case e := <-asyncDone:
+		if e.Name != "a.async" || e.ID != 2 {
+			t.Fatalf("async event = %+v, want a.async ID=2", e)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("async Emit with handler ctx after handler returned was lost")
+	}
+
+	// R2-M2(a): A handler that always emits stops after 64 levels (maxEmitDepth)
+	// and logs one sentence.
+	_, bLoop := newBus(t)
+	loopCount := 0
+	bLoop.On("loop.step", func(hCtx context.Context, _ events.Event) {
+		loopCount++
+		_ = bLoop.Emit(hCtx, "loop.step", map[string]int{"n": loopCount})
+	})
+	logBuf.Reset()
+	if err := bLoop.Emit(context.Background(), "loop.step", map[string]int{"n": 0}); err != nil {
+		t.Fatal(err)
+	}
+	if loopCount != 65 { // depth 0 plus 64 recursive levels
+		t.Fatalf("loopCount = %d, want 65 (initial emit + 64 levels)", loopCount)
+	}
+	if !strings.Contains(logBuf.String(), "64-event recursion limit; break the handler loop.") {
+		t.Fatalf("expected 64-event recursion limit sentence in log, got %q", logBuf.String())
+	}
+
 	// M6 & M7: Invalid On pattern or nil fn records a registration mistake without double prefix.
 	app2, b2 := newBus(t)
 	b2.On("bad pattern", func(context.Context, events.Event) {})
@@ -440,6 +489,33 @@ func TestSinceRing(t *testing.T) {
 	if evs, ok := b.Since(1002); !ok || len(evs) != 0 {
 		t.Fatalf("Since(1002) = (%+v, %v), want ([], true)", evs, ok)
 	}
+
+	// R2-M2(c): Expired ring slots hold Event{} (ID == 0), so only the one
+	// non-expired slot (ID 1002) has a non-zero ID.
+	nonZeroSlots := 0
+	for _, slotID := range eventhook.RingSlotIDs(b) {
+		if slotID != 0 {
+			nonZeroSlots++
+			if slotID != 1002 {
+				t.Fatalf("expired ring slot still holds ID %d", slotID)
+			}
+		}
+	}
+	if nonZeroSlots != 1 {
+		t.Fatalf("nonZeroSlots after expiry = %d, want 1", nonZeroSlots)
+	}
+
+	// R2-M2(b): With the clock stepped backwards, the next event's At is clamped
+	// and is not before the previous event's At.
+	t1002 := now
+	now = now.Add(-10 * time.Minute)
+	if err := b.Emit(context.Background(), "products.updated", map[string]int{"i": 1003}); err != nil {
+		t.Fatalf("Emit 1003 = %v", err)
+	}
+	evsClamped, ok := b.Since(1001)
+	if !ok || len(evsClamped) != 2 || evsClamped[1].At.Before(t1002) || !evsClamped[1].At.Equal(t1002) {
+		t.Fatalf("clamped event At = %v (prev %v), want %v", evsClamped, t1002, t1002)
+	}
 }
 
 func TestBusConcurrent(t *testing.T) {
@@ -487,9 +563,21 @@ func TestBusConcurrent(t *testing.T) {
 	wg.Wait()
 
 	// The slow subscriber received 64 events and was closed.
+	// R2-M3: Read with a 1-second deadline so it fails instead of hanging if
+	// overflow close breaks.
 	slowCount := 0
-	for range slowCh {
-		slowCount++
+	slowDeadline := time.After(time.Second)
+slowLoop:
+	for {
+		select {
+		case _, ok := <-slowCh:
+			if !ok {
+				break slowLoop
+			}
+			slowCount++
+		case <-slowDeadline:
+			t.Fatal("slowCh was not closed after overflow in TestBusConcurrent")
+		}
 	}
 	if slowCount != 64 {
 		t.Fatalf("slow subscriber read %d events, want 64", slowCount)

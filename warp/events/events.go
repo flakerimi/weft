@@ -77,33 +77,6 @@ type subscriber struct {
 	closed bool
 }
 
-type topicDecl struct {
-	topic      string
-	permission string
-	fromRes    bool
-}
-
-type pendingRegistry struct {
-	mu    sync.Mutex
-	decls []topicDecl
-}
-
-var (
-	pendingMu sync.Mutex
-	pending   = map[*warp.App]*pendingRegistry{}
-)
-
-func pendingFor(app *warp.App) *pendingRegistry {
-	pendingMu.Lock()
-	defer pendingMu.Unlock()
-	r := pending[app]
-	if r == nil {
-		r = &pendingRegistry{}
-		pending[app] = r
-	}
-	return r
-}
-
 // DeclareResourceTopic records a resource store's topic and list permission on
 // app, regardless of whether events.Module() is listed before or after the
 // resource module, or not at all. An empty permission is recorded as Public.
@@ -118,10 +91,7 @@ func DeclareResourceTopic(app *warp.App, topic, permission string) {
 		b.declareTopic(topic, permission, true)
 		return
 	}
-	r := pendingFor(app)
-	r.mu.Lock()
-	r.decls = append(r.decls, topicDecl{topic: topic, permission: permission, fromRes: true})
-	r.mu.Unlock()
+	app.AddPendingTopic(topic, permission)
 }
 
 // Bus is an in-process event bus that delivers after commit. Every method on a
@@ -157,9 +127,20 @@ func (m *eventsModule) Register(app *warp.App) error {
 		topics:      map[string]string{},
 		subscribers: map[*subscriber]struct{}{},
 	}
+	eventhook.RegisterRingIDs(m.bus, m.bus.ringSlotIDs)
 	warp.Provide(app, m.bus)
 	m.bus.drainPending()
 	return nil
+}
+
+func (b *Bus) ringSlotIDs() []uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]uint64, len(b.ring))
+	for i, e := range b.ring {
+		out[i] = e.ID
+	}
+	return out
 }
 
 func (m *eventsModule) Start(ctx context.Context) error {
@@ -171,18 +152,8 @@ func (b *Bus) drainPending() {
 	if b == nil || b.app == nil {
 		return
 	}
-	pendingMu.Lock()
-	r := pending[b.app]
-	pendingMu.Unlock()
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	decls := r.decls
-	r.decls = nil
-	r.mu.Unlock()
-	for _, d := range decls {
-		b.declareTopic(d.topic, d.permission, d.fromRes)
+	for _, d := range b.app.DrainPendingTopics() {
+		b.declareTopic(d.Topic, d.Permission, true)
 	}
 }
 
@@ -205,6 +176,26 @@ func (b *Bus) Boot() string {
 		return ""
 	}
 	return b.boot
+}
+
+// Head returns the ID of the most recently recorded event on b (0 when none
+// has been emitted yet, or on a nil *Bus).
+func (b *Bus) Head() uint64 {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.nextID
+}
+
+// HeadWireID returns "<boot>-<head>" for the current head event ID (or
+// "<boot>-0" when no event has been emitted yet, or "" on a nil *Bus).
+func (b *Bus) HeadWireID() string {
+	if b == nil {
+		return ""
+	}
+	return b.boot + "-" + strconv.FormatUint(b.Head(), 10)
 }
 
 // ParseWireID parses a "<boot>-<id>" wire identifier and reports whether its
@@ -243,15 +234,20 @@ type queuedEvent struct {
 }
 
 type dispatchQueue struct {
+	mu    sync.Mutex
+	open  bool
 	depth int
 	items []queuedEvent
 }
 
 // Emit marshals data (at most 64 KB) and schedules the event to be delivered
 // after the innermost active transaction on ctx commits, or at once when ctx
-// carries no transaction. When called from inside an On handler outside a
-// transaction, the event is queued and delivered after the current event's
-// handlers have all run (breadth-first).
+// carries no transaction. When called with an On handler's ctx while that
+// event's handlers are still running (including after a transaction begun
+// inside the handler commits before the handler returns), the event is queued
+// and delivered breadth-first after the current event's handlers finish; an
+// Emit from a goroutine after the handler has returned is delivered as a new
+// top-level emit.
 func (b *Bus) Emit(ctx context.Context, name string, data any) error {
 	return b.EmitFor(ctx, nil, name, data)
 }
@@ -277,18 +273,24 @@ func (b *Bus) EmitFor(ctx context.Context, owner any, name string, data any) err
 	topic, _, _ := strings.Cut(name, ".")
 	schedule := func(hookCtx context.Context) {
 		if q, ok := ctx.Value(dispatchQueueKey{}).(*dispatchQueue); ok {
-			if q.depth >= maxEmitDepth {
-				slog.Error("events: an On handler emitted past the 64-event recursion limit; break the handler loop.", "event", name)
+			q.mu.Lock()
+			if q.open {
+				if q.depth >= maxEmitDepth {
+					q.mu.Unlock()
+					slog.Error("events: an On handler emitted past the 64-event recursion limit; break the handler loop.", "event", name)
+					return
+				}
+				q.items = append(q.items, queuedEvent{
+					ctx:   hookCtx,
+					name:  name,
+					topic: topic,
+					raw:   json.RawMessage(raw),
+					depth: q.depth + 1,
+				})
+				q.mu.Unlock()
 				return
 			}
-			q.items = append(q.items, queuedEvent{
-				ctx:   hookCtx,
-				name:  name,
-				topic: topic,
-				raw:   json.RawMessage(raw),
-				depth: q.depth + 1,
-			})
-			return
+			q.mu.Unlock()
 		}
 		b.deliverBreadthFirst(hookCtx, name, topic, json.RawMessage(raw))
 	}
@@ -301,22 +303,25 @@ func (b *Bus) EmitFor(ctx context.Context, owner any, name string, data any) err
 }
 
 func (b *Bus) deliverBreadthFirst(ctx context.Context, name, topic string, raw json.RawMessage) {
-	q := &dispatchQueue{}
 	queue := []queuedEvent{{ctx: ctx, name: name, topic: topic, raw: raw, depth: 0}}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
 		e, handlers := b.recordAndFanOut(cur.name, cur.topic, cur.raw)
-		q.depth = cur.depth
-		q.items = nil
+		q := &dispatchQueue{open: true, depth: cur.depth}
 		hCtx := context.WithValue(cur.ctx, dispatchQueueKey{}, q)
 		for _, h := range handlers {
 			if h.matches(e) {
 				runHandler(hCtx, h.fn, e)
 			}
 		}
-		if len(q.items) > 0 {
-			queue = append(queue, q.items...)
+		q.mu.Lock()
+		q.open = false
+		items := q.items
+		q.items = nil
+		q.mu.Unlock()
+		if len(items) > 0 {
+			queue = append(queue, items...)
 		}
 	}
 }
@@ -375,13 +380,15 @@ func runHandler(ctx context.Context, fn func(ctx context.Context, e Event), e Ev
 
 // On registers fn to run synchronously in the emitter's goroutine after commit
 // for every event matching pattern (an exact "<topic>.<action>", "<topic>.*",
-// or "*"), in registration order. Handlers receives the outermost transaction's
+// or "*"), in registration order. Handlers receive the outermost transaction's
 // base context (with request values and without any active transaction, so fn
 // may open a transaction of its own). Handlers of different requests run
-// concurrently and must be safe for concurrent use. Events emitted by fn
-// outside a transaction are queued and delivered breadth-first after the
-// current event's handlers finish. An invalid pattern or a nil fn records a
-// registration mistake on the app.
+// concurrently and must be safe for concurrent use. Events emitted with fn's
+// ctx while the current event's handlers are running (including after a
+// transaction inside fn commits before fn returns) are queued and delivered
+// breadth-first after the current event's handlers finish; events emitted from
+// a goroutine after fn returns are delivered as a new top-level emit. An
+// invalid pattern or a nil fn records a registration mistake on the app.
 func (b *Bus) On(pattern string, fn func(ctx context.Context, e Event)) {
 	if b == nil {
 		return

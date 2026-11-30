@@ -197,7 +197,7 @@ func TestStreamingRouteHasNoTimeout(t *testing.T) {
 		t.Fatalf("ordinary route timeout body = %q", bOrd)
 	}
 
-	// A Streaming route still writes at 3 s.
+	// A Streaming route still writes at 3 s, and HEAD on it is also exempt.
 	sResp, err := http.Get(url + "/api/stream")
 	if err != nil {
 		t.Fatal(err)
@@ -206,6 +206,10 @@ func TestStreamingRouteHasNoTimeout(t *testing.T) {
 	b, _ := io.ReadAll(sResp.Body)
 	if sResp.StatusCode != 200 || string(b) != "xxx" {
 		t.Fatalf("Streaming route at 3s = %d %q, want 200 \"xxx\"", sResp.StatusCode, b)
+	}
+	headResp := get(t, "HEAD", url+"/api/stream")
+	if headResp.StatusCode != 200 {
+		t.Fatalf("HEAD on Streaming GET route = %d, want 200", headResp.StatusCode)
 	}
 
 	// REQUEST_TIMEOUT setting is parsed and validated at Start.
