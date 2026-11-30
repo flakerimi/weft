@@ -145,4 +145,54 @@ func TestAfterCommitRunsOnlyOnCommit(t *testing.T) {
 	if !reflect.DeepEqual(crossB, []string{"db1"}) {
 		t.Fatalf("after db2 rollback and db1 commit: %v, want [db1]", crossB)
 	}
+
+	// AfterTx and AfterTxFor run on both commit (committed=true) and rollback
+	// (committed=false), and run at once with committed=true outside a transaction.
+	var txOutcomes []string
+	AfterTx(baseCtx, func(_ context.Context, committed bool) {
+		if committed {
+			txOutcomes = append(txOutcomes, "now:true")
+		}
+	})
+	AfterTxFor(baseCtx, "db1", func(_ context.Context, committed bool) {
+		if committed {
+			txOutcomes = append(txOutcomes, "for-now:true")
+		}
+	})
+	txC1, txF1 := WithCommitHooks(baseCtx, "db1")
+	AfterTx(txC1, func(_ context.Context, committed bool) {
+		if committed {
+			txOutcomes = append(txOutcomes, "c1:commit")
+		} else {
+			txOutcomes = append(txOutcomes, "c1:rollback")
+		}
+	})
+	AfterTxFor(txC1, "db1", func(_ context.Context, committed bool) {
+		if committed {
+			txOutcomes = append(txOutcomes, "c1-for:commit")
+		} else {
+			txOutcomes = append(txOutcomes, "c1-for:rollback")
+		}
+	})
+	txF1(true)
+	txC2, txF2 := WithCommitHooks(baseCtx, "db1")
+	AfterTx(txC2, func(_ context.Context, committed bool) {
+		if committed {
+			txOutcomes = append(txOutcomes, "c2:commit")
+		} else {
+			txOutcomes = append(txOutcomes, "c2:rollback")
+		}
+	})
+	AfterTxFor(txC2, "db1", func(_ context.Context, committed bool) {
+		if committed {
+			txOutcomes = append(txOutcomes, "c2-for:commit")
+		} else {
+			txOutcomes = append(txOutcomes, "c2-for:rollback")
+		}
+	})
+	txF2(false)
+	wantOutcomes := []string{"now:true", "for-now:true", "c1:commit", "c1-for:commit", "c2:rollback", "c2-for:rollback"}
+	if !reflect.DeepEqual(txOutcomes, wantOutcomes) {
+		t.Fatalf("AfterTx / AfterTxFor outcomes = %v, want %v", txOutcomes, wantOutcomes)
+	}
 }
