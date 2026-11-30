@@ -11,7 +11,7 @@ import { buildSite } from '../src/build.ts'
 import { createRenderServer, renderPage } from '../src/render.ts'
 
 const root = fileURLToPath(new URL('./fixtures/css-site', import.meta.url))
-const pages = ['button', 'field', 'island', 'barrel-island', 'barrel-button-island', 'dialog-island', 'on-demand-island', 'link', 'nav', 'plain']
+const pages = ['button', 'field', 'island', 'barrel-island', 'barrel-button-island', 'dialog-island', 'on-demand-island', 'link', 'nav', 'plain', 'chart-colour', 'chart-inline']
 let parent: string
 let out: string
 /** Each page's CSS before minifying, which could merge a rule given twice: the theme, base.css, then the render's. */
@@ -113,7 +113,7 @@ describe('per-page CSS', () => {
       expect(theme, page).toBeGreaterThanOrEqual(0)
       expect(base, page).toBeGreaterThan(theme)
       const component = css.search(/\.weft-(?!visually-hidden|provider)[a-z]/)
-      if (page !== 'plain') expect(component, page).toBeGreaterThan(base)
+      if (!['plain', 'chart-colour', 'chart-inline'].includes(page)) expect(component, page).toBeGreaterThan(base)
     }
   })
 
@@ -121,6 +121,20 @@ describe('per-page CSS', () => {
     const css = styleOf('plain')
     expect(css).toMatch(/box-sizing:\s*border-box/)
     expect(css).not.toMatch(/\.weft-(button|input|badge|stack|card|icon)\b/)
+  })
+
+  // The theme is inlined on every page; its six chart colours, in light and
+  // dark, are read only by a chart, so a page with none does not carry them.
+  it("drops the theme's chart colours from a page that reads none, and keeps them where one is read", () => {
+    for (const page of ['plain', 'button', 'island', 'dialog-island']) {
+      const css = styleOf(page)
+      expect(css, page).toContain('--weft-color-bg:')
+      expect(css, page).not.toContain('--weft-chart-')
+    }
+    for (const page of ['chart-colour', 'chart-inline']) {
+      const css = styleOf(page)
+      for (const n of [1, 2, 3, 4, 5, 6]) expect(css.match(new RegExp(`--weft-chart-${n}:`, 'g')), `${page} ${n}`).toHaveLength(3)
+    }
   })
 
   it('has no rule twice, before minifying', () => {

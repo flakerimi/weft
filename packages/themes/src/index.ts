@@ -1,4 +1,4 @@
-export { colorKeys, tints, tones, type ColorKey, type ColorSet, type Curve, type Theme, type Tone } from './tokens.ts'
+export { colorKeys, tints, tones, type ChartColors, type ColorKey, type ColorSet, type Curve, type Theme, type Tone } from './tokens.ts'
 export { contrast, mix } from './contrast.ts'
 export { themeToCss } from './to-css.ts'
 export { neutral } from './neutral.ts'

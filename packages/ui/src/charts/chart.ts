@@ -1,0 +1,205 @@
+// What every chart shares: the data's shape, round ticks, where each x
+// falls, the paths, and the table of the data each chart carries for
+// assistive technology. Plain functions, so the charts draw the same on the
+// server and in the browser, and so they can be tested without a component.
+//
+// A chart draws in a box 100 wide and 100 high (an svg viewBox stretched to
+// its container, its lines kept at their width by non-scaling-stroke), and
+// its labels, tooltip and points are HTML placed in percent of that box. So
+// nothing is measured, the server's markup is the browser's at any width,
+// and only CSS changes between widths.
+
+/** An x value: a number, a Date (by its time), or a category (in the order it first comes). */
+export type ChartX = number | string | Date
+
+/** One series of a chart: its name, and its points. */
+export interface ChartSeries {
+  name: string
+  points: { x: ChartX; y: number }[]
+}
+
+/** The words a chart says; give some or all to translate them. */
+export interface ChartLabels {
+  /** Drawn in place of the chart when it has no points. */
+  empty: string
+}
+
+export const CHART_LABELS: ChartLabels = { empty: 'No data' }
+
+/** The colours a chart draws its series in, --weft-chart-1 to -6; a seventh series takes the first again. */
+export const seriesColor = (i: number) => (i % 6) + 1
+
+const round = (n: number) => Math.round(n * 100) / 100
+
+/**
+ * Round ticks from `lo` to `hi`: at most `most` of them (and at least two),
+ * evenly spaced by 1, 2, 2.5 or 5 times a power of ten, the first at or below
+ * `lo` and the last at or above `hi`. A single value is drawn from zero.
+ */
+export function niceTicks(lo: number, hi: number, most = 6): number[] {
+  if (lo === hi) {
+    lo = Math.min(lo, 0)
+    hi = Math.max(hi, 0)
+    if (lo === hi) hi = 1
+  }
+  const rough = (hi - lo) / Math.max(1, most - 1)
+  let mag = 10 ** Math.floor(Math.log10(rough))
+  for (;;) {
+    for (const m of [1, 2, 2.5, 5]) {
+      const step = m * mag
+      const first = Math.floor(lo / step)
+      const last = Math.ceil(hi / step)
+      if (last - first + 1 <= most) {
+        const places = Math.max(0, 1 - Math.floor(Math.log10(step)))
+        return Array.from({ length: last - first + 1 }, (_, i) => Number(((first + i) * step).toFixed(places)) + 0)
+      }
+    }
+    mag *= 10
+  }
+}
+
+/** The indices of `most` of `n` items, spaced evenly, the first and the last always among them. */
+export function pickTicks(n: number, most: number): number[] {
+  if (n <= most) return Array.from({ length: n }, (_, i) => i)
+  return Array.from({ length: most }, (_, i) => Math.round((i * (n - 1)) / (most - 1)))
+}
+
+/** The index of the position in `at` (sorted) nearest to `p`, the earlier on a tie; -1 when there is none. */
+export function nearest(at: number[], p: number): number {
+  let best = -1
+  for (let i = 0; i < at.length; i++) if (best === -1 || Math.abs(at[i]! - p) < Math.abs(at[best]! - p)) best = i
+  return best
+}
+
+/** A line through each point, as an svg path, starting again after a missing value. */
+export function linePath(xs: number[], ys: (number | undefined)[]): string {
+  let d = ''
+  let pen = false
+  xs.forEach((x, i) => {
+    const y = ys[i]
+    if (y === undefined) return void (pen = false)
+    d += `${pen ? 'L' : 'M'}${round(x)} ${round(y)}`
+    pen = true
+  })
+  return d
+}
+
+/** An area from `top` down to `bottom` at each x, closed. */
+export function areaPath(xs: number[], top: number[], bottom: number[]): string {
+  const back = xs.map((x, i) => `L${round(x)} ${round(bottom[i]!)}`).reverse()
+  return `${linePath(xs, top)}${back.join('')}Z`
+}
+
+export interface CartesianOptions {
+  /** A BCP 47 locale for the numbers and dates. */
+  locale: string
+  xFormat?: (x: ChartX) => string
+  yFormat?: (y: number) => string
+  /** Each series sits on the ones before it. */
+  stacked?: boolean
+  /** The scale reaches zero, as an area's must. */
+  zero?: boolean
+  /** At most this many y ticks (6). */
+  ticks?: number
+}
+
+/** A chart with an x and a y axis, worked out from its series: what LineChart and AreaChart draw. */
+export interface Cartesian {
+  /** Each x, in order. */
+  keys: ChartX[]
+  /** Where each x falls, in percent from the left. */
+  at: number[]
+  /** values[k][s]: series s's value at keys[k], or undefined where it has none. */
+  values: (number | undefined)[][]
+  /** tops[k][s]: where that value is drawn, in percent from the top; stacked, the top of its band. */
+  tops: (number | undefined)[][]
+  /** bottoms[k][s]: the bottom of series s's band at keys[k] (the zero line, or the series below when stacked). */
+  bottoms: number[][]
+  /** The y ticks, from the lowest: their text and where each falls, in percent from the top. */
+  yTicks: { at: number; text: string }[]
+  /** The x labels: at most seven, one in two kept when narrow (`narrow`), the first and the last pinned to the edges. */
+  xTicks: { at: number; text: string; narrow: boolean; edge?: 'start' | 'end' }[]
+  /** The series' names, the table's columns. */
+  columns: string[]
+  /** The table: a row per x, its text and each series' value as text ('' where it has none). */
+  rows: { x: string; values: string[] }[]
+  /** No points at all. */
+  empty: boolean
+}
+
+const numberFormat = (locale: string, compact = false) =>
+  new Intl.NumberFormat(locale, compact ? { notation: 'compact', maximumFractionDigits: 1 } : { maximumFractionDigits: 2 })
+
+/**
+ * The text of an x: as `format` says, else a Date as its day in UTC ("Nov
+ * 30", the same on the server and in any browser), a number for the locale,
+ * a category as it is.
+ */
+export function xText(x: ChartX, locale: string, format?: (x: ChartX) => string): string {
+  if (format) return format(x)
+  if (x instanceof Date) return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(x)
+  return typeof x === 'number' ? numberFormat(locale).format(x) : x
+}
+
+/** A y value's text: as `format` says, else the number for the locale. */
+export const yText = (y: number, locale: string, format?: (y: number) => string) => (format ? format(y) : numberFormat(locale).format(y))
+
+export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartesian {
+  const all = series.flatMap((s) => s.points)
+  const kind = all.length && all.every((p) => p.x instanceof Date) ? 'time' : all.every((p) => typeof p.x === 'number') ? 'number' : 'category'
+  const id = (x: ChartX) => (kind === 'category' ? String(x) : x instanceof Date ? x.getTime() : (x as number))
+  const index = new Map<string | number, ChartX>()
+  for (const p of all) if (!index.has(id(p.x))) index.set(id(p.x), p.x)
+  const keys = [...index.values()]
+  if (kind !== 'category') keys.sort((a, b) => (id(a) as number) - (id(b) as number))
+  const ids = keys.map(id)
+  const n = keys.length
+  let at: number[]
+  if (kind === 'category') at = keys.map((_, i) => (n === 1 ? 50 : (i / (n - 1)) * 100))
+  else {
+    const [lo, hi] = [ids[0] as number, ids[n - 1] as number]
+    at = ids.map((v) => (hi === lo ? 50 : (((v as number) - lo) / (hi - lo)) * 100))
+  }
+
+  const slot = new Map(ids.map((v, k) => [v, k]))
+  const values = keys.map(() => series.map((): number | undefined => undefined))
+  series.forEach((s, j) => s.points.forEach((p) => (values[slot.get(id(p.x))!]![j] = p.y)))
+
+  // Stacked, each band runs from the running total before it to the total with it.
+  const heights = values.map((row) => {
+    let sum = 0
+    return row.map((v) => {
+      const from = sum
+      if (opts.stacked) sum += v ?? 0
+      return { from: opts.stacked ? from : 0, to: opts.stacked ? sum : v }
+    })
+  })
+  const seen = heights.flat().flatMap((h) => (h.to === undefined ? [] : [h.to, h.from]))
+  const raw = values.flat().filter((v): v is number => v !== undefined)
+  const span = opts.stacked || opts.zero ? [...seen, 0] : raw
+  const ticks = niceTicks(span.length ? Math.min(...span) : 0, span.length ? Math.max(...span) : 1, opts.ticks ?? 6)
+  const [lo, hi] = [ticks[0]!, ticks[ticks.length - 1]!]
+  const y = (v: number) => 100 - ((v - lo) / (hi - lo)) * 100
+  const zero = y(Math.min(Math.max(0, lo), hi))
+  const compact = numberFormat(opts.locale, true)
+
+  const xs = keys.map((x) => xText(x, opts.locale, opts.xFormat))
+  const picked = pickTicks(n, 7)
+  return {
+    keys,
+    at,
+    values,
+    tops: heights.map((row) => row.map((h) => (h.to === undefined ? undefined : y(h.to)))),
+    bottoms: heights.map((row) => row.map((h) => (opts.stacked ? y(h.from) : zero))),
+    yTicks: ticks.map((t) => ({ at: y(t), text: opts.yFormat ? opts.yFormat(t) : compact.format(t) })),
+    xTicks: picked.map((k, j) => ({
+      at: at[k]!,
+      text: xs[k]!,
+      narrow: j % 2 === 0,
+      ...(at[k] === 0 ? { edge: 'start' as const } : at[k] === 100 ? { edge: 'end' as const } : {}),
+    })),
+    columns: series.map((s) => s.name),
+    rows: values.map((row, k) => ({ x: xs[k]!, values: row.map((v) => (v === undefined ? '' : yText(v, opts.locale, opts.yFormat))) })),
+    empty: n === 0,
+  }
+}

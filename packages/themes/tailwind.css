@@ -21,6 +21,12 @@
   --color-success-fg: var(--weft-color-success-fg, CanvasText);
   --color-info: var(--weft-color-info, LinkText);
   --color-focus: var(--weft-color-focus, Highlight);
+  --color-chart-1: var(--weft-chart-1, #2563EB);
+  --color-chart-2: var(--weft-chart-2, #609D10);
+  --color-chart-3: var(--weft-chart-3, #964101);
+  --color-chart-4: var(--weft-chart-4, #E24484);
+  --color-chart-5: var(--weft-chart-5, #90209B);
+  --color-chart-6: var(--weft-chart-6, #1096C2);
   --radius-control: var(--weft-radius-control, 8px);
   --radius-card: var(--weft-radius-card, 12px);
   --radius-panel: var(--weft-radius-panel, 16px);

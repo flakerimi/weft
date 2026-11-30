@@ -9,7 +9,7 @@ import { build, isCSSRequest, mergeConfig, normalizePath, type Plugin, type Reso
 import { siteConfig } from './config.ts'
 import { weft } from './plugin.ts'
 import type { ContentAsset } from './content.ts'
-import { iconTags, pageHTML, readStyles, THEMES, VIEW_TRANSITION, type Theme } from './document.ts'
+import { dropUnreadChartColours, iconTags, pageHTML, readStyles, THEMES, VIEW_TRANSITION, type Theme } from './document.ts'
 import { createRenderServer, renderPage, type RenderResult } from './render.ts'
 import { byPattern, discoverRoutes, expandRoutes, type ExpandedRoute, type PageModule, type RoutesJson } from './routes.ts'
 
@@ -620,8 +620,9 @@ async function writeBuild(
       immutable.add(file)
     }
     const fonts = preloads(baseCSS, pageCSS, assets, preloadFonts)
-    // The theme, base.css, the CSS of what the page renders, then view transitions.
-    const css = minify([baseCSS, pageCSS, VIEW_TRANSITION].filter(Boolean).join('\n'), `pages/${page.file}`) + '\n'
+    // The theme, base.css, the CSS of what the page renders, then view transitions;
+    // the theme's chart colours only on a page that reads them.
+    const css = minify(dropUnreadChartColours([baseCSS, pageCSS, VIEW_TRANSITION].filter(Boolean).join('\n'), page.html), `pages/${page.file}`) + '\n'
     let stylesheet: string | null = null
     if (sentSize(css) > (cssInlineLimit ?? 14 * 1024)) {
       const file = `assets/weft-${sha256(css).slice(0, 8)}.css`

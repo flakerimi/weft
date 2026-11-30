@@ -39,4 +39,10 @@ export const weft: Theme = {
   space: { 1: 4, 2: 8, 3: 12, 4: 16, 6: 24, 8: 32 },
   motion: { control: 150, layout: 220, dialog: 260, toast: 4000 },
   ease: { standard: [0.2, 0, 0, 1], emphasized: [0.3, 0, 0, 1] },
+  // Series colours, checked in test/chart.test.ts: 3:1 on every ground, apart
+  // from each other, and neighbours apart under red-green colour blindness.
+  chart: {
+    light: ['#075EA9', '#1C8F6E', '#9E64EE', '#A50371', '#D86105', '#A42E07'],
+    dark: ['#9B8BFB', '#C79512', '#CF3E95', '#DD410D', '#24B6A1', '#1A89C5'],
+  },
 }

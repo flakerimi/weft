@@ -37,4 +37,10 @@ export const editor: Theme = {
   space: { 1: 4, 2: 8, 3: 12, 4: 16, 6: 24, 8: 32 },
   motion: { control: 120, layout: 200, dialog: 240, toast: 4000 },
   ease: { standard: [0.2, 0, 0, 1], emphasized: [0.3, 0, 0, 1] },
+  // Series colours, checked in test/chart.test.ts: 3:1 on every ground, apart
+  // from each other, and neighbours apart under red-green colour blindness.
+  chart: {
+    light: ['#B8195A', '#188AF1', '#918E16', '#7233BB', '#894C06', '#C154CC'],
+    dark: ['#FB5C99', '#955BE3', '#A2790D', '#20ADDE', '#6FB511', '#089772'],
+  },
 }

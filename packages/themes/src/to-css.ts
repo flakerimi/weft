@@ -28,6 +28,7 @@ const block = (selector: string, lines: string[]) => `${selector} {\n${lines.joi
 const colors = (theme: Theme, scheme: 'light' | 'dark') => [
   ...colorKeys.map((key) => `  --weft-color-${key}: ${need(theme, `${scheme}.${key}`)};`),
   ...toneColors(theme, scheme),
+  ...chartColors(theme, scheme),
 ]
 
 const AA = 4.5
@@ -73,6 +74,29 @@ function toneColors(theme: Theme, scheme: 'light' | 'dark'): string[] {
   // Neutral's solid fill is the text colour, with the page's background on it.
   lines.push(...pressed(theme, `${scheme}.text`, 'neutral', text, hexOf(theme, `${scheme}.bg`)))
   return lines
+}
+
+/**
+ * `--weft-chart-1` to `-6`: a chart's series colours, each at 3:1 on the
+ * scheme's bg, surface and surface-raised, so a line drawn in it can be seen
+ * (WCAG 1.4.11). The page build drops them from a page that draws no chart.
+ */
+function chartColors(theme: Theme, scheme: 'light' | 'dark'): string[] {
+  const grounds = (['bg', 'surface', 'surface-raised'] as const).map((g) => [g, hexOf(theme, `${scheme}.${g}`)] as const)
+  const list = need(theme, `chart.${scheme}`) as string[]
+  return [1, 2, 3, 4, 5, 6].map((n) => {
+    const color = list[n - 1]
+    if (!color) throw new Error(`theme "${theme.name}" is missing chart.${scheme}.${n}`)
+    if (!isHex(color)) throw new Error(`theme "${theme.name}": chart.${scheme}.${n} is "${color}"; give it as #RRGGBB so its contrast can be checked.`)
+    for (const [name, ground] of grounds) {
+      if (contrast(color, ground) < 3) {
+        throw new Error(
+          `theme "${theme.name}": ${scheme} chart colour ${n} (${color}) is under 3:1 on ${scheme}.${name} (${ground}); pick a deeper colour so a line drawn in it can be seen.`,
+        )
+      }
+    }
+    return `  --weft-chart-${n}: ${color};`
+  })
 }
 
 /** How much of the fill stays on hover and when active (pressed, or the current one of a set). */

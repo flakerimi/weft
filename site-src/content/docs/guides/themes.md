@@ -35,6 +35,7 @@ Every value a component draws with is a `--weft-*` custom property:
 | `--weft-color-text`, `-text-muted` | Text. Muted text is drawn on the page, cards and raised panels, so it must reach 4.5:1 on all three; on a tint of the text colour (a pill tab list, a hovered or active item, a soft panel, initials) components draw the full text colour |
 | `--weft-color-primary`, `-danger`, `-warning`, `-success`, `-info` | The four tones, info, and `-focus` for focus rings |
 | `--weft-color-primary-soft` | A pale ground of the primary, under selected table rows and tree items |
+| `--weft-chart-1` to `-6` | A chart's series colours, in order. Each reaches 3:1 on the page, cards and raised panels, and neighbours stay apart under red-green colour blindness; a theme whose chart colour cannot be seen on its page fails to build. The page build leaves them out of a page whose CSS and markup read none |
 | `--weft-space-1`, `-2`, `-3`, `-4`, `-6`, `-8` (no 5 or 7), `--weft-radius-control`, `-card`, `-panel` | Spacing and corners |
 | `--weft-control-sm`, `-md`, `-lg` | The drawn height of controls |
 | `--weft-shadow-control`, `-card`, `-popup`, `-dialog` | Shadows: the small raised parts of controls (a switch's or a slider's thumb, a selected pill tab); cards and other resting surfaces (`none` in every theme); menus, popovers, select lists and toasts (a tooltip draws none); dialogs, sheets and the command palette |
