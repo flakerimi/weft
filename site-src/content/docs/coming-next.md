@@ -53,7 +53,7 @@ Phase W6:
 
 - the `storage` module: attachments on a record's `image` and `file` fields, served under `/api/files/`, with `FileUpload` bound to the field;
 - the `events` module (`events.On` and `Emit`), and the `live` module: server-sent events at `/api/live`, read in Vue with `useLive` and `useLiveSeries`;
-- more charts that take live data: `AreaChart`, `BarChart`, `DonutChart` and `Sparkline`. The Weft design put the charts in phase 5 with `useLive`; the Warp design, which replaces that phase, gives them none, so they are listed here, inferred, with `useLive`. `LineChart` is built, and redraws in place as its data grows.
+- more charts that take live data: `BarChart`, `DonutChart` and `Sparkline`. The Weft design put the charts in phase 5 with `useLive`; the Warp design, which replaces that phase, gives them none, so they are listed here, inferred, with `useLive`. `LineChart` and `AreaChart` are built, and redraw in place as their data grows.
 
 ## More modules
 

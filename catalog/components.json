@@ -377,6 +377,80 @@
       ]
     },
     {
+      "name": "AreaChart",
+      "group": "charts",
+      "file": "packages/ui/src/charts/AreaChart.vue",
+      "purpose": "Amounts over time filled to zero, overlapping or stacked into a total.",
+      "use": "For a volume over time (traffic, storage, revenue), and with `stacked` for how its parts make up the total (accounts by plan, requests by status).",
+      "avoid": "For a trend to compare without filling, or series that cross, use LineChart; for a single figure, StatCard; for exact values to read off, Table.",
+      "adapts": {
+        "input": "On touch a press shows the values at the nearest x and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
+        "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
+        "width": "It fills its container. When its own box is narrow (under 640 px) the plot is 180 px tall rather than 240, and every other x label goes; CSS does it from `data-width`, set by the page's pre-paint script, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "series",
+          "type": "ChartSeries[]",
+          "required": true,
+          "default": null,
+          "description": "The areas: `{ name, points: [{ x, y }] }`, the first at the bottom when stacked. An x is a number, a Date or a category."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the chart shows, said as its name and the caption of its table: \"Accounts by plan\"."
+        },
+        {
+          "name": "stacked",
+          "type": "boolean",
+          "required": false,
+          "default": null,
+          "description": "Each series on the ones before it, so the top line is the total; a series without a value at an x adds nothing there."
+        },
+        {
+          "name": "xFormat",
+          "type": "(x: ChartX) => string",
+          "required": false,
+          "default": null,
+          "description": "An x as text, on the axis, in the tooltip and in the table; a Date defaults to its UTC day (\"Nov 30\")."
+        },
+        {
+          "name": "yFormat",
+          "type": "(y: number) => string",
+          "required": false,
+          "default": null,
+          "description": "A value as text, in the tooltip and the table, and each y tick; defaults to the number for the locale."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "LineChart's frame and props, with each series filled from its line down\nto zero, so its scale always starts at zero. Unstacked, the areas overlap,\neach a light fill in its colour under a 2 px line; a missing value is\ndrawn as zero. `stacked` puts each series on the ones before it, the first\nat the bottom, so the top line is the total and the scale holds the\ntotals; a series without a value at an x adds nothing there. The tooltip,\nthe table and what is said give each series' own value, and the tooltip's\npoints sit at the top of each band.\n\n`series` is `{ name, points: [{ x, y }] }[]`: an x is a number or a Date,\nplaced by its value, or a category, placed evenly in the order it first\ncomes. Each series has its colour, `--weft-chart-1` to `-6` from the\ntheme, in order, and a legend names them when there are two or more.\n`label` is the svg's accessible name and the caption of the hidden table\nof its data. `x-format` and `y-format` write an x and a value; a Date\ndefaults to its day in UTC, the ticks to the short form (\"20K\").\n\nThe chart takes focus: **Arrow Left** and **Right** move the tooltip,\n**Home** and **End** go to the first and last x, **Escape** closes it, and\na live region says what it shows. Its data can change in place, and it\nredraws without remounting. `useLiveSeries` is not in `@weft/ui` yet (it\ncomes with live data, phase W6: see Coming next); the live example adds a\npoint on a timer instead, in the `{ t, v }` shape its `points` will have.\nNothing is animated but the tooltip's move, which stands still under\nreduced motion. With no points it says \"No data\" (`labels.empty`).",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/AreaChart/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { AreaChart } from '@weft/ui'\n\nconst weeks = ['W1', 'W2', 'W3', 'W4', 'W5', 'W6']\nconst series = [\n  { name: 'Paid', points: weeks.map((x, i) => ({ x, y: [42, 48, 51, 58, 63, 71][i]! })) },\n  { name: 'Trial', points: weeks.map((x, i) => ({ x, y: [18, 24, 20, 27, 25, 30][i]! })) },\n]\n</script>\n\n<template>\n  <AreaChart :series=\"series\" label=\"Active accounts by week\" stacked />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/AreaChart/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// A reading a second. useLiveSeries('requests', pick) will give these points\n// from /api/live; until it is in @weft/ui, a timer stands in, in the same { t, v } shape.\nimport { computed, onMounted, onUnmounted, ref } from 'vue'\nimport { AreaChart } from '@weft/ui'\n\nconst points = ref([120, 132, 128, 141, 150, 146, 158, 163].map((v, t) => ({ t, v })))\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const last = points.value.at(-1)!\n    points.value = [...points.value, { t: last.t + 1, v: Math.max(0, last.v + Math.round(Math.random() * 20 - 10)) }].slice(-30)\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\nconst series = computed(() => [{ name: 'Requests', points: points.value.map((p) => ({ x: p.t, y: p.v })) }])\n</script>\n\n<template>\n  <AreaChart :series=\"series\" label=\"Requests per second\" :x-format=\"(t) => `${t}s`\" />\n</template>\n"
+        }
+      ]
+    },
+    {
       "name": "Avatar",
       "group": "basics",
       "file": "packages/ui/src/basics/Avatar.vue",
@@ -6420,7 +6494,7 @@
       "file": "packages/ui/src/charts/LineChart.vue",
       "purpose": "Values over time or an ordered x, a line per series, with a tooltip.",
       "use": "For a trend a person follows (orders per day, response time, sign-ups by month), one series or a few to compare, from an array or live data.",
-      "avoid": "For a single figure, use StatCard; for exact values to read off, Table.",
+      "avoid": "For volumes, or parts that make up a total, use AreaChart (stacked); for a single figure, StatCard; for exact values to read off, Table.",
       "adapts": {
         "input": "On touch a press shows the values at the nearest x and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
         "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
