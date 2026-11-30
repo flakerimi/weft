@@ -9,7 +9,7 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 
 ## Unreleased
 
-- `weft dev` reloads the browser only for a file that changed: not for a write made just before it started, or one the watcher reports twice (macOS's FSEvents does both on a busy machine), and once for a save whose second step the watcher reports late.
+- `weft dev` reloads the browser once for a change, not for a write made just before it started, or one the watcher reports twice or late (macOS's FSEvents does all three on a busy machine); a link pointed at another file is a change, and a file it cannot read reloads rather than stopping the server. On a file system that keeps whole seconds (HFS+, FAT) it still reloads for every report, as before.
 
 ## 0.0.26
 
