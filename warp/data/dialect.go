@@ -1117,28 +1117,71 @@ func (sqlite) ddlInTransaction() bool { return true }
 
 func (s sqlite) dropForeignKeyClause(name string) string { return "DROP CONSTRAINT " + s.quote(name) }
 
-// rebuildBlockers: SQLite renames the rebuilt table only once the old one is
-// dropped, and refuses while a view, or a trigger of another table, reads a
-// table by that name. A trigger on the table itself goes with it and is made
-// again. A name is read wherever it stands as a word, quoted or not.
-func (sqlite) rebuildBlockers(ctx context.Context, q querier, table string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT "type", "name", "sql" FROM sqlite_master WHERE "sql" IS NOT NULL AND ("type" = 'view' OR ("type" = 'trigger' AND "tbl_name" <> ?)) ORDER BY "type" DESC, "name"`, table)
-	if err != nil {
+// rebuildBlockers asks SQLite itself. It renames the rebuilt table only once
+// the old one is dropped, and with legacy_alter_table off it refuses while a
+// view, or a trigger of another table, reads a table by that name (a trigger
+// on the table itself goes with it and is made again). So the rebuild's own
+// drop and rename are tried inside a savepoint that is always rolled back:
+// SQLite names the first object in the way ("error in view cheap: no such
+// table: main.products"), which is set aside in the same savepoint, and the
+// rename tried again, until it passes. Nothing is changed.
+func (s sqlite) rebuildBlockers(ctx context.Context, q querier, table string) (blockers []string, err error) {
+	var create string
+	if err := q.QueryRowContext(ctx, `SELECT "sql" FROM sqlite_master WHERE "type" = 'table' AND "name" = ?`, table).Scan(&create); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	reads := regexp.MustCompile(`(?i)(^|[^a-z0-9_$])["'` + "`" + `\[]?` + regexp.QuoteMeta(table) + `["'` + "`" + `\]]?($|[^a-z0-9_$])`)
-	var out []string
-	for rows.Next() {
-		var kind, name, text string
-		if err := rows.Scan(&kind, &name, &text); err != nil {
+	open := strings.Index(create, "(")
+	if open < 0 {
+		return nil, fmt.Errorf("SQLite gives table %s the definition %q, which has no column list", table, create)
+	}
+	if _, err := q.ExecContext(ctx, `SAVEPOINT "warp_rebuild_probe"`); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_, rollbackErr := q.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO "warp_rebuild_probe"`)
+		_, releaseErr := q.ExecContext(context.WithoutCancel(ctx), `RELEASE "warp_rebuild_probe"`)
+		if err == nil {
+			err = errors.Join(rollbackErr, releaseErr)
+		}
+	}()
+	rebuilt := "_warp_rebuild_" + table
+	for _, st := range []string{
+		"CREATE TABLE " + s.quote(rebuilt) + " " + create[open:],
+		"DROP TABLE " + s.quote(table),
+	} {
+		if _, err := q.ExecContext(ctx, st); err != nil {
 			return nil, err
 		}
-		if reads.MatchString(text) {
-			out = append(out, kind+" "+name)
+	}
+	inTheWay := regexp.MustCompile(`error in (view|trigger) (.+?): `)
+	views, triggers := []string{}, []string{}
+	for {
+		_, err := q.ExecContext(ctx, "ALTER TABLE "+s.quote(rebuilt)+" RENAME TO "+s.quote(table))
+		if err == nil {
+			break
+		}
+		m := inTheWay.FindStringSubmatch(err.Error())
+		if m == nil || slices.Contains(views, m[2]) || slices.Contains(triggers, m[2]) {
+			return nil, err
+		}
+		if m[1] == "view" {
+			views = append(views, m[2])
+		} else {
+			triggers = append(triggers, m[2])
+		}
+		if _, err := q.ExecContext(ctx, "DROP "+strings.ToUpper(m[1])+" "+s.quote(m[2])); err != nil {
+			return nil, err
 		}
 	}
-	return out, rows.Err()
+	slices.Sort(views)
+	slices.Sort(triggers)
+	for _, v := range views {
+		blockers = append(blockers, "view "+v)
+	}
+	for _, tr := range triggers {
+		blockers = append(blockers, "trigger "+tr)
+	}
+	return blockers, nil
 }
 
 func (sqlite) rowidColumn(info columnInfo, pkCount int) bool {

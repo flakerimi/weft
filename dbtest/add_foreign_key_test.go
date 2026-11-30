@@ -336,6 +336,8 @@ func TestAddForeignKeyRefusesWhatReadsTheTableOnSQLite(t *testing.T) {
 	for _, sql := range []string{
 		`CREATE VIEW "afk_cheap" AS SELECT "id", "name" FROM "products"`,
 		`CREATE TRIGGER "afk_reviews_check" BEFORE INSERT ON "afk_reviews" BEGIN SELECT RAISE(ABORT, 'no such product') WHERE NOT EXISTS (SELECT 1 FROM products WHERE id = NEW.product_id); END`,
+		// The review's case: it says products, but reads only the categories.
+		`CREATE VIEW "category_names" AS SELECT "name" AS products FROM "afk_categories"`,
 	} {
 		if _, err := db1.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
@@ -369,8 +371,14 @@ func TestAddForeignKeyRefusesWhatReadsTheTableOnSQLite(t *testing.T) {
 		}
 	}
 	app2.Stop(ctx)
-	if _, _, _, _, _, err := afkAt[afkProductV2](t, vars, addCategoryFK); err != nil {
+	app3, _, _, _, _, err := afkAt[afkProductV2](t, vars, addCategoryFK)
+	if err != nil {
 		t.Fatalf("start once they are dropped: %v", err)
+	}
+	// The view that reads only the categories was never in the way, and is there.
+	var name string
+	if err := data.For(app3).QueryRow(ctx, `SELECT products FROM "category_names"`).Scan(&name); err != nil || name != "Lighting" {
+		t.Fatalf("category_names after the rebuild = %q, %v", name, err)
 	}
 }
 
