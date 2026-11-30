@@ -17,3 +17,7 @@ cmd/weft/bundle/*
 
 # Written by weftAutoImport() into each site and app it builds.
 .weft-types/
+
+# The coordination notes agents share in the main checkout; never committed.
+/coord.md
+/findings.md
