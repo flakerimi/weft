@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
-	"github.com/flakerimi/weft/warp/data"
 )
 
 func init() {
-	data.RegisterUserIDLookup(func(ctx context.Context) (int64, bool) {
+	datahook.SetUserIDLookup(func(ctx context.Context) (int64, bool) {
 		if u, ok := UserOf(ctx); ok && u.ID > 0 {
 			return u.ID, true
 		}

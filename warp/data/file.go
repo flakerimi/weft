@@ -17,14 +17,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 )
 
 const filesTable = "_warp_files"
 
-// DefaultMaxFileSize is the default upload size limit (10 MiB) when neither
+// defaultMaxFileSize is the default upload size limit (10 MiB) when neither
 // the field's max= nor STORAGE_MAX_MB is set.
-const DefaultMaxFileSize int64 = 10 << 20
+const defaultMaxFileSize int64 = 10 << 20
 
 // File is an uploaded file attached to a record's *data.File field.
 // On write, a request sends {"id": n} (from POST /api/files/<table>/<field>) or
@@ -38,9 +39,9 @@ type File struct {
 	URL  string `json:"url,omitempty"`
 }
 
-// FileFieldDescribe describes a *data.File field's format ("image" or "file"),
+// fileFieldDescribe describes a *data.File field's format ("image" or "file"),
 // accepted MIME types, max size in bytes, and upload path, for warp.Describe.
-func FileFieldDescribe(owner reflect.Type, sf reflect.StructField) (format, accept string, maxBytes int64, upload string, ok bool) {
+func fileFieldDescribe(owner reflect.Type, sf reflect.StructField) (format, accept string, maxBytes int64, upload string, ok bool) {
 	if sf.Type != filePtrType && sf.Type != fileValType {
 		return "", "", 0, "", false
 	}
@@ -71,20 +72,17 @@ func FileFieldDescribe(owner reflect.Type, sf reflect.StructField) (format, acce
 }
 
 func init() {
-	warp.RegisterFileDescriber(FileFieldDescribe)
+	warp.RegisterFileDescriber(fileFieldDescribe)
+	datahook.SetPendingSweeper(func(ctx context.Context, dbAny, fsAny any, maxAge time.Duration) error {
+		db, _ := dbAny.(*DB)
+		fs, _ := fsAny.(datahook.FileStore)
+		return sweepPendingFiles(ctx, db, fs, maxAge)
+	})
 }
 
-// FileStore is the disk storage backend provided by storage.Module() through
-// warp.Provide.
-type FileStore interface {
-	Save(ctx context.Context, r io.Reader) (key, sha256 string, size int64, err error)
-	Open(key string) (io.ReadSeekCloser, error)
-	Remove(key string) error
-}
-
-// FileMaxSizer is an optional interface a FileStore can implement to report
+// fileMaxSizer is an optional interface a FileStore can implement to report
 // the configured STORAGE_MAX_MB limit in bytes.
-type FileMaxSizer interface {
+type fileMaxSizer interface {
 	MaxBytes() int64
 }
 
@@ -262,16 +260,6 @@ func (t *table) hasFiles() bool {
 	return false
 }
 
-// UserIDFunc returns the signed-in user's ID from ctx when auth is active.
-// warp/auth registers it at init so warp/data does not import warp/auth.
-var currentUserID func(ctx context.Context) (int64, bool)
-
-// RegisterUserIDLookup registers the function warp/data uses to read the
-// signed-in user's ID from a request context.
-func RegisterUserIDLookup(fn func(ctx context.Context) (int64, bool)) {
-	currentUserID = fn
-}
-
 type fileRow struct {
 	id         int64
 	key        string
@@ -287,9 +275,9 @@ type fileRow struct {
 	createdAt  time.Time
 }
 
-// SweepPendingFiles removes pending files in _warp_files created more than
+// sweepPendingFiles removes pending files in _warp_files created more than
 // maxAge before db.Now(), deleting both their rows and their disk bytes via fs.
-func SweepPendingFiles(ctx context.Context, db *DB, fs FileStore, maxAge time.Duration) error {
+func sweepPendingFiles(ctx context.Context, db *DB, fs datahook.FileStore, maxAge time.Duration) error {
 	if db == nil || fs == nil {
 		return nil
 	}
@@ -424,11 +412,7 @@ func (t *table) loadFiles(ctx context.Context, q querier, d dialect, items []ref
 // inTx is true.
 func (t *table) validatePendingFiles(ctx context.Context, db *DB, q querier, d dialect, rv reflect.Value, cols []*column, update bool, existingFileIDs map[string]int64) error {
 	authListed := db.app != nil && db.app.HasModule("auth")
-	var reqUserID int64
-	var hasReqUser bool
-	if currentUserID != nil {
-		reqUserID, hasReqUser = currentUserID(ctx)
-	}
+	reqUserID, hasReqUser := datahook.UserID(ctx)
 	hasHTTPReq := warp.Request(ctx) != nil
 
 	for _, c := range t.cols {
@@ -584,7 +568,7 @@ func (db *DB) deleteFilesAndRemoveAfterCommit(ctx context.Context, q querier, d 
 		return unavailable(ctx, d, err)
 	}
 	if len(keys) > 0 && db.app != nil {
-		if fs, ok := warp.Lookup[FileStore](db.app); ok && fs != nil {
+		if fs, ok := warp.Lookup[datahook.FileStore](db.app); ok && fs != nil {
 			warp.AfterCommitFor(ctx, db, func(context.Context) {
 				for _, k := range keys {
 					_ = fs.Remove(k)
@@ -645,8 +629,8 @@ func (s *Store[T]) fileMaxBytes(app *warp.App, c *column) int64 {
 	if c.file.maxBytes > 0 {
 		return c.file.maxBytes
 	}
-	if fs, ok := warp.Lookup[FileStore](app); ok && fs != nil {
-		if ms, ok := fs.(FileMaxSizer); ok && ms.MaxBytes() > 0 {
+	if fs, ok := warp.Lookup[datahook.FileStore](app); ok && fs != nil {
+		if ms, ok := fs.(fileMaxSizer); ok && ms.MaxBytes() > 0 {
 			return ms.MaxBytes()
 		}
 	}
@@ -655,7 +639,7 @@ func (s *Store[T]) fileMaxBytes(app *warp.App, c *column) int64 {
 			return n << 20
 		}
 	}
-	return DefaultMaxFileSize
+	return defaultMaxFileSize
 }
 
 func formatSizeLimit(limit int64) string {
@@ -670,7 +654,7 @@ func formatSizeLimit(limit int64) string {
 
 func (s *Store[T]) handleFileUpload(app *warp.App, c *column) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fs, ok := warp.Lookup[FileStore](app)
+		fs, ok := warp.Lookup[datahook.FileStore](app)
 		if !ok || fs == nil {
 			warp.WriteError(w, r, errors.New("storage: no FileStore provided; list storage.Module() in app/modules.go"))
 			return
@@ -747,10 +731,8 @@ func (s *Store[T]) handleFileUpload(app *warp.App, c *column) http.Handler {
 		}
 
 		var createdBy any
-		if currentUserID != nil {
-			if uid, ok := currentUserID(ctx); ok && uid > 0 {
-				createdBy = uid
-			}
+		if uid, ok := datahook.UserID(ctx); ok && uid > 0 {
+			createdBy = uid
 		}
 
 		var pending File
@@ -806,7 +788,7 @@ func (s *Store[T]) handleFileUpload(app *warp.App, c *column) http.Handler {
 
 func (s *Store[T]) handleFileServe(app *warp.App, c *column) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fs, ok := warp.Lookup[FileStore](app)
+		fs, ok := warp.Lookup[datahook.FileStore](app)
 		if !ok || fs == nil {
 			warp.WriteError(w, r, errors.New("storage: no FileStore provided; list storage.Module() in app/modules.go"))
 			return
@@ -868,14 +850,14 @@ func (s *Store[T]) handleFileServe(app *warp.App, c *column) http.Handler {
 var (
 	fileInfoMu       sync.Mutex
 	fileTableByModel = map[reflect.Type]string{}
-	fileDefaultMax   = DefaultMaxFileSize
+	fileDefaultMax   = defaultMaxFileSize
 )
 
 func recordTableFileMeta(rt reflect.Type, tableName string, app *warp.App) {
 	for rt.Kind() == reflect.Pointer {
 		rt = rt.Elem()
 	}
-	maxB := DefaultMaxFileSize
+	maxB := defaultMaxFileSize
 	if app != nil {
 		if v := app.Config().Get("STORAGE_MAX_MB"); v != "" {
 			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {

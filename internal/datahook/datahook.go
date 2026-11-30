@@ -8,8 +8,61 @@ package datahook
 import (
 	"context"
 	"database/sql"
+	"io"
 	"sync"
+	"time"
 )
+
+var (
+	userIDLookup   func(ctx context.Context) (int64, bool)
+	pendingSweeper func(ctx context.Context, db, fs any, maxAge time.Duration) error
+)
+
+// SetUserIDLookup registers the function warp/data calls to read the signed-in
+// user's ID from a request context.
+func SetUserIDLookup(fn func(ctx context.Context) (int64, bool)) {
+	mu.Lock()
+	defer mu.Unlock()
+	userIDLookup = fn
+}
+
+// UserID returns the signed-in user's ID from ctx when SetUserIDLookup was registered.
+func UserID(ctx context.Context) (int64, bool) {
+	mu.Lock()
+	fn := userIDLookup
+	mu.Unlock()
+	if fn == nil {
+		return 0, false
+	}
+	return fn(ctx)
+}
+
+// SetPendingSweeper registers the function warp/storage calls to sweep expired
+// pending files in _warp_files.
+func SetPendingSweeper(fn func(ctx context.Context, db, fs any, maxAge time.Duration) error) {
+	mu.Lock()
+	defer mu.Unlock()
+	pendingSweeper = fn
+}
+
+// SweepPendingFiles runs the registered pending-file sweeper.
+func SweepPendingFiles(ctx context.Context, db, fs any, maxAge time.Duration) error {
+	mu.Lock()
+	fn := pendingSweeper
+	mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx, db, fs, maxAge)
+}
+
+// FileStore is the disk storage backend provided by storage.Module() through
+// warp.Provide.
+type FileStore interface {
+	Save(ctx context.Context, r io.Reader) (key, sha256 string, size int64, err error)
+	Open(key string) (io.ReadSeekCloser, error)
+	Remove(key string) error
+}
 
 // Querier is what the diff hook is given: the statements of db.Diff's read
 // transaction.

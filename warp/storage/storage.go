@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/data"
 )
@@ -65,16 +66,20 @@ func Module(opts ...Option) warp.Module {
 	return m
 }
 
+// FileStore is the disk storage backend provided by storage.Module() through
+// warp.Provide.
+type FileStore = datahook.FileStore
+
 // Sweep runs one pending-file sweep immediately on app's storage module.
 func Sweep(ctx context.Context, app *warp.App) error {
-	fs, ok := warp.Lookup[data.FileStore](app)
+	fs, ok := warp.Lookup[datahook.FileStore](app)
 	if !ok || fs == nil {
 		return errors.New("storage: Sweep was given an app without storage.Module(); list storage.Module() in app/modules.go.")
 	}
 	if m, ok := fs.(*module); ok {
-		return data.SweepPendingFiles(ctx, m.db, m, pendingMaxAge)
+		return datahook.SweepPendingFiles(ctx, m.db, m, pendingMaxAge)
 	}
-	return data.SweepPendingFiles(ctx, data.For(app), fs, pendingMaxAge)
+	return datahook.SweepPendingFiles(ctx, data.For(app), fs, pendingMaxAge)
 }
 
 type module struct {
@@ -94,7 +99,7 @@ func (m *module) Name() string { return "storage" }
 func (m *module) Register(app *warp.App) error {
 	m.app = app
 	m.db = data.For(app)
-	warp.Provide[data.FileStore](app, m)
+	warp.Provide[datahook.FileStore](app, m)
 	return nil
 }
 
@@ -136,7 +141,7 @@ func (m *module) Start(ctx context.Context) error {
 	m.stopDone = done
 	m.mu.Unlock()
 
-	if err := data.SweepPendingFiles(ctx, m.db, m, pendingMaxAge); err != nil {
+	if err := datahook.SweepPendingFiles(ctx, m.db, m, pendingMaxAge); err != nil {
 		cancel()
 		close(done)
 		return err
@@ -151,7 +156,7 @@ func (m *module) Start(ctx context.Context) error {
 			case <-sweepCtx.Done():
 				return
 			case <-ticker.C:
-				_ = data.SweepPendingFiles(sweepCtx, m.db, m, pendingMaxAge)
+				_ = datahook.SweepPendingFiles(sweepCtx, m.db, m, pendingMaxAge)
 			}
 		}
 	}()

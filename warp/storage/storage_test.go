@@ -71,9 +71,9 @@ func TestStorageModuleSettingsAndDisk(t *testing.T) {
 		t.Fatalf("STORAGE_DIR mode = %04o, want 0700", mode)
 	}
 
-	fs, ok := warp.Lookup[data.FileStore](app)
+	fs, ok := warp.Lookup[storage.FileStore](app)
 	if !ok || fs == nil {
-		t.Fatal("warp.Lookup[data.FileStore](app) = nil, false")
+		t.Fatal("warp.Lookup[storage.FileStore](app) = nil, false")
 	}
 
 	payload := []byte("hello weft storage")
