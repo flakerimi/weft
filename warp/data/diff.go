@@ -462,6 +462,14 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 					})
 					continue
 				}
+				if len(colFKs) > 1 {
+					diffs = append(diffs, Difference{
+						Table:    t.name,
+						Item:     c.name,
+						Database: fmt.Sprintf("%d foreign keys", len(colFKs)),
+						Model:    wantRef,
+					})
+				}
 				for _, fk := range colFKs {
 					if fk.target != c.belongsTo || fk.column != "id" || (fk.onDelete != "RESTRICT" && fk.onDelete != "NO ACTION") {
 						gotRef := fmt.Sprintf("REFERENCES %s (%s) ON DELETE %s", fk.target, fk.column, fk.onDelete)

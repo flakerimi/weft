@@ -1,9 +1,12 @@
 package dbtest
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -216,6 +219,14 @@ func TestAddForeignKeyAllEngines(t *testing.T) {
 		if fresh.ID <= gone.ID {
 			t.Fatalf("a new product got id %d, at or below the deleted %d: the id sequence was lost", fresh.ID, gone.ID)
 		}
+		// On SQLite, the table as the rebuild left it, to compare after a
+		// second AddForeignKey, which must not rebuild it again.
+		var created string
+		if driver == "sqlite" {
+			if err := db4.QueryRow(ctx, `SELECT "sql" FROM sqlite_master WHERE "type" = 'table' AND "name" = 'products'`).Scan(&created); err != nil {
+				t.Fatal(err)
+			}
+		}
 		app4.Stop(ctx)
 
 		// 4. The migration ran once; a second AddForeignKey on a column that has
@@ -230,6 +241,17 @@ func TestAddForeignKeyAllEngines(t *testing.T) {
 		}
 		if n, err := prods5.Count(ctx); err != nil || n != 5 {
 			t.Fatalf("Count after a second AddForeignKey = %d, %v; want 5", n, err)
+		}
+		if driver == "sqlite" {
+			db5 := data.For(app5)
+			var again string
+			if err := db5.QueryRow(ctx, `SELECT "sql" FROM sqlite_master WHERE "type" = 'table' AND "name" = 'products'`).Scan(&again); err != nil || again != created {
+				t.Fatalf("products after a second AddForeignKey:\n%s\nwant it as the first left it:\n%s (%v)", again, created, err)
+			}
+			var keys int
+			if err := db5.QueryRow(ctx, `SELECT count(*) FROM pragma_foreign_key_list('products') WHERE "from" = 'category_id'`).Scan(&keys); err != nil || keys != 1 {
+				t.Fatalf("foreign keys on products.category_id after a second AddForeignKey: %d, %v; want 1", keys, err)
+			}
 		}
 	})
 }
@@ -399,4 +421,55 @@ func TestAddForeignKeyKeepsTheTablesTriggerOnSQLite(t *testing.T) {
 	if err := db2.QueryRow(ctx, `SELECT "name" FROM "afk_log"`).Scan(&logged); err != nil || logged != "Brass lamp" {
 		t.Fatalf("the trigger after the rebuild logged %q, %v; want it to fire", logged, err)
 	}
+}
+
+// db.Diff reports a column with more than one foreign key, on every engine,
+// even when each is the one its belongs_to needs.
+func TestDiffReportsTwoForeignKeysAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		type tagged struct {
+			data.Record
+			Name       string `json:"name"`
+			CategoryID int64  `json:"category_id" data:"belongs_to=afk_categories"`
+		}
+		driver := vars["DB_DRIVER"]
+		if driver == "sqlite" {
+			// SQLite adds no key to a table: this one is made with two.
+			path := strings.TrimPrefix(vars["DB_URL"], "file:")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := sql.Open("sqlite", vars["DB_URL"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = raw.Exec(`CREATE TABLE "products" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '', "name" TEXT NOT NULL DEFAULT '', "category_id" INTEGER NOT NULL REFERENCES "afk_categories" ("id") ON DELETE RESTRICT, FOREIGN KEY ("category_id") REFERENCES "afk_categories" ("id") ON DELETE RESTRICT)`)
+			raw.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		app := warp.New(warp.ConfigFrom(vars))
+		app.Use(data.Module(), moduleFunc{"shop", func(app *warp.App) {
+			db := data.For(app)
+			data.NewStore[afkCategory](db, "afk_categories")
+			data.NewStore[tagged](db, "products")
+		}})
+		if err := app.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer app.Stop(ctx)
+		db := data.For(app)
+		if driver != "sqlite" {
+			q := func(name string) string { return quoteIdent(driver, name) }
+			if _, err := db.Exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s) ON DELETE RESTRICT", q("products"), q("products_category_id_again"), q("category_id"), q("afk_categories"), q("id"))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		diffs, err := db.Diff(ctx)
+		want := []data.Difference{{Table: "products", Item: "category_id", Database: "2 foreign keys", Model: "REFERENCES afk_categories (id) ON DELETE RESTRICT"}}
+		if err != nil || !slices.Equal(diffs, want) {
+			t.Fatalf("Diff = %+v, %v\nwant %+v", diffs, err, want)
+		}
+	})
 }
