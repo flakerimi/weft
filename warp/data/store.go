@@ -64,7 +64,7 @@ func NewStore[T any](db *DB, table string) *Store[T] {
 	if ok && db.add(t) {
 		s.t = t
 		if t.hasFiles() && db.app != nil {
-			recordTableFileMeta(reflect.TypeFor[T](), table, db.app)
+			recordTableFileMeta(reflect.TypeFor[T](), table, "", nil, db.app)
 			for _, c := range t.cols {
 				if c.file.isFile {
 					datahook.RequireModule(db.app, "storage", fmt.Sprintf("%s: %s has a *data.File field and the app has no storage module; list storage.Module() in app/modules.go.", table, c.field))

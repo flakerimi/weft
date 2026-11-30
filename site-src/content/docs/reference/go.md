@@ -43,18 +43,19 @@ type Description struct {
 	Types  []TypeInfo  `json:"types"`
 }
 type RouteInfo struct {
-	Module     string      `json:"module"`
-	Name       string      `json:"name"`
-	Method     string      `json:"method"`
-	Path       string      `json:"path"` // with /api in front, as registered: /api/products/{id}
-	Status     int         `json:"status"`
-	Permission string      `json:"permission"`
-	Typed      bool        `json:"typed"`
-	PathParams []ParamInfo `json:"path_params"`
-	Query      []ParamInfo `json:"query"`
-	Body       string      `json:"body"`
-	Partial    bool        `json:"partial"`
-	Output     *OutputInfo `json:"output"`
+	Module     string            `json:"module"`
+	Name       string            `json:"name"`
+	Method     string            `json:"method"`
+	Path       string            `json:"path"` // with /api in front, as registered: /api/products/{id}
+	Status     int               `json:"status"`
+	Permission string            `json:"permission"`
+	Typed      bool              `json:"typed"`
+	PathParams []ParamInfo       `json:"path_params"`
+	Query      []ParamInfo       `json:"query"`
+	Body       string            `json:"body"`
+	Partial    bool              `json:"partial"`
+	Output     *OutputInfo       `json:"output"`
+	Uploads    map[string]string `json:"uploads,omitempty"`
 }
 type ParamInfo struct {
 	Name     string     `json:"name"`

@@ -26,6 +26,7 @@ var (
 	pendingSweeper       func(ctx context.Context, db, fs any, maxAge time.Duration) error
 	fileDescriber        FileFieldDescriber
 	fileMatcher          func(t reflect.Type) bool
+	routeUploadsLookup   func(app any, method, path string) map[string]string
 	moduleRequireHook    func(app any, module, sentence string)
 	moduleHasHook        func(app any, name string) bool
 	uploadTimeoutForTest = map[any]time.Duration{}
@@ -78,6 +79,26 @@ func SetFileDescriber(fn FileFieldDescriber, isFileType func(t reflect.Type) boo
 	defer mu.Unlock()
 	fileDescriber = fn
 	fileMatcher = isFileType
+}
+
+// SetRouteUploadsLookup registers the callback warp.Describe uses to populate
+// per-resource upload paths on RouteInfo.Uploads.
+func SetRouteUploadsLookup(fn func(app any, method, path string) map[string]string) {
+	mu.Lock()
+	defer mu.Unlock()
+	routeUploadsLookup = fn
+}
+
+// RouteUploads returns the per-field upload paths for the given route on app,
+// if registered by data.Resource.
+func RouteUploads(app any, method, path string) map[string]string {
+	mu.Lock()
+	fn := routeUploadsLookup
+	mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(app, method, path)
 }
 
 // DescribeFileField calls the registered FileFieldDescriber, if any.

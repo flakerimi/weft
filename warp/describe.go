@@ -36,18 +36,19 @@ type Description struct {
 // a nested object that is sent is checked whole. Output is nil when the
 // route answers None (with 204) and for Handle.
 type RouteInfo struct {
-	Module     string      `json:"module"`
-	Name       string      `json:"name"`
-	Method     string      `json:"method"`
-	Path       string      `json:"path"` // with /api in front, as registered: /api/products/{id}
-	Status     int         `json:"status"`
-	Permission string      `json:"permission"`
-	Typed      bool        `json:"typed"`
-	PathParams []ParamInfo `json:"path_params"`
-	Query      []ParamInfo `json:"query"`
-	Body       string      `json:"body"`
-	Partial    bool        `json:"partial"`
-	Output     *OutputInfo `json:"output"`
+	Module     string            `json:"module"`
+	Name       string            `json:"name"`
+	Method     string            `json:"method"`
+	Path       string            `json:"path"` // with /api in front, as registered: /api/products/{id}
+	Status     int               `json:"status"`
+	Permission string            `json:"permission"`
+	Typed      bool              `json:"typed"`
+	PathParams []ParamInfo       `json:"path_params"`
+	Query      []ParamInfo       `json:"query"`
+	Body       string            `json:"body"`
+	Partial    bool              `json:"partial"`
+	Output     *OutputInfo       `json:"output"`
+	Uploads    map[string]string `json:"uploads,omitempty"`
 }
 
 // ParamInfo describes a path parameter or a query field. Name is its key in
@@ -167,6 +168,9 @@ func (a *App) Describe() (Description, error) {
 				d.use(t, at, at+" answers", "give the route another output")
 				d.unaddressed(rt.Out, true, nil, at+" answers", map[unaddressedKey]bool{})
 				info.Output = &OutputInfo{TS: d.ts(t, nil), List: list}
+			}
+			if uploads := datahook.RouteUploads(a, rt.Method, rt.Path); len(uploads) > 0 {
+				info.Uploads = uploads
 			}
 		}
 		out.Routes = append(out.Routes, info)

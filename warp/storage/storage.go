@@ -262,32 +262,44 @@ func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, siz
 }
 
 // ListOldKeys returns the keys of stored files in STORAGE_DIR whose modification
-// time is before cutoff, and removes any *.tmp files whose modification time is
-// before cutoff.
+// time is before cutoff, and removes any <2 hex>/<32 hex>.tmp files whose
+// modification time is before cutoff. It looks only inside the 256 two-hex
+// folders and never touches files or folders that do not match warp's own
+// <2 hex>/<32 hex> or <2 hex>/<32 hex>.tmp shape.
 func (m *module) ListOldKeys(cutoff time.Time) ([]string, error) {
 	dir, err := m.rootDir()
 	if err != nil {
 		return nil, err
 	}
 	var keys []string
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
-			return nil
+	for b := range 256 {
+		sub := fmt.Sprintf("%02x", b)
+		subDir := filepath.Join(dir, sub)
+		entries, err := os.ReadDir(subDir)
+		if err != nil {
+			continue
 		}
-		info, err := d.Info()
-		if err != nil || !info.ModTime().Before(cutoff) {
-			return nil
+		for _, d := range entries {
+			if !d.Type().IsRegular() {
+				continue
+			}
+			base := d.Name()
+			isTmp := strings.HasSuffix(base, ".tmp")
+			key := strings.TrimSuffix(base, ".tmp")
+			if !validKey.MatchString(key) || key[:2] != sub {
+				continue
+			}
+			info, err := d.Info()
+			if err != nil || !info.ModTime().Before(cutoff) {
+				continue
+			}
+			if isTmp {
+				_ = os.Remove(filepath.Join(subDir, base))
+				continue
+			}
+			keys = append(keys, key)
 		}
-		base := d.Name()
-		if strings.HasSuffix(base, ".tmp") {
-			_ = os.Remove(path)
-			return nil
-		}
-		if validKey.MatchString(base) {
-			keys = append(keys, base)
-		}
-		return nil
-	})
+	}
 	return keys, nil
 }
 

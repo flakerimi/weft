@@ -44,8 +44,9 @@ type File struct {
 }
 
 type appFileMeta struct {
-	tables     map[reflect.Type]string
-	defaultMax int64
+	tables       map[reflect.Type]string
+	routeUploads map[string]map[string]string
+	defaultMax   int64
 }
 
 // fileFieldDescribe describes a *data.File field's format ("image" or "file"),
@@ -89,6 +90,17 @@ func fileFieldDescribe(appAny any, owner reflect.Type, sf reflect.StructField) (
 func init() {
 	datahook.SetFileDescriber(fileFieldDescribe, func(t reflect.Type) bool {
 		return t == filePtrType || t == fileValType
+	})
+	datahook.SetRouteUploadsLookup(func(appAny any, method, path string) map[string]string {
+		app, _ := appAny.(*warp.App)
+		if app == nil {
+			return nil
+		}
+		meta, has := warp.Lookup[*appFileMeta](app)
+		if !has || meta == nil {
+			return nil
+		}
+		return meta.routeUploads[method+" "+path]
 	})
 	datahook.SetPendingSweeper(func(ctx context.Context, dbAny, fsAny any, maxAge time.Duration) error {
 		db, _ := dbAny.(*DB)
@@ -157,6 +169,7 @@ func parseFileTag(fieldLabel, tag string) (fileSpec, []string) {
 	for _, raw := range parts[1:] {
 		part := strings.TrimSpace(raw)
 		if part == "" {
+			mistakes = append(mistakes, fmt.Sprintf("%s has an empty option in data:%q; remove the extra comma or give max=, public, or accept=.", fieldLabel, tag))
 			continue
 		}
 		switch {
@@ -180,12 +193,21 @@ func parseFileTag(fieldLabel, tag string) (fileSpec, []string) {
 				mistakes = append(mistakes, fmt.Sprintf("%s has empty accept= in data:%q; give a MIME type such as accept=application/pdf.", fieldLabel, tag))
 				continue
 			}
+			var parsed []string
+			emptyMember := false
 			for item := range strings.SplitSeq(val, "|") {
 				item = strings.ToLower(strings.TrimSpace(item))
-				if item != "" {
-					spec.accept = append(spec.accept, item)
+				if item == "" {
+					emptyMember = true
+					break
 				}
+				parsed = append(parsed, item)
 			}
+			if emptyMember || len(parsed) == 0 {
+				mistakes = append(mistakes, fmt.Sprintf("%s has an empty MIME type in %q in data:%q; give a MIME type such as accept=application/pdf.", fieldLabel, part, tag))
+				continue
+			}
+			spec.accept = append(spec.accept, parsed...)
 		default:
 			mistakes = append(mistakes, fmt.Sprintf("%s has %q in data:%q; use max=, public, or (on a file field) accept=.", fieldLabel, part, tag))
 		}
@@ -647,17 +669,18 @@ func (db *DB) deleteFilesAndRemoveAfterCommit(ctx context.Context, q querier, d 
 
 // registerFileRoutes registers POST /api/files/<table>/<field> and
 // GET /api/files/<table>/{id}/<field> for every *data.File column on store.t.
-func registerFileRoutes[T any](app *warp.App, store *Store[T], segment string, nameFn func(action string) string, createOpts, showOpts []warp.RouteOption) {
+func registerFileRoutes[T any](app *warp.App, store *Store[T], resourcePath, segment string, nameFn func(action string) string, createOpts, showOpts []warp.RouteOption) {
 	if store == nil || store.t == nil || !store.t.hasFiles() {
 		return
 	}
-	recordTableFileMeta(reflect.TypeFor[T](), store.t.name, app)
+	uploads := make(map[string]string)
 	for _, col := range store.t.cols {
 		if !col.file.isFile {
 			continue
 		}
 		c := col
 		upPath := "/files/" + store.t.name + "/" + c.name
+		uploads[c.name] = "/api" + upPath
 		upOpts := slices.Clone(createOpts)
 		upOpts = append(upOpts, warp.Name(nameFn("upload_"+c.name)), warp.Streaming(), warp.Requires("storage", "storage.Module()"))
 		app.Handle("POST "+upPath, store.handleFileUpload(app, c), upOpts...)
@@ -670,6 +693,7 @@ func registerFileRoutes[T any](app *warp.App, store *Store[T], segment string, n
 		getOpts = append(getOpts, warp.Name(nameFn("file_"+c.name)), warp.Requires("storage", "storage.Module()"))
 		app.Handle("GET "+getPath, store.handleFileServe(app, c), getOpts...)
 	}
+	recordTableFileMeta(reflect.TypeFor[T](), store.t.name, resourcePath, uploads, app)
 }
 
 type countingLimitReader struct {
@@ -718,9 +742,16 @@ func formatSizeLimit(limit int64) string {
 	return fmt.Sprintf("%d bytes", limit)
 }
 
+// sanitizeFilename strips NUL, C0/C1 control characters, and bidirectional
+// control characters (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069),
+// maps "." and ".." to "file", and caps the filename at 255 UTF-8 bytes
+// preserving extensions up to 32 bytes (an extension longer than 32 bytes is
+// dropped and the name is truncated to 255 bytes).
 func sanitizeFilename(raw string) string {
 	cleaned := strings.Map(func(r rune) rune {
-		if r == utf8.RuneError || r == 0 || unicode.IsControl(r) || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+		if r == utf8.RuneError || r == 0 || unicode.IsControl(r) ||
+			r == 0x061C || r == 0x200E || r == 0x200F ||
+			(r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
 			return -1
 		}
 		return r
@@ -784,17 +815,23 @@ func isUploadStreamErr(err error) (timeout bool, cut bool) {
 func writeUploadStreamError(w http.ResponseWriter, r *http.Request, err error) bool {
 	timeout, cut := isUploadStreamErr(err)
 	if timeout {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Connection", "close")
 		slog.Info("upload timed out", "method", r.Method, "path", r.URL.Path, "error", err)
 		warp.WriteError(w, r, &warp.Error{
 			Status:  http.StatusRequestTimeout,
 			Code:    "request_timeout",
 			Message: "The upload took too long; send it again.",
 		})
+		_ = http.NewResponseController(w).Flush()
 		return true
 	}
 	if cut {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
+		w.Header().Set("Connection", "close")
 		slog.Info("upload ended early", "method", r.Method, "path", r.URL.Path, "error", err)
 		warp.WriteError(w, r, warp.BadRequest("The upload ended before the file did; send it again."))
+		_ = http.NewResponseController(w).Flush()
 		return true
 	}
 	return false
@@ -815,7 +852,7 @@ func (s *Store[T]) handleFileUpload(app *warp.App, c *column) http.Handler {
 		}
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(uploadTimeout))
-		_ = rc.SetWriteDeadline(time.Now().Add(uploadTimeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(uploadTimeout + 5*time.Second))
 
 		ctx, cancel := context.WithTimeout(r.Context(), uploadTimeout)
 		defer cancel()
@@ -1007,7 +1044,7 @@ func (s *Store[T]) handleFileServe(app *warp.App, c *column) http.Handler {
 	})
 }
 
-func recordTableFileMeta(rt reflect.Type, tableName string, app *warp.App) {
+func recordTableFileMeta(rt reflect.Type, tableName, resourcePath string, uploads map[string]string, app *warp.App) {
 	if app == nil {
 		return
 	}
@@ -1022,9 +1059,33 @@ func recordTableFileMeta(rt reflect.Type, tableName string, app *warp.App) {
 	}
 	meta, has := warp.Lookup[*appFileMeta](app)
 	if !has || meta == nil {
-		meta = &appFileMeta{tables: map[reflect.Type]string{}, defaultMax: maxB}
+		meta = &appFileMeta{
+			tables:       map[reflect.Type]string{},
+			routeUploads: map[string]map[string]string{},
+			defaultMax:   maxB,
+		}
 		warp.Provide(app, meta)
 	}
-	meta.tables[rt] = tableName
+	if prev, exists := meta.tables[rt]; !exists {
+		meta.tables[rt] = tableName
+	} else if prev != tableName {
+		// Two resources share the model type: leave the model-level default
+		// empty so callers rely on each resource route's own Uploads map.
+		meta.tables[rt] = ""
+	}
+	if len(uploads) > 0 && resourcePath != "" {
+		apiPath := "/api" + resourcePath
+		meta.routeUploads["GET "+apiPath] = mapsClone(uploads)
+		meta.routeUploads["POST "+apiPath] = mapsClone(uploads)
+		meta.routeUploads["PATCH "+apiPath+"/{id}"] = mapsClone(uploads)
+	}
 	meta.defaultMax = maxB
+}
+
+func mapsClone(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
