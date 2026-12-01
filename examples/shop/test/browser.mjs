@@ -289,10 +289,17 @@ for (const path of ['/products/999', `/products/0x${Number(id).toString(16)}`, `
 step('the live products table updates when a product is created and deleted')
 await go(`${base}/products`)
 await waitFor('the table', `__t.live('ProductsTable') && __t.text().includes('42.00')`)
+await waitFor('the activity chart, with nothing yet', `__t.live('ProductsActivity') && document.querySelector('.weft-sparkline .weft-chart__empty')?.textContent === 'No data'`)
 const stool = await evaluate(`fetch('/api/products', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Stool', price: 15, status: 'live' }) }).then((r) => r.json())`)
 await waitFor('Stool in the live table within 2 s', `[...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Stool')`, 2000)
 await evaluate(`fetch('/api/products/${stool.id}', { method: 'DELETE' })`)
 await waitFor('Stool removed from the live table within 2 s', `![...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Stool')`, 2000)
+// The chart beside it counts the same events as they come: one for the product made, one for its removal.
+await waitFor(
+  'the activity chart drew both changes',
+  `__t.live('ProductsActivity') && [...document.querySelectorAll('.weft-sparkline tbody td')].map((td) => td.textContent).join(',') === '1,2'`,
+  2000,
+)
 
 step('delete Lamp, after confirming')
 await go(`${base}/products`)

@@ -409,7 +409,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 - Modify:
   - `cmd/weft/scaffold.go` (remove `image` and `file` from `futureTypes`; `cover:image` and `cv:file`, with `:public`), `scaffold_gen.go` (the model field, the story test uploading a 1×1 PNG, and the pages' table and dialog), and the generated table's `live="<plural>"`;
   - `templates/app/app/modules.go.tmpl` (Call 10), its `.env.sample` (the settings, commented);
-  - `examples/shop` (a product `image`, the products table live, a `SalesChart` on a page with `useLiveSeries`);
+  - `examples/shop` (a product `image`, the products table live, a chart on a page with `useLiveSeries`: `ProductsActivity`, a `Sparkline` of the changes to the products as they come. Call, Fable, 2026-12-02: the shop has no sales to chart, so it is named for what it draws);
   - the docs: new guides `files.md` and `live.md`, the charts in the gallery, `reference/cli.md` and `scaffold.md`, `coming-next.md`, the `weft-go` and `weft-site` skills, the template's `AGENTS.md`, root `AGENTS.md` and the CHANGELOG's Unreleased section;
   - `cmd/weft/upgrade.go`: a 0.0.26 app is told to list `events.Module()`, `storage.Module()` and `live.Module()` if it wants them. It is told, never edited.
 - Test: `cmd/weft/scaffold_test.go`, `cmd/weft/testdata/scaffold-browser.mjs`, `examples/shop/test/browser.mjs`, `site-src/docs_test.go`
