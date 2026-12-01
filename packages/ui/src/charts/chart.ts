@@ -290,11 +290,20 @@ export interface ChartCursor {
   onKey: (e: KeyboardEvent) => void
   /** pointercancel (a scroll took the touch) and blur: close it. */
   clear: () => void
+  /**
+   * What the live region says: the point as `say` words it, set when the
+   * user moves to one with the keys or presses on one, and not when a mouse
+   * crosses the plot or live data slides under the tooltip, which would be a
+   * sentence a second.
+   */
+  said: Ref<string>
 }
 
 /** The tooltip's place among the points at `at()` (percent from the left), moved by a pointer, a press or the keys. */
-export function useChartCursor(at: () => number[]): ChartCursor {
+export function useChartCursor(at: () => number[], say: () => string = () => ''): ChartCursor {
   const active = ref<number | null>(null)
+  const said = ref('')
+  const tell = () => (said.value = active.value === null ? '' : say())
   // Data that shrinks keeps the tooltip on a point that is still there.
   watch(
     () => at().length,
@@ -307,6 +316,7 @@ export function useChartCursor(at: () => number[]): ChartCursor {
     if (!box.width) return
     const k = nearest(at(), ((e.clientX - box.left) / box.width) * 100)
     active.value = k < 0 ? null : k
+    if (e.type === 'pointerdown') tell()
   }
   const leave = (e: PointerEvent) => {
     if (e.pointerType !== 'touch') active.value = null
@@ -319,6 +329,11 @@ export function useChartCursor(at: () => number[]): ChartCursor {
     if (next === undefined) return
     e.preventDefault()
     active.value = next
+    tell()
   }
-  return { active, point, leave, onKey, clear: () => (active.value = null) }
+  const clear = () => {
+    active.value = null
+    said.value = ''
+  }
+  return { active, point, leave, onKey, clear, said }
 }

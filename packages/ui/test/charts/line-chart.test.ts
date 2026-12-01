@@ -139,6 +139,31 @@ describe('LineChart', () => {
     expect(tip()).toBeNull()
   })
 
+  it('says a point when the user moves to it, not each time live data slides under it (I3)', async () => {
+    const m = await chart()
+    svg().focus()
+    key('ArrowRight')
+    await settle()
+    expect(said()).toBe('Jan: Online 12, Store 4')
+    ;(m.exposed.slide as (x: string, ys: number[]) => void)('May', [30, 8])
+    await settle()
+    // The tooltip follows the data: its first point is Feb now.
+    expect(tip().textContent).toContain('Feb')
+    // Nothing new is said until the user moves.
+    expect(said()).toBe('Jan: Online 12, Store 4')
+    key('ArrowRight')
+    await settle()
+    expect(said()).toBe('Mar: Online 9, Store 7')
+    // A mouse crossing the plot says nothing; a press does.
+    const plot = boxPlot()
+    pointer(plot, 'pointermove', 2)
+    await settle()
+    expect(said()).toBe('Mar: Online 9, Store 7')
+    pointer(plot, 'pointerdown', 2)
+    await settle()
+    expect(said()).toBe('Feb: Online 18, Store 6')
+  })
+
   it('redraws in place as its data grows, without remounting', async () => {
     const m = await chart()
     const before = svg()

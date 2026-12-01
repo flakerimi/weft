@@ -34,7 +34,7 @@ const drawn = computed(() => props.marks.filter((m) => m.d))
 const yLabels = computed(() => props.model.yTicks.map((tick) => tick.text).reverse())
 
 /** The x the tooltip is at, by its place in the model's keys, and what moves it. */
-const { active, point, leave, onKey, clear } = useChartCursor(() => props.model.at)
+const { active, point, leave, onKey, clear, said } = useChartCursor(() => props.model.at, () => saying.value)
 
 const tip = computed(() => {
   const k = active.value
@@ -46,7 +46,7 @@ const tip = computed(() => {
   )
   return { x: row.x, at: m.at[k]!, items }
 })
-const said = computed(() => (tip.value ? `${tip.value.x}: ${tip.value.items.map((i) => `${i.name} ${i.value}`).join(', ')}` : ''))
+const saying = computed(() => (tip.value ? `${tip.value.x}: ${tip.value.items.map((i) => `${i.name} ${i.value}`).join(', ')}` : ''))
 
 </script>
 
@@ -76,11 +76,11 @@ const said = computed(() => (tip.value ? `${tip.value.x}: ${tip.value.items.map(
         <p v-if="model.empty" class="weft-chart__empty">{{ t.empty }}</p>
         <template v-if="tip">
           <span class="weft-chart__cross" :style="{ left: pct(tip.at) }" />
-          <span v-for="item in tip.items" :key="item.name" class="weft-chart__dot" :data-series="item.series" :style="{ left: pct(tip.at), top: pct(item.top) }" />
+          <span v-for="(item, i) in tip.items" :key="i" class="weft-chart__dot" :data-series="item.series" :style="{ left: pct(tip.at), top: pct(item.top) }" />
           <div class="weft-chart__tip" :data-side="tip.at > 50 ? 'start' : 'end'" :style="{ left: pct(tip.at) }" aria-hidden="true">
             <p class="weft-chart__tip-x">{{ tip.x }}</p>
             <ul>
-              <li v-for="item in tip.items" :key="item.name" :data-series="item.series"><span>{{ item.name }}</span><b>{{ item.value }}</b></li>
+              <li v-for="(item, i) in tip.items" :key="i" :data-series="item.series"><span>{{ item.name }}</span><b>{{ item.value }}</b></li>
             </ul>
           </div>
         </template>

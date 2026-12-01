@@ -87,7 +87,9 @@ describe('Sparkline', () => {
     const plot = boxPlot(300)
     pointer(plot, 'pointermove', 110)
     await settle()
-    expect(said()).toBe('2 of 4: 7')
+    // The tooltip shows it; a mouse crossing the plot is not said, a press is.
+    expect($('.weft-chart__tip').textContent).toContain('7')
+    expect(said()).toBe('')
     pointer(plot, 'pointerleave', 110)
     await settle()
     expect($('.weft-chart__tip')).toBeNull()

@@ -15,7 +15,14 @@ const data = ref<ChartSeries[]>(
 function grow(x: string, ys: number[]) {
   data.value.forEach((s, i) => s.points.push({ x, y: ys[i]! }))
 }
-defineExpose({ grow })
+/** Drop the oldest month and add one, as a sliding window of live data does. */
+function slide(x: string, ys: number[]) {
+  data.value.forEach((s, i) => {
+    s.points.shift()
+    s.points.push({ x, y: ys[i]! })
+  })
+}
+defineExpose({ grow, slide })
 </script>
 
 <template>

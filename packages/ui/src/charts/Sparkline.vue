@@ -51,12 +51,12 @@ const fill = computed(() => (props.area ? areaPath(at.value, tops.value, at.valu
 const texts = computed(() => props.values.map((v) => (Number.isFinite(v) ? yText(v, weft.locale.value ?? 'en-US') : '')))
 
 // The tooltip steps between the values there are, by their place among them.
-const { active, point, leave, onKey, clear } = useChartCursor(() => drawn.value.map((i) => at.value[i]!))
+const { active, point, leave, onKey, clear, said } = useChartCursor(() => drawn.value.map((i) => at.value[i]!), () => saying.value)
 const tip = computed(() => {
   const i = active.value === null ? undefined : drawn.value[active.value]
   return i === undefined ? null : { k: i, at: at.value[i]!, top: tops.value[i]! }
 })
-const said = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, props.values.length)}: ${texts.value[tip.value.k]}` : ''))
+const saying = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, props.values.length)}: ${texts.value[tip.value.k]}` : ''))
 </script>
 
 <template>
