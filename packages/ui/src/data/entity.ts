@@ -61,8 +61,8 @@ export interface EntityFieldConfig {
   accept?: string
   /** Largest file size in bytes for an `image` or `file` field, overriding `rule.max`. */
   maxSize?: number
-  /** Upload route (`POST /api/files/<table>/<field>`) for an `image` or `file` field, overriding `rule.upload`. */
-  upload?: string
+  /** Upload route (`POST /api/files/<table>/<field>`) or custom upload function for an `image` or `file` field, overriding `rule.upload`. */
+  upload?: string | ((file: File, context: { signal: AbortSignal; onProgress: (fraction: number) => void }) => Promise<unknown>)
   /** Hide the field from the auto-rendered form (its rules and field errors are also excluded from the auto-rendered form). */
   hidden?: boolean
 }
@@ -78,6 +78,8 @@ export interface EntityDialogLabels {
   /** The name of a datetime field's time, beside its date: `Starts, time`. */
   timeOf: (label: string) => string
   removeFile: string
+  waitForUpload: (name: string) => string
+  uploadFailed: (name: string) => string
   unreachable: string
   unavailable: string
   pageFailed: string
@@ -93,6 +95,8 @@ export const ENTITY_DIALOG_LABELS: EntityDialogLabels = {
   noneOption: 'None',
   timeOf: (label) => `${label}, time`,
   removeFile: 'Remove',
+  waitForUpload: (name) => `Wait for ${name} to finish uploading.`,
+  uploadFailed: (name) => `${name} did not upload; try again or remove it.`,
   unreachable: 'The server could not be reached; check the connection and try again.',
   unavailable: 'The server could not answer right now; try again in a moment.',
   pageFailed: 'Something went wrong on this page; reload it and try again.',

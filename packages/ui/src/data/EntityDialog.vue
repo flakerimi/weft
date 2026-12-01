@@ -11,7 +11,7 @@
 // side (`format: 'datetime'`), when useDateFields gave them, else the
 // browser's own date and datetime-local inputs; the draft holds what the wire
 // holds, and the controls convert (see when.ts).
-import { computed, inject, onMounted, reactive, ref, shallowRef, useSlots, useTemplateRef, watch } from 'vue'
+import { computed, inject, onMounted, reactive, ref, shallowRef, toRaw, useSlots, useTemplateRef, watch } from 'vue'
 import { useLocale } from '../adaptive/locale.ts'
 import { useWidth } from '../adaptive/useWidth.ts'
 import Button from '../basics/Button.vue'
@@ -59,31 +59,31 @@ const props = withDefaults(
   defineProps<{
     /** Open or closed, bound with `v-model:open`. */
     open?: boolean
-    /** Whether it starts open when `v-model:open` is not bound. */
+    /** Starts open when `v-model:open` is not bound. */
     defaultOpen?: boolean
     /** `null` or `undefined` for create mode; a record for edit mode. */
     record?: T | null
     /** The generated `schema.<Name>Input` object. */
     schema: EntitySchema
-    /** Called on create submit (`record == null`). */
+    /** Create handler (`record == null`). */
     create?: (body: TInput) => Promise<T>
-    /** Called on edit submit (`record != null`) with only changed fields. */
+    /** Edit handler (`record != null`), called with only changed fields. */
     update?: (id: any, body: Partial<TInput>) => Promise<T>
-    /** Key used to read the record ID for `update`; default `'id'`. */
+    /** Record ID property for `update`; default `'id'`. */
     idKey?: string
-    /** Key used to read the record's display name for the edit title; default `'name'`, falling back to `'title'`, then `name`. */
+    /** Display name property for the edit title; default `'name'`, then `'title'`, then `name`. */
     labelKey?: string
-    /** Singular entity name (e.g. `'product'`), used for default titles (`"New product"`, `"Edit Kettle"`). */
+    /** Singular name (e.g. `'product'`), for default titles (`"New product"`, `"Edit Kettle"`). */
     name?: string
-    /** Explicit dialog title override. */
+    /** Dialog title override. */
     title?: string
-    /** Optional dialog description. */
+    /** Dialog description. */
     description?: string
     /** Initial field values for create mode. */
     defaults?: Partial<TInput> | (() => Partial<TInput>)
-    /** Ordered field configurations (`name`, `label`, `hint`, `description`, `placeholder`, `control`, `step`, `rows`, `items`, `hidden`). */
+    /** Ordered field configs (`name`, `label`, `hint`, `description`, `placeholder`, `control`, `step`, `rows`, `items`, `hidden`). */
     fields?: EntityFieldConfig[]
-    /** The words it says; give some or all to translate them. */
+    /** Labels override. */
     labels?: Partial<EntityDialogLabels>
   }>(),
   {
@@ -137,6 +137,12 @@ const draft = reactive<Record<string, unknown>>({})
 const halves = reactive<Record<string, { date: string | null; time: string | null }>>({})
 // The browser File currently selected in a FileUpload control, by field name.
 const pickedFiles = reactive<Record<string, File | null>>({})
+// Each file field's upload state ('uploading' | 'done' | 'error'), by field name.
+const uploadStates = reactive<Record<string, 'uploading' | 'done' | 'error'>>({})
+const said = ref('')
+function say(words: string) {
+  said.value = said.value === words ? `${words} ` : words
+}
 const uid = useId('entity')
 const getDraft = (): TInput => draft as TInput
 const problem = ref('')
@@ -151,6 +157,8 @@ function resetDraft() {
   Object.assign(draft, next)
   for (const k of Object.keys(halves)) delete halves[k]
   for (const k of Object.keys(pickedFiles)) delete pickedFiles[k]
+  for (const k of Object.keys(uploadStates)) delete uploadStates[k]
+  said.value = ''
   problem.value = ''
   formKey.value++
 }
@@ -328,31 +336,86 @@ function setLocalText(key: string, v: unknown) {
 // An image or file field: uploads to the rule's (or field's) upload path,
 // stores `{ id }` in the draft once uploaded, and shows the record's current
 // file until a new one is picked or the current one is removed.
-function uploadUrlFor(entry: FieldEntry): string | undefined {
-  return entry.field.upload ?? entry.rule.upload
+function clearFieldError(key: string) {
+  const cur = form.value?.errors ?? {}
+  if (key in cur) {
+    const { [key]: _gone, ...rest } = cur
+    form.value?.setErrors(rest)
+  }
+}
+function setFieldError(key: string, msg: string) {
+  const cur = form.value?.errors ?? {}
+  form.value?.setErrors({ ...cur, [key]: msg })
 }
 function uploadHandlerFor(entry: FieldEntry): Upload | undefined {
-  const url = uploadUrlFor(entry)
-  if (!url) return undefined
-  return (file, ctx) => uploadFile(url, file, ctx)
+  const custom = entry.field.upload
+  const runner: Upload | undefined =
+    typeof custom === 'function'
+      ? custom
+      : (() => {
+          const url = custom ?? entry.rule.upload
+          return url ? (file, ctx) => uploadFile(url, file, ctx) : undefined
+        })()
+  if (!runner) return undefined
+  const key = entry.key
+  return async (file, ctx) => {
+    uploadStates[key] = 'uploading'
+    clearFieldError(key)
+    try {
+      const res = await runner(file, ctx)
+      if (!ctx.signal.aborted && toRaw(pickedFiles[key]) === toRaw(file)) {
+        uploadStates[key] = 'done'
+        clearFieldError(key)
+        if (typeof res === 'object' && res !== null && typeof (res as { id?: unknown }).id === 'number') {
+          draft[key] = { id: (res as FileRef).id }
+        }
+      }
+      return res
+    } catch (err) {
+      if (!ctx.signal.aborted && toRaw(pickedFiles[key]) === toRaw(file)) {
+        uploadStates[key] = 'error'
+        setFieldError(key, t.value.uploadFailed(file.name))
+      }
+      throw err
+    }
+  }
 }
 function getPickedFile(key: string): File | null {
   return pickedFiles[key] ?? null
 }
 function setPickedFile(key: string, v: File[] | File | null) {
   const next = Array.isArray(v) ? (v[0] ?? null) : (v ?? null)
-  pickedFiles[key] = next
-  if (!next) draft[key] = null
+  pickedFiles[key] = next ? toRaw(next) : null
+  if (!next) {
+    delete uploadStates[key]
+    clearFieldError(key)
+    draft[key] = null
+  }
 }
 function onFileUploaded(key: string, result: unknown) {
+  uploadStates[key] = 'done'
+  clearFieldError(key)
   if (typeof result === 'object' && result !== null && typeof (result as { id?: unknown }).id === 'number') {
     draft[key] = { id: (result as FileRef).id }
   }
 }
+function onFileUploadError(key: string, file: File) {
+  if (toRaw(pickedFiles[key]) !== toRaw(file)) return
+  uploadStates[key] = 'error'
+  setFieldError(key, t.value.uploadFailed(file.name))
+}
 function onFileRemoved(key: string) {
   pickedFiles[key] = null
+  delete uploadStates[key]
+  clearFieldError(key)
   draft[key] = null
 }
+const uploadingFile = computed<File | null>(() => {
+  for (const [k, st] of Object.entries(uploadStates)) {
+    if (st === 'uploading' && pickedFiles[k]) return pickedFiles[k]!
+  }
+  return null
+})
 function currentFile(key: string): FileRef | null {
   if (pickedFiles[key]) return null
   const val = draft[key]
@@ -363,6 +426,20 @@ function currentFile(key: string): FileRef | null {
 }
 
 async function onSubmit(values: Record<string, unknown>) {
+  if (uploadingFile.value) {
+    say(t.value.waitForUpload(uploadingFile.value.name))
+    return
+  }
+  const failedFields: Record<string, string> = {}
+  for (const [k, st] of Object.entries(uploadStates)) {
+    if (st === 'error' && pickedFiles[k]) {
+      failedFields[k] = t.value.uploadFailed(pickedFiles[k]!.name)
+    }
+  }
+  if (Object.keys(failedFields).length > 0) {
+    form.value?.setErrors({ ...(form.value.errors ?? {}), ...failedFields })
+    return
+  }
   problem.value = ''
   try {
     let saved: T
@@ -500,6 +577,7 @@ export function resetFileFieldsWarning() {
                   :upload="uploadHandlerFor(entry)"
                   @update:model-value="setPickedFile(entry.key, $event)"
                   @uploaded="(_f: File, res: unknown) => onFileUploaded(entry.key, res)"
+                  @error="(f: File) => onFileUploadError(entry.key, f)"
                   @remove="onFileRemoved(entry.key)"
                 />
                 <div v-if="currentFile(entry.key)" class="weft-file-upload__file">
@@ -555,8 +633,9 @@ export function resetFileFieldsWarning() {
           </template>
           <Stack direction="row" :gap="2" justify="end">
             <Button :label="t.cancel" variant="ghost" @click="open = false" />
-            <Button type="submit" :label="record ? t.editSubmit : t.createSubmit" />
+            <Button type="submit" :label="record ? t.editSubmit : t.createSubmit" :disabled="Boolean(uploadingFile)" />
           </Stack>
+          <span class="weft-visually-hidden" aria-live="polite">{{ said }}</span>
         </Stack>
       </Form>
     </template>

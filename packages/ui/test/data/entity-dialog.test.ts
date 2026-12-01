@@ -743,5 +743,166 @@ describe('EntityDialog', () => {
         warn.mockRestore()
       }
     })
+
+    it('guards Create and Save (by button and Enter) while a file is uploading or failed, allows retry or removal, and omits a removed nullable false / sends null on edit', async () => {
+      vi.stubGlobal('XMLHttpRequest', StubXHR)
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test/cover')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const create = vi.fn(async (body: ItemInput) => ({ id: 10, ...body }))
+      const m = await cases({
+        schema: {
+          name: { kind: 'string', required: true },
+          cover: {
+            kind: 'object',
+            format: 'image',
+            accept: 'image/png',
+            max: 5_242_880,
+            upload: '/api/files/products/cover',
+          },
+        },
+        name: 'product',
+        fileFields: true,
+        create: fn(create),
+      })
+      const dialog = () => $('[role="dialog"]', overlays()!)
+      const submitBtn = (text: string) => $$<HTMLButtonElement>('button', dialog()).find((b) => b.textContent!.trim() === text)!
+      const nameInput = () => $<HTMLInputElement>('input[name="name"]', dialog())
+      const fileInput = () => $<HTMLInputElement>('input[type="file"]', dialog())
+
+      typeInto(nameInput(), 'Brass Lamp')
+      const dt = new DataTransfer()
+      dt.items.add(new File([new Uint8Array(512)], 'lamp.png', { type: 'image/png' }))
+      fileInput().files = dt.files
+      fileInput().dispatchEvent(new Event('change', { bubbles: true }))
+      await settle()
+
+      // 1. While uploading (create mode): Create button is disabled, and Enter in the form does not submit and announces waiting.
+      expect(xhrs).toHaveLength(1)
+      expect(submitBtn('Create').disabled).toBe(true)
+      submitBtn('Create').click()
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      expect(m.exposed.isOpen).toBe(true)
+
+      // Submit by Enter on the form while uploading:
+      dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      expect(m.exposed.isOpen).toBe(true)
+      expect(dialog().textContent).toContain('Wait for lamp.png to finish uploading.')
+
+      // 2. Upload fails (network error): field error is set and blocks submit by button and Enter.
+      xhrs[0]!.onerror?.()
+      await settle()
+      expect(submitBtn('Create').disabled).toBe(false)
+      expect(dialog().textContent).toContain('lamp.png did not upload; try again or remove it.')
+      submitBtn('Create').click()
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      expect(m.exposed.isOpen).toBe(true)
+
+      // 3. Retry upload and succeed -> submits { cover: { id: 88 } }.
+      $<HTMLButtonElement>('[aria-label="Retry lamp.png"]', dialog()).click()
+      await settle()
+      expect(xhrs).toHaveLength(2)
+      expect(submitBtn('Create').disabled).toBe(true)
+      xhrs[1]!.status = 201
+      xhrs[1]!.responseText = JSON.stringify({ id: 88, name: 'lamp.png', type: 'image/png', size: 512 })
+      xhrs[1]!.onload?.()
+      await settle()
+      expect(submitBtn('Create').disabled).toBe(false)
+      expect(dialog().textContent).not.toContain('lamp.png did not upload; try again or remove it.')
+
+      // Remove the selection in create mode (non-nullable cover) -> omits cover on create!
+      $<HTMLButtonElement>('[aria-label="Remove lamp.png"]', dialog()).click()
+      await settle()
+      submitBtn('Create').click()
+      await settle()
+      expect(create).toHaveBeenCalledWith({ name: 'Brass Lamp' })
+      expect(m.exposed.isOpen).toBe(false)
+
+      // 4. Edit mode: pending, failed, retry/remove -> sends null on remove or { id } on success.
+      unmount!()
+      reset()
+      xhrs = []
+      const record = {
+        id: 4,
+        name: 'Brass Lamp',
+        cover: { id: 12, name: 'old.png', type: 'image/png', size: 1500, url: '/api/files/12/old.png' },
+        manual: null,
+      } as unknown as Item
+      const update = vi.fn(async (id: number, body: Partial<ItemInput>) => ({ ...record, id, ...body }))
+      const mEdit = await cases({
+        schema: FILES_SCHEMA,
+        record,
+        name: 'product',
+        fileFields: true,
+        update: fn(update),
+      })
+
+      const dt2 = new DataTransfer()
+      dt2.items.add(new File([new Uint8Array(600)], 'new.png', { type: 'image/png' }))
+      fileInput().files = dt2.files
+      fileInput().dispatchEvent(new Event('change', { bubbles: true }))
+      await settle()
+
+      // Pending upload in edit mode: Save disabled, Enter announces waiting.
+      expect(xhrs).toHaveLength(1)
+      expect(submitBtn('Save').disabled).toBe(true)
+      dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await settle()
+      expect(update).not.toHaveBeenCalled()
+      expect(dialog().textContent).toContain('Wait for new.png to finish uploading.')
+
+      // Fail upload in edit mode: field error blocks Save and Enter.
+      xhrs[0]!.status = 500
+      xhrs[0]!.responseText = 'error'
+      xhrs[0]!.onload?.()
+      await settle()
+      expect(dialog().textContent).toContain('new.png did not upload; try again or remove it.')
+      submitBtn('Save').click()
+      await settle()
+      expect(update).not.toHaveBeenCalled()
+      dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await settle()
+      expect(update).not.toHaveBeenCalled()
+
+      // Remove the failed selection in edit mode -> clears error and sends { cover: null } on Save.
+      $<HTMLButtonElement>('[aria-label="Remove new.png"]', dialog()).click()
+      await settle()
+      expect(dialog().textContent).not.toContain('new.png did not upload; try again or remove it.')
+      submitBtn('Save').click()
+      await settle()
+      expect(update).toHaveBeenCalledWith(4, { cover: null })
+      expect(mEdit.exposed.isOpen).toBe(false)
+
+      // 5. Edit mode retry and succeed -> sends { cover: { id: 99 } } on Save.
+      update.mockClear()
+      mEdit.exposed.isOpen = true
+      await settle()
+      const dt3 = new DataTransfer()
+      dt3.items.add(new File([new Uint8Array(600)], 'replaced.png', { type: 'image/png' }))
+      fileInput().files = dt3.files
+      fileInput().dispatchEvent(new Event('change', { bubbles: true }))
+      await settle()
+      expect(xhrs).toHaveLength(2)
+      xhrs[1]!.onerror?.()
+      await settle()
+      expect(dialog().textContent).toContain('replaced.png did not upload; try again or remove it.')
+      $<HTMLButtonElement>('[aria-label="Retry replaced.png"]', dialog()).click()
+      await settle()
+      expect(xhrs).toHaveLength(3)
+      xhrs[2]!.status = 201
+      xhrs[2]!.responseText = JSON.stringify({ id: 99, name: 'replaced.png', type: 'image/png', size: 600 })
+      xhrs[2]!.onload?.()
+      await settle()
+      submitBtn('Save').click()
+      await settle()
+      expect(update).toHaveBeenCalledWith(4, { cover: { id: 99 } })
+      expect(mEdit.exposed.isOpen).toBe(false)
+    })
   })
 })

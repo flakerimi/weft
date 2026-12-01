@@ -58,16 +58,20 @@ whose label defaults to the sentence-cased field name (`firstName` →
   `wireTimeText` (for a column's `format`) are exported for pages of your
   own.
 - `format: 'image'` and `format: 'file'` (a Go `*data.File` field) render a
-  single-file `FileUpload` with `accept` and `max-size` from the rule (or
-  overridden on `fields`), and `upload` wired to `uploadFile` on the rule's
-  `upload` path (or `field.upload`), once `useFileFields()` is called in the
+  single-file `FileUpload` with `accept` and `max-size` from the rule, and
+  `upload` wired to `uploadFile` on the upload route from the resource
+  (`rule.upload` or `field.upload`), once `useFileFields()` is called in the
   setup of the island's component that draws the dialog (a `DataTable`'s too),
   so a page without file fields carries none of `FileUpload`'s CSS. Without
   the call, a file field draws a read-only line with the file's name and warns
-  once in dev. Once uploaded, the draft holds `{ id }` for the pending file.
-  In edit mode, the record's current file is shown with a remove button that
-  sets the field to `null`, and an unchanged file is left out of the `update`
-  PATCH.
+  once in dev. While a file is uploading, the submit button is disabled and
+  Enter announces `labels.waitForUpload(name)` (`"Wait for <name> to finish uploading."`);
+  a failed upload sets the field error `labels.uploadFailed(name)`
+  (`"<name> did not upload; try again or remove it."`), blocking submit until
+  retried or removed. Once uploaded, the draft holds `{ id }` for the pending
+  file. In edit mode, the record's current file is shown with a remove button
+  that sets the field to `null`, and an unchanged file is left out of the
+  `update` PATCH.
 - `email: true` renders `<Input type="email">`, `url: true` renders
   `<Input type="url">`, `control: 'textarea'` renders `Textarea`, and
   everything else scalar renders `<Input type="text">`. Non-scalar kinds

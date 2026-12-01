@@ -55,6 +55,20 @@ export function uploadFile(
       reject(signal.reason instanceof Error ? signal.reason : new DOMException('The upload was aborted.', 'AbortError'))
       return
     }
+    const base = typeof location !== 'undefined' && location.href ? location.href : 'http://localhost/'
+    let target: URL
+    let origin: string
+    try {
+      origin = new URL(base).origin
+      target = new URL(url, base)
+    } catch {
+      reject(makeUploadError(0, 'origin', 'uploadFile: the upload URL must be on the same origin as this page.'))
+      return
+    }
+    if (target.origin !== origin) {
+      reject(makeUploadError(0, 'origin', 'uploadFile: the upload URL must be on the same origin as this page.'))
+      return
+    }
     const xhr = new XMLHttpRequest()
     xhr.open('POST', url, true)
     xhr.withCredentials = true

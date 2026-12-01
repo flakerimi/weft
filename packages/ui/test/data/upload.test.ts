@@ -167,4 +167,20 @@ describe('uploadFile', () => {
       fields: {},
     })
   })
+
+  it('refuses cross-origin absolute and protocol-relative URLs before opening an XMLHttpRequest', async () => {
+    await expect(uploadFile('https://evil.example.com/api/files/products/cover', png())).rejects.toMatchObject({
+      status: 0,
+      code: 'origin',
+      message: 'uploadFile: the upload URL must be on the same origin as this page.',
+      fields: {},
+    })
+    await expect(uploadFile('//evil.example.com/api/files/products/cover', png())).rejects.toMatchObject({
+      status: 0,
+      code: 'origin',
+      message: 'uploadFile: the upload URL must be on the same origin as this page.',
+      fields: {},
+    })
+    expect(instances).toHaveLength(0)
+  })
 })
