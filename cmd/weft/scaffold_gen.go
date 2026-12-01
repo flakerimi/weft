@@ -12,6 +12,7 @@ import (
 type resource struct {
 	scaffoldSpec
 	Module       string            // the app's module path
+	ModuleName   string            // the name of the resource's own module; the plural, or <plural>app when app/modules.go imports a package of that name
 	Type         string            // Product
 	API          string            // products, as weft gen names api.products
 	Table, View  string            // ProductsTable, ProductView
@@ -99,7 +100,7 @@ func (r *resource) routes() ([]byte, error) {
 		b.WriteString("\t\"github.com/flakerimi/weft/warp/auth\"\n")
 	}
 	b.WriteString("\t\"github.com/flakerimi/weft/warp/data\"\n)\n\ntype module struct{}\n\n")
-	fmt.Fprintf(&b, "func (module) Name() string { return %q }\n\n", r.Plural)
+	fmt.Fprintf(&b, "func (module) Name() string { return %q }\n\n", r.moduleName())
 	if r.Auth {
 		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the six routes of the %[1]s, each behind its permission: %[2]s:read to list, all and show, %[2]s:create, %[2]s:edit and %[2]s:delete.", human(r.Plural), r.Plural)))
 	} else {
@@ -824,4 +825,15 @@ func indent(text string) string {
 		}
 	}
 	return strings.Join(lines, "")
+}
+
+// moduleName is the name the resource's module gives itself: its plural,
+// unless app/modules.go imports a package of that name already (events, live
+// and mail are Warp's own modules), when it is <plural>app there and here,
+// so that no two modules of the app share a name.
+func (r resource) moduleName() string {
+	if r.ModuleName != "" {
+		return r.ModuleName
+	}
+	return r.Plural
 }

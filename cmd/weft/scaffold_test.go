@@ -130,6 +130,8 @@ func TestScaffoldRefuses(t *testing.T) {
 		{[]string{"product", "name", "--plural", "Goods"}, 2, `weft scaffold: --plural "Goods" is not a name; use a lowercase letter, then lowercase letters, digits and _, such as line_items.`},
 		{[]string{"data", "name"}, 2, `weft scaffold: "data" is a name Weft uses in an app (data, auth, warp, app, web, test, main); choose another.`},
 		{[]string{"thing", "name", "--plural", "main"}, 2, `weft scaffold: "main" is a name Weft uses in an app (data, auth, warp, app, web, test, main); choose another.`},
+		{[]string{"stream", "title", "--plural", "live"}, 2, `weft scaffold: a resource named live would have its routes at /api/live, which are Warp's own (/api/live, /api/files); give another plural with --plural.`},
+		{[]string{"file", "name"}, 2, `weft scaffold: a resource named files would have its routes at /api/files, which are Warp's own (/api/live, /api/files); give another plural with --plural.`},
 		{[]string{"thing", "name", "--plural", "type"}, 2, `weft scaffold: "type" is a word Go keeps for itself, so it cannot name the package app/type; give another with --plural.`},
 		// The package's own names: the type would be the func Module routes.go has.
 		{[]string{"module", "name"}, 2, `weft scaffold: "module" would make the type Module, the name of the func Module() the package has; choose another name, such as unit.`},
@@ -301,8 +303,23 @@ func TestScaffoldDateAppBuilds(t *testing.T) {
 	if code, out, errs := scaffold(t, "event", "title", "due:date", "starts:datetime:required"); code != 0 {
 		t.Fatalf("weft scaffold: exit %d: %s%s", code, out, errs)
 	}
-	if test := goIn(t, app, "test", "-count=1", "-tags", "dev", "./..."); !strings.Contains(test, "ok  \tmyapp/app/events") {
-		t.Errorf("go test did not run the story:\n%s", test)
+	// events is a module of Warp the template lists: a resource of that
+	// name is its own module, eventsapp, and builds. So is one named for
+	// another package the file imports, as storage.
+	if code, out, errs := scaffold(t, "bin", "title", "--plural", "storage"); code != 0 {
+		t.Fatalf("weft scaffold bin --plural storage: exit %d: %s%s", code, out, errs)
+	}
+	modules, _ := os.ReadFile(filepath.Join(app, "app", "modules.go"))
+	for _, want := range []string{"eventsapp \"myapp/app/events\"", "eventsapp.Module(),", "storageapp \"myapp/app/storage\"", "storageapp.Module(),"} {
+		if !strings.Contains(string(modules), want) {
+			t.Errorf("app/modules.go lacks %q:\n%s", want, modules)
+		}
+	}
+	test := goIn(t, app, "test", "-count=1", "-tags", "dev", "./...")
+	for _, want := range []string{"ok  \tmyapp/app/events", "ok  \tmyapp/app/storage"} {
+		if !strings.Contains(test, want) {
+			t.Errorf("go test did not run the story (%s):\n%s", want, test)
+		}
 	}
 	api, err := os.ReadFile(filepath.Join(app, "web", ".weft-types", "api.ts"))
 	if err != nil {
@@ -506,7 +523,7 @@ func TestScaffoldPreflight(t *testing.T) {
 		{"Modules built another way", "package app\n\nimport \"github.com/flakerimi/weft/warp\"\n\nfunc Modules() []warp.Module {\n\tvar m []warp.Module\n\treturn m\n}\n", "", nil, "weft scaffold: app/modules.go has no func Modules() []warp.Module returning a []warp.Module{...} list; write the modules as weft create does, then run weft scaffold again."},
 		{"modules.go does not parse", "package app\n\nfunc Modules( {\n", "", nil, "weft scaffold: app/modules.go does not parse (app/modules.go:3:15: expected ')', found '{'); fix it, then run weft scaffold again."},
 		{"no data module", strings.Replace(templateModules, "\t\tdata.Module(),\n", "", 1), "", nil, "weft scaffold: app/modules.go does not list data.Module(), which keeps the records; add it first in Modules(), import a database driver in main.go as weft create's template does, then run weft scaffold again."},
-		{"a package of that name is imported", strings.Replace(templateModules, "\"myapp/app/hello\"", "\"myapp/app/hello\"\n\t\"example.com/products\"", 1), "", nil, "weft scaffold: app/modules.go imports a package named products already; choose another resource name, or give another with --plural."},
+		{"packages of that name and its alias are imported", strings.Replace(templateModules, "\"myapp/app/hello\"", "\"myapp/app/hello\"\n\t\"example.com/products\"\n\t\"example.com/productsapp\"", 1), "", nil, "weft scaffold: app/modules.go imports packages named products and productsapp already; choose another resource name, or give another with --plural."},
 		{"belongs_to target not scaffolded yet", templateModules, "", []string{"category:belongs_to"}, `weft scaffold: field "category" belongs_to categories, which app/modules.go does not list; run weft scaffold category name:string first.`},
 		{"belongs_to user without auth module", strings.Replace(strings.Replace(templateModules, "\t\"github.com/flakerimi/weft/warp/auth\"\n", "", 1), "\t\tauth.Module(),\n", "", 1), "", []string{"user:belongs_to"}, `weft scaffold: field "user" belongs_to users, which warp/auth keeps; add auth.Module() to app/modules.go first.`},
 		{"many_to_many target not scaffolded yet", templateModules, "", []string{"tags:many_to_many"}, `weft scaffold: field "tags" is many_to_many with tags, which app/modules.go does not list; run weft scaffold tag name:string first.`},
@@ -1307,3 +1324,26 @@ var repoCmdWeft = func() string {
 	wd, _ := os.Getwd()
 	return wd
 }()
+
+// A resource named as a package app/modules.go imports already (events, as
+// Warp's own module is) is imported as <name>app, and listed by that name.
+func TestAddModuleAliasesANameTaken(t *testing.T) {
+	src := strings.Replace(templateModules, "\"github.com/flakerimi/weft/warp/data\"", "\"github.com/flakerimi/weft/warp/data\"\n\t\"github.com/flakerimi/weft/warp/events\"", 1)
+	out, _, used, err := addModule([]byte(src), "myapp/app/events", "events")
+	if used != "eventsapp" {
+		t.Errorf("used = %q, want eventsapp", used)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"\teventsapp \"myapp/app/events\"\n", "\t\teventsapp.Module(),\n", "\t\"github.com/flakerimi/weft/warp/events\"\n"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("modules.go lacks %q:\n%s", want, out)
+		}
+	}
+	// A name not taken is imported plainly, as before.
+	out, _, _, err = addModule([]byte(templateModules), "myapp/app/events", "events")
+	if err != nil || !strings.Contains(string(out), "\t\"myapp/app/events\"\n") || strings.Contains(string(out), "eventsapp") {
+		t.Errorf("a free name: %v\n%s", err, out)
+	}
+}

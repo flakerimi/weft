@@ -121,8 +121,11 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 		}
 	}
 	segment := path[strings.LastIndex(path, "/")+1:]
+	// A module named for its resource names its routes by the action alone:
+	// products in module products, and events in module eventsapp, the name
+	// weft scaffold gives a resource whose own name a module of Warp has.
 	name := func(action string) string {
-		if segment == app.Module() {
+		if segment == app.Module() || segment+"app" == app.Module() {
 			return action
 		}
 		return segment + "_" + action

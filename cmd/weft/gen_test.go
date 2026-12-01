@@ -946,6 +946,7 @@ func TestGenInApp(t *testing.T) {
 		"GET     /api/auth/keys                 auth    keys               -\n" +
 		"POST    /api/auth/keys                 auth    create_key         -\n" +
 		"DELETE  /api/auth/keys/{id}            auth    remove_key         -\n" +
+		"GET     /api/live                      live    stream             -\n" +
 		"GET     /api/hello                     hello   hello              -\n"
 	if code != 0 || out != want {
 		t.Errorf("weft routes: exit %d, stdout %q, stderr %q, want %q", code, out, errs, want)

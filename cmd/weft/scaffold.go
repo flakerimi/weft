@@ -109,6 +109,9 @@ var (
 	// scaffoldReserved are the names of Weft's own packages and folders in an
 	// app, which a resource's package or folder would collide with.
 	scaffoldReserved = []string{"data", "auth", "warp", "app", "web", "test", "main"}
+	// scaffoldPaths are the last segments of Warp's own routes under /api:
+	// the live stream's and the files'. (auth is refused as a name above.)
+	scaffoldPaths = []string{"live", "files"}
 	// takenTypes are type names Weft's modules or the generated client have,
 	// which a resource's type, or its Input twin, would collide with.
 	takenTypes = map[string]bool{
@@ -328,6 +331,10 @@ func parseScaffold(args []string) (scaffoldSpec, *scaffoldError) {
 		if slices.Contains(scaffoldReserved, n) {
 			return spec, refuse(2, "%q is a name Weft uses in an app (%s); choose another.", n, strings.Join(scaffoldReserved, ", "))
 		}
+	}
+	// A resource's routes are under /api/<plural>, where Warp's own are.
+	if slices.Contains(scaffoldPaths, spec.Plural) {
+		return spec, refuse(2, "a resource named %s would have its routes at /api/%s, which are Warp's own (%s); give another plural with --plural.", spec.Plural, spec.Plural, "/api/"+strings.Join(scaffoldPaths, ", /api/"))
 	}
 	if pascal(spec.Name) == "Module" {
 		return spec, refuse(2, "%q would make the type Module, the name of the func Module() the package has; choose another name, such as unit.", spec.Name)
@@ -939,10 +946,12 @@ func planScaffold(appDir string, s scaffoldSpec) (*scaffoldPlan, error) {
 	if err != nil {
 		return nil, errors.New("app/modules.go is missing; make it as weft create does, with a func Modules() []warp.Module, then run weft scaffold again.")
 	}
-	modules, hasAuth, err := addModule(src, module+"/"+pkg, s.Plural)
+	modules, hasAuth, used, err := addModule(src, module+"/"+pkg, s.Plural)
 	if err != nil {
 		return nil, err
 	}
+	r.ModuleName = used
+	r.API = camel(used) // weft gen names the client's group by the module
 	if err := checkRelationTargets(appDir, src, &s, r); err != nil {
 		return nil, err
 	}
@@ -963,7 +972,7 @@ func planScaffold(appDir string, s scaffoldSpec) (*scaffoldPlan, error) {
 		}
 		p.files = append(p.files, plannedFile{path: pkg + "/" + f.name, data: b})
 	}
-	p.files = append(p.files, plannedFile{path: "app/modules.go", data: modules, note: s.Plural + ".Module() added"})
+	p.files = append(p.files, plannedFile{path: "app/modules.go", data: modules, note: used + ".Module() added"})
 	if !s.API {
 		p.files = append(p.files,
 			plannedFile{path: "web/components/" + r.Table + ".vue", data: []byte(r.tableVue())},
@@ -1030,34 +1039,44 @@ const (
 // as it was, and whether the list has auth.Module(). The edit is made in the
 // text, at the places the syntax tree gives, and formatted, so every comment
 // stays where it was.
-func addModule(src []byte, importPath, name string) ([]byte, bool, error) {
+func addModule(src []byte, importPath, name string) (out []byte, hasAuth bool, used string, err error) {
 	const noList = "app/modules.go has no func Modules() []warp.Module returning a []warp.Module{...} list; write the modules as weft create does, then run weft scaffold again."
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "app/modules.go", src, parser.ParseComments|parser.SkipObjectResolution)
-	if err != nil {
-		return nil, false, fmt.Errorf("app/modules.go does not parse (%v); fix it, then run weft scaffold again.", err)
+	f, perr := parser.ParseFile(fset, "app/modules.go", src, parser.ParseComments|parser.SkipObjectResolution)
+	if perr != nil {
+		return nil, false, "", fmt.Errorf("app/modules.go does not parse (%v); fix it, then run weft scaffold again.", perr)
 	}
 	local := map[string]string{} // import path to the name the file uses
+	taken := map[string]bool{}
 	for _, imp := range f.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
 		n := path.Base(p)
 		if imp.Name != nil {
 			n = imp.Name.Name
 		}
-		if n == name {
-			return nil, false, fmt.Errorf("app/modules.go imports a package named %s already; choose another resource name, or give another with --plural.", name)
-		}
+		taken[n] = true
 		local[p] = n
+	}
+	// A resource may share its name with a package the file imports already
+	// (events, live, mail and the other modules of Warp, for one): its own
+	// package is then imported as <name>app.
+	alias := ""
+	if taken[name] {
+		alias = name + "app"
+		if taken[alias] {
+			return nil, false, "", fmt.Errorf("app/modules.go imports packages named %s and %s already; choose another resource name, or give another with --plural.", name, alias)
+		}
+		name = alias
 	}
 	list := moduleList(f, local[warpPackage])
 	if list == nil {
-		return nil, false, errors.New(noList)
+		return nil, false, "", errors.New(noList)
 	}
 	lists := func(pkg string) bool {
 		return slices.ContainsFunc(list.Elts, func(e ast.Expr) bool { return isModuleCall(e, local[pkg]) })
 	}
 	if !lists(dataPackage) {
-		return nil, false, errors.New("app/modules.go does not list data.Module(), which keeps the records; add it first in Modules(), import a database driver in main.go as weft create's template does, then run weft scaffold again.")
+		return nil, false, "", errors.New("app/modules.go does not list data.Module(), which keeps the records; add it first in Modules(), import a database driver in main.go as weft create's template does, then run weft scaffold again.")
 	}
 
 	// The edits, by byte offset, made from the last to the first.
@@ -1085,6 +1104,9 @@ func addModule(src []byte, importPath, name string) ([]byte, bool, error) {
 		edits = append(edits, edit{start, "\t\t" + call + ",\n"})
 	}
 	quoted := strconv.Quote(importPath)
+	if alias != "" {
+		quoted = alias + " " + quoted
+	}
 	var last *ast.GenDecl
 	for _, d := range f.Decls {
 		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
@@ -1111,15 +1133,15 @@ func addModule(src []byte, importPath, name string) ([]byte, bool, error) {
 		edits = append(edits, edit{end + eol, "\n\t" + quoted + "\n)"}, edit{off(last.Specs[0].Pos()), "(\n\t"})
 	}
 	slices.SortFunc(edits, func(a, b edit) int { return b.at - a.at })
-	out := slices.Clone(src)
+	out = slices.Clone(src)
 	for _, e := range edits {
 		out = slices.Insert(out, e.at, []byte(e.text)...)
 	}
 	formatted, err := format.Source(out)
 	if err != nil {
-		return nil, false, fmt.Errorf("app/modules.go could not take %s (%v); add it to the list by hand, then run weft gen.", call, err)
+		return nil, false, "", fmt.Errorf("app/modules.go could not take %s (%v); add it to the list by hand, then run weft gen.", call, err)
 	}
-	return formatted, lists(authPackage), nil
+	return formatted, lists(authPackage), name, nil
 }
 
 // isModuleList says whether lit is []warp.Module{...}, warp under the name
