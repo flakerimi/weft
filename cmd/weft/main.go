@@ -20,6 +20,7 @@ type command struct {
 var commands = map[string]command{
 	"build":    {"build the pages, then the app's binary (-o <file>)", buildCmd},
 	"catalog":  {"list the components, print one (weft catalog <Name>) or search (--find)", catalogCmd},
+	"check":    {"run Weft's lint rules, the type check and go vet (--json, weft check <path>...)", checkCmd},
 	"create":   {"make an app (weft create <name>)", createCmd},
 	"db":       {"show how the database differs from the app's records", dbCmd},
 	"dev":      {"run the app, restarting Go when a .go file or .env changes (--port n)", devCmd},
