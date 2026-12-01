@@ -161,6 +161,37 @@ describe('DonutChart', () => {
     expect($('.weft-donut__legend').getAttribute('aria-hidden')).toBe('true')
   })
 
+  it('keeps the part a name was pressed for when the press takes focus from the ring', async () => {
+    // Keys first, then a finger on a name: the browser blurs the ring as the
+    // finger lifts (pointerdown, pointerup, mousedown, blur), and that blur
+    // must not clear the part the press just chose.
+    await chart()
+    svg().focus()
+    key('Home')
+    await settle()
+    expect(said()).toBe('Online: 75, 75%')
+    $$('.weft-donut__legend li')[1]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+    svg().blur()
+    await settle()
+    expect(said()).toBe('Store: 25, 25%')
+    expect($$('path.weft-donut__slice').map((p) => p.hasAttribute('data-active'))).toEqual([false, true])
+    // Leaving the ring by the keyboard still clears it, the next time too.
+    svg().focus()
+    key('End')
+    await settle()
+    svg().blur()
+    await settle()
+    expect(said()).toBe('')
+    expect($$('path.weft-donut__slice').some((p) => p.hasAttribute('data-active'))).toBe(false)
+    // And a press on a name with the ring unfocused leaves no debt: a later focus and blur clears.
+    $$('.weft-donut__legend li')[0]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+    await settle()
+    svg().focus()
+    svg().blur()
+    await settle()
+    expect($$('path.weft-donut__slice').some((p) => p.hasAttribute('data-active'))).toBe(false)
+  })
+
   it('keeps its table in a clipped box, so a long name cannot widen the page', async () => {
     // A table takes the width of its text whatever width it is given: the
     // box round it is what is one pixel wide and cuts it off.

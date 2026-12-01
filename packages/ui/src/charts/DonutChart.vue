@@ -129,6 +129,20 @@ function over(i: number, e: PointerEvent) {
   if (e.type === 'pointerdown') show(k)
   else active.value = k
 }
+/**
+ * A press on a part's name, which is no control, takes focus from the ring
+ * when the ring had it: the blur that follows must keep the part the press
+ * chose. Set by the press, and spent by that blur or by the ring's next focus.
+ */
+let namePressed = false
+function pressName(i: number, e: PointerEvent) {
+  if (drawn.value.indexOf(i) >= 0) namePressed = true
+  over(i, e)
+}
+function onBlur() {
+  if (!namePressed) show(null)
+  namePressed = false
+}
 const leave = (e: PointerEvent) => {
   if (e.pointerType !== 'touch') active.value = null
 }
@@ -138,7 +152,7 @@ const isActive = (i: number) => active.value !== null && drawn.value[active.valu
 <template>
   <div ref="root" class="weft-chart weft-donut" :data-width="width" :data-weft-w="widthId">
     <div class="weft-donut__ring" @pointerleave="leave">
-      <svg class="weft-chart__svg" role="img" :aria-label="label" :aria-describedby="empty ? undefined : hintId" tabindex="0" viewBox="0 0 100 100" @keydown="onKey" @blur="show(null)">
+      <svg class="weft-chart__svg" role="img" :aria-label="label" :aria-describedby="empty ? undefined : hintId" tabindex="0" viewBox="0 0 100 100" @keydown="onKey" @focus="namePressed = false" @blur="onBlur">
         <template v-for="(p, i) in parts" :key="i">
           <path
             v-if="p.d"
@@ -155,7 +169,7 @@ const isActive = (i: number) => active.value !== null && drawn.value[active.valu
       <p v-else-if="total" class="weft-donut__total">{{ total }}</p>
     </div>
     <ul v-if="!empty" class="weft-donut__legend" aria-hidden="true" @pointerleave="leave">
-      <li v-for="(p, i) in parts" :key="i" :data-series="p.series" :data-active="isActive(i) ? '' : undefined" @pointerenter="over(i, $event)" @pointerdown="over(i, $event)">
+      <li v-for="(p, i) in parts" :key="i" :data-series="p.series" :data-active="isActive(i) ? '' : undefined" @pointerenter="over(i, $event)" @pointerdown="pressName(i, $event)">
         <span class="weft-chart__swatch" /><span class="weft-donut__name">{{ p.label }}</span><b>{{ p.value }}</b><span class="weft-donut__share">{{ p.share }}</span>
       </li>
     </ul>
