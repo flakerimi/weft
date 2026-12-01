@@ -19,7 +19,9 @@ const props = defineProps<{
   label: string
   model: Cartesian
   /** What the chart draws in the plot: each mark's path, its colour (1 to 6), and whether it is a line, an area, or the dots of points a line cannot reach. */
-  marks: { key: string; kind: 'line' | 'area' | 'point' | 'halo'; series: number; d: string }[]
+  marks: { key: string; kind: 'line' | 'area' | 'point' | 'halo' | 'bar'; series: number; d: string }[]
+  /** Bars: the tooltip marks no point on a line, so no crosshair or dots are drawn. */
+  bars?: boolean
   labels?: Partial<ChartLabels>
 }>()
 
@@ -65,7 +67,7 @@ const saying = computed(() => (tip.value ? `${tip.value.x}: ${tip.value.items.ma
 </script>
 
 <template>
-  <div ref="root" class="weft-chart" :data-width="width" :data-weft-w="widthId">
+  <div ref="root" class="weft-chart" :data-width="width" :data-weft-w="widthId" :data-bars="bars ? '' : undefined">
     <ul v-if="model.columns.length > 1" class="weft-chart__legend" aria-hidden="true">
       <li v-for="(name, s) in model.columns" :key="s" :data-series="colour(s)"><span class="weft-chart__swatch" />{{ name }}</li>
     </ul>
@@ -90,8 +92,8 @@ const saying = computed(() => (tip.value ? `${tip.value.x}: ${tip.value.items.ma
         </svg>
         <p v-if="model.empty" class="weft-chart__empty">{{ t.empty }}</p>
         <template v-if="tip">
-          <span class="weft-chart__cross" :style="{ left: pct(tip.at) }" />
-          <span v-for="(item, i) in tip.items" :key="i" class="weft-chart__dot" :data-series="item.series" :style="{ left: pct(tip.at), top: pct(item.top) }" />
+          <span v-if="!bars" class="weft-chart__cross" :style="{ left: pct(tip.at) }" />
+          <span v-for="(item, i) in bars ? [] : tip.items" :key="i" class="weft-chart__dot" :data-series="item.series" :style="{ left: pct(tip.at), top: pct(item.top) }" />
           <div class="weft-chart__tip" :data-side="tip.at > 50 ? 'start' : 'end'" :style="{ left: pct(tip.at) }" aria-hidden="true">
             <p class="weft-chart__tip-x">{{ tip.x }}</p>
             <ul>

@@ -111,6 +111,19 @@ describe('cartesian', () => {
     expect(d.keys).toEqual(['a', 'b', 'c'])
   })
 
+  it('keeps every series\' order at once, three series or more, and never hangs on series that disagree', () => {
+    const of = (name: string, xs: string[], ys?: number[]) => ({ name, points: xs.map((x, i) => ({ x, y: ys ? ys[i]! : 1 })) })
+    // Codex's case: A and B each skip a day, and C has all four rising.
+    const c = cartesian([of('A', ['Mon', 'Wed']), of('B', ['Tue', 'Thu']), of('C', ['Mon', 'Tue', 'Wed', 'Thu'], [1, 2, 3, 4])], { locale: 'en' })
+    expect(c.keys).toEqual(['Mon', 'Tue', 'Wed', 'Thu'])
+    expect(c.values.map((row) => row[2])).toEqual([1, 2, 3, 4])
+    // Unrelated categories come as first seen.
+    expect(cartesian([of('A', ['x', 'y']), of('B', ['p', 'q'])], { locale: 'en' }).keys).toEqual(['x', 'y', 'p', 'q'])
+    // Series that disagree cannot both be kept: every category is still there, once.
+    const d = cartesian([of('A', ['Mon', 'Tue']), of('B', ['Tue', 'Mon', 'Wed'])], { locale: 'en' })
+    expect([...d.keys].sort()).toEqual(['Mon', 'Tue', 'Wed'])
+  })
+
   it('keeps the number 1 and the text "1" as two categories (M6)', () => {
     const c = cartesian([{ name: 'A', points: [{ x: 1, y: 10 }, { x: '1', y: 20 }, { x: 'x', y: 30 }] }], { locale: 'en' })
     expect(c.keys).toEqual([1, '1', 'x'])

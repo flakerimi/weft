@@ -1,0 +1,105 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import DonutCases from '../fixtures/charts/DonutCases.vue'
+import { mount } from '../mount.ts'
+import { $, $$, key, reset, settle } from '../overlays/helpers.ts'
+
+let unmount: (() => void) | undefined
+afterEach(() => {
+  unmount?.()
+  unmount = undefined
+  reset()
+})
+async function chart(props: Record<string, unknown> = {}) {
+  const m = mount(DonutCases, props)
+  unmount = m.unmount
+  await settle()
+  return m
+}
+const svg = () => $<SVGSVGElement>('svg.weft-chart__svg')
+const slices = () => $$('path.weft-donut__slice').map((p) => p.getAttribute('d'))
+const said = () => $('.weft-chart__said').textContent
+
+describe('DonutChart', () => {
+  it('is an image named by its label, with a hidden table of its parts and the key hint', async () => {
+    await chart()
+    expect(svg().getAttribute('role')).toBe('img')
+    expect(svg().getAttribute('aria-label')).toBe('Orders by channel')
+    expect(svg().getAttribute('tabindex')).toBe('0')
+    expect($('caption').textContent).toBe('Orders by channel')
+    expect($$('tbody tr').map((tr) => $$('th, td', tr).map((c) => c.textContent))).toEqual([['Online', '75', '75%'], ['Store', '25', '25%']])
+    expect(document.getElementById(svg().getAttribute('aria-describedby')!)!.textContent).toBe('Use the arrow keys to move between points.')
+  })
+
+  it('draws a slice per part, from the top, clockwise, summing to the circle', async () => {
+    await chart()
+    // Three quarters, from the top round to the left; then the last quarter back to the top.
+    expect(slices()).toEqual(['M50 8A42 42 0 1 1 8 50', 'M8 50A42 42 0 0 1 50 8'])
+    expect($$('path.weft-donut__slice').map((p) => p.dataset.series)).toEqual(['1', '2'])
+    // One part alone is the whole ring: two half circles, since an arc to its own start draws nothing.
+    unmount!()
+    await chart({ items: [{ label: 'All', value: 5 }] })
+    expect(slices()).toEqual(['M50 8A42 42 0 1 1 50 92A42 42 0 1 1 50 8'])
+  })
+
+  it('names each part with its value and its share, and the total in the middle', async () => {
+    await chart({ total: '100 orders' })
+    expect($$('.weft-donut__legend li').map((li) => li.textContent)).toEqual(['Online7575%', 'Store2525%'])
+    expect($('.weft-donut__total').textContent).toBe('100 orders')
+    unmount!()
+    await chart()
+    expect(document.querySelector('.weft-donut__total')).toBeNull()
+  })
+
+  it('draws and names a part under one percent, not dropping it', async () => {
+    await chart({ items: [{ label: 'Most', value: 999 }, { label: 'Rare', value: 1 }] })
+    expect(slices().length).toBe(2)
+    expect($$('tbody tr').map((tr) => tr.textContent)).toEqual(['Most99999.9%', 'Rare10.1%'])
+  })
+
+  it('says "No data" for no parts, a zero total, or nothing finite, and draws nothing', async () => {
+    for (const items of [[], [{ label: 'A', value: 0 }], [{ label: 'A', value: NaN }, { label: 'B', value: -3 }]]) {
+      await chart({ items })
+      expect($('.weft-chart__empty').textContent).toBe('No data')
+      expect(slices()).toEqual([])
+      expect(document.querySelector('table')).toBeNull()
+      unmount!()
+      unmount = undefined
+    }
+  })
+
+  it('leaves a part that is not a positive finite number out of the ring, and keeps it in the table', async () => {
+    await chart({ items: [{ label: 'Online', value: 3 }, { label: 'Lost', value: NaN }, { label: 'Store', value: 1 }] })
+    expect(slices()).toEqual(['M50 8A42 42 0 1 1 8 50', 'M8 50A42 42 0 0 1 50 8'])
+    // Each part keeps its place's colour, so a part that comes back takes its own again.
+    expect($$('path.weft-donut__slice').map((p) => p.dataset.series)).toEqual(['1', '3'])
+    expect($$('tbody tr').map((tr) => tr.textContent)).toEqual(['Online375%', 'Lost', 'Store125%'])
+  })
+
+  it('moves between parts with the arrow keys or a press, marks the one shown, and says it', async () => {
+    await chart()
+    svg().focus()
+    key('ArrowRight')
+    await settle()
+    expect(said()).toBe('Online: 75, 75%')
+    expect($$('path.weft-donut__slice').map((p) => p.hasAttribute('data-active'))).toEqual([true, false])
+    key('ArrowRight')
+    await settle()
+    expect(said()).toBe('Store: 25, 25%')
+    key('Escape')
+    await settle()
+    expect($$('path.weft-donut__slice').some((p) => p.hasAttribute('data-active'))).toBe(false)
+    $$('path.weft-donut__slice')[1]!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+    await settle()
+    expect(said()).toBe('Store: 25, 25%')
+  })
+
+  it('redraws in place as a part changes', async () => {
+    const m = await chart()
+    const before = svg()
+    ;(m.exposed.set as (i: number, v: number) => void)(1, 75)
+    await settle()
+    expect(svg()).toBe(before)
+    // Half and half now.
+    expect(slices()).toEqual(['M50 8A42 42 0 0 1 50 92', 'M50 92A42 42 0 0 1 50 8'])
+  })
+})

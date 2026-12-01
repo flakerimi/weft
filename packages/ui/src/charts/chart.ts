@@ -101,6 +101,9 @@ export function linePath(xs: number[], ys: (number | undefined)[]): string {
   return d
 }
 
+/** A bar: the rectangle between two x and two y, in the order given or not. */
+export const barPath = (x0: number, x1: number, y0: number, y1: number) => `M${round(x0)} ${round(y0)}H${round(x1)}V${round(y1)}H${round(x0)}Z`
+
 /**
  * A mark for each point with no neighbour (a series of one, or a value alone
  * between gaps), which a line through the points cannot draw: a zero-length
@@ -140,6 +143,8 @@ export interface CartesianOptions {
   zero?: boolean
   /** At most this many y ticks (6). */
   ticks?: number
+  /** Each x has a band of its own, its mark at the band's middle, as a bar's is: no x sits on an edge. */
+  band?: boolean
 }
 
 /** A chart with an x and a y axis, worked out from its series: what LineChart and AreaChart draw. */
@@ -190,27 +195,48 @@ export const yText = (y: number, locale: string, format?: (y: number) => string)
 const placeable = (x: ChartX) => (x instanceof Date ? !Number.isNaN(x.getTime()) : typeof x === 'number' ? Number.isFinite(x) : typeof x === 'string')
 
 /**
- * One order of the categories of several series, each series' own order kept:
- * a category a later series brings goes just before the next one of that
- * series already placed, and at the end when none follows. So a series that
- * started later (Tue, Wed) and one that started earlier (Mon, Tue, Thu) read
- * Mon, Tue, Wed, Thu.
+ * One order of the categories of several series that keeps every series' own
+ * order at once: a category comes after all those any series puts before it
+ * (so Mon, Wed and Tue, Thu and Mon, Tue, Wed, Thu read Mon, Tue, Wed, Thu),
+ * and among those free to come next, the one first seen comes first. Series
+ * that disagree (one says Mon then Tue, another Tue then Mon) cannot all be
+ * kept: from there on the categories come as first seen.
  */
 function mergeOrders(lists: ChartX[][], id: (x: ChartX) => string): ChartX[] {
-  const order: ChartX[] = []
-  const placed = new Set<string>()
+  const first = new Map<string, ChartX>() // each category, in the order first seen
+  const after = new Map<string, Set<string>>() // the categories that follow it directly in some series
+  const waits = new Map<string, number>() // how many must come before it
   for (const list of lists) {
-    let run: ChartX[] = [] // this series' categories waiting for its next placed one
-    const put = (at: number) => {
-      order.splice(at, 0, ...run)
-      for (const x of run) placed.add(id(x))
-      run = []
-    }
+    let prev: string | undefined
     for (const x of list) {
-      if (placed.has(id(x))) put(order.findIndex((o) => id(o) === id(x)))
-      else if (!run.some((r) => id(r) === id(x))) run.push(x)
+      const k = id(x)
+      if (!first.has(k)) {
+        first.set(k, x)
+        after.set(k, new Set())
+        waits.set(k, 0)
+      }
+      if (prev !== undefined && prev !== k && !after.get(prev)!.has(k)) {
+        after.get(prev)!.add(k)
+        waits.set(k, waits.get(k)! + 1)
+      }
+      prev = k
     }
-    put(order.length)
+  }
+  const order: ChartX[] = []
+  const left = new Set(first.keys())
+  while (left.size) {
+    // The first seen of those nothing left must precede; in a cycle, simply the first seen.
+    let next: string | undefined
+    for (const k of left) {
+      if (waits.get(k) === 0) {
+        next = k
+        break
+      }
+    }
+    next ??= left.values().next().value as string
+    left.delete(next)
+    order.push(first.get(next)!)
+    for (const k of after.get(next)!) waits.set(k, waits.get(k)! - 1)
   }
   return order
 }
@@ -236,7 +262,8 @@ export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartes
   const ids = keys.map(id)
   const n = keys.length
   let at: number[]
-  if (kind === 'category') at = keys.map((_, i) => (n === 1 ? 50 : (i / (n - 1)) * 100))
+  if (opts.band) at = keys.map((_, i) => ((i + 0.5) / n) * 100)
+  else if (kind === 'category') at = keys.map((_, i) => (n === 1 ? 50 : (i / (n - 1)) * 100))
   else {
     const [lo, hi] = [ids[0] as number, ids[n - 1] as number]
     at = ids.map((v) => (hi === lo ? 50 : (((v as number) - lo) / (hi - lo)) * 100))
@@ -314,7 +341,7 @@ export interface ChartCursor {
 }
 
 /** The tooltip's place among the points at `at()` (percent from the left), moved by a pointer, a press or the keys. */
-export function useChartCursor(at: () => number[], say: () => string = () => ''): ChartCursor {
+export function useChartCursor(at: () => number[], say: () => string = () => '', vertical = false): ChartCursor {
   const active = ref<number | null>(null)
   const said = ref('')
   const tell = () => (said.value = active.value === null ? '' : say())
@@ -327,8 +354,9 @@ export function useChartCursor(at: () => number[], say: () => string = () => '')
   )
   const point = (e: PointerEvent) => {
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    if (!box.width) return
-    const k = nearest(at(), ((e.clientX - box.left) / box.width) * 100)
+    if (vertical ? !box.height : !box.width) return
+    // Down the plot for bars that lie on their side, across it otherwise.
+    const k = nearest(at(), vertical ? ((e.clientY - box.top) / box.height) * 100 : ((e.clientX - box.left) / box.width) * 100)
     active.value = k < 0 ? null : k
     if (e.type === 'pointerdown') tell()
   }
@@ -339,7 +367,13 @@ export function useChartCursor(at: () => number[], say: () => string = () => '')
     const n = at().length
     const k = active.value
     if (!n || (e.key === 'Escape' && k === null)) return
-    const next = ({ ArrowRight: k === null ? 0 : Math.min(n - 1, k + 1), ArrowLeft: k === null ? n - 1 : Math.max(0, k - 1), Home: 0, End: n - 1, Escape: null } as Record<string, number | null>)[e.key]
+    const forward = k === null ? 0 : Math.min(n - 1, k + 1)
+    const back = k === null ? n - 1 : Math.max(0, k - 1)
+    // Rows read down, so there the down and up arrows step; elsewhere they are the page's.
+    const steps: Record<string, number | null> = vertical
+      ? { ArrowDown: forward, ArrowUp: back, Home: 0, End: n - 1, Escape: null }
+      : { ArrowRight: forward, ArrowLeft: back, Home: 0, End: n - 1, Escape: null }
+    const next = steps[e.key]
     if (next === undefined) return
     e.preventDefault()
     active.value = next

@@ -5,7 +5,7 @@ description: Use before writing or changing the markup of a Weft page, island or
 
 # Choosing and composing Weft components
 
-Weft has 88 Vapor components in `@weft/ui`. Each one adapts to touch or pointer, to a landing page or an app, and to the width of its own container. Pick the right one and compose it; never rebuild it. The catalogue says what each component is for, when not to use it, and what it does on each axis.
+Weft has 90 Vapor components in `@weft/ui`. Each one adapts to touch or pointer, to a landing page or an app, and to the width of its own container. Pick the right one and compose it; never rebuild it. The catalogue says what each component is for, when not to use it, and what it does on each axis.
 
 ## Read the catalogue first
 
@@ -108,6 +108,6 @@ On a page the build renders, a form works only inside an `Island` (see `weft-sit
 
 Planned, not built, so do not look for them (phases at https://weft.base.al/docs/coming-next):
 
-- `BarChart`, `DonutChart` and `Image`;
+- `Image`;
 - `weft mcp`, which will serve the catalogue to agents over MCP; run `weft catalog` instead;
 - `weft check` and `@weft/eslint-plugin`, which will flag raw HTML controls; check your markup against the rules above.

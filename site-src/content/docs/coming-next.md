@@ -52,8 +52,7 @@ The login works today, with four roles, sessions, invitations, sign-up, password
 `storage` (local files on `*data.File` fields, served under `/api/files/`, with `FileUpload` bound in `EntityDialog`), `events` (`events.On` and `Emit`) and `live` (server-sent events at `/api/live`, read in Vue with `useLive`, `useLiveSeries` and `DataTable`'s `live` prop) work today ([Files](guides/files.md), [Live data](guides/live.md)). Not yet, phase W6 widened:
 
 - S3 storage (`STORAGE=s3`), signed URLs and image resizing;
-- a shared event bus across several server instances;
-- more charts that take live data: `BarChart` and `DonutChart` (`LineChart`, `AreaChart` and `Sparkline` are in the gallery).
+- a shared event bus across several server instances.
 
 ## More modules
 

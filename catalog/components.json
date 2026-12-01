@@ -760,6 +760,87 @@
       ]
     },
     {
+      "name": "BarChart",
+      "group": "charts",
+      "file": "packages/ui/src/charts/BarChart.vue",
+      "purpose": "Amounts by category as bars from zero, grouped or stacked, upright or lying.",
+      "use": "To compare amounts across a few categories (orders by month, tickets by team, revenue by plan), one series or a few, from an array or live data.",
+      "avoid": "For a trend over an ordered x, use LineChart; for parts of one whole, DonutChart; for exact values to read off, Table.",
+      "adapts": {
+        "input": "On touch a press shows a category's values and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
+        "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
+        "width": "It fills its container. Standing, when its own box is narrow (under 640 px) the plot is 180 px tall rather than 240 and every other category label goes; lying (`horizontal`), every category keeps its row and its name at any width, which is why long names and many categories lie. CSS does it from `data-width`, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "series",
+          "type": "ChartSeries[]",
+          "required": true,
+          "default": null,
+          "description": "The bars: `{ name, points: [{ x, y }] }`. Each x is a category with a band of its own, in the order it first comes (numbers and dates by their value)."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the chart shows, said as its name and the caption of its table: \"Orders by month\"."
+        },
+        {
+          "name": "horizontal",
+          "type": "boolean",
+          "required": false,
+          "default": null,
+          "description": "The bars lie on their side, a row per category, the values along the x axis."
+        },
+        {
+          "name": "stacked",
+          "type": "boolean",
+          "required": false,
+          "default": null,
+          "description": "Each series on the one before it, so a bar's whole length is the total."
+        },
+        {
+          "name": "xFormat",
+          "type": "(x: ChartX) => string",
+          "required": false,
+          "default": null,
+          "description": "A category as text, on the axis, in the tooltip and in the table; a Date defaults to its UTC day (\"Nov 30\")."
+        },
+        {
+          "name": "yFormat",
+          "type": "(y: number) => string",
+          "required": false,
+          "default": null,
+          "description": "A value as text, in the tooltip and the table, and each tick; defaults to the number for the locale."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "`series` is `{ name, points: [{ x, y }] }[]`. Each x is a category with a\nband of its own, in the order it first comes across the series (numbers\nand dates by their value); a bar fills 70% of its band, from zero up to\nits value, or down when it is negative. With two series or more the bars\nof a category sit side by side and a legend names them; `stacked` sets\neach series on the one before it, so a bar's whole length is the total.\nA series with no value at a category has no bar there. The value axis has\nat most six round ticks and always holds zero. Each series has its\ncolour, `--weft-chart-1` to `-6` from the theme, in order; a seventh takes\nthe first again, so fold the rest into \"Other\".\n\n`horizontal` lays the bars on their side: a row per category with its\nname beside it, the values along the x axis, and the plot as tall as its\nrows. Use it for long names, or more categories than fit side by side.\n\n`label` names the chart: it is the svg's accessible name (`role=\"img\"`)\nand the caption of the table of its data, a visually hidden `<table>` with\na row per category and a column per series. `x-format` writes a category\non the axis, in the tooltip and in the table (a Date defaults to its day\nin UTC); `y-format` writes a value and the ticks (the ticks default to the\nshort form, \"20K\").\n\nThe chart takes focus. **Arrow Left** and **Right** (lying, **Up** and\n**Down**) move from category to category, **Home** and **End** go to the\nfirst and the last, **Escape** closes the tooltip, and what it shows\n(\"Feb: Online 18, Store 6\") is said in a live region when the keys or a\npress move to it; `labels.keys` is the hint that the arrow keys move\nbetween points. A pointer shows the category under it.\n\nIts data can change in place: it redraws without remounting. In an app,\n`useLiveSeries(topic, pick)` gives points from `/api/live` to count into\nbars; the gallery has no server, so the live example counts on a timer.\nNothing is animated but the tooltip's move, which stands still under\nreduced motion. With no values it says \"No data\" (`labels.empty`).",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/BarChart/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { BarChart } from '@weft/ui'\n\nconst months = ['Aug', 'Sep', 'Oct', 'Nov']\nconst online = [150, 240, 220, 310]\nconst store = [110, 100, 140, 130]\nconst series = [\n  { name: 'Online', points: months.map((x, i) => ({ x, y: online[i]! })) },\n  { name: 'In store', points: months.map((x, i) => ({ x, y: store[i]! })) },\n]\n</script>\n\n<template>\n  <BarChart :series=\"series\" label=\"Orders by month\" />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/BarChart/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// Tickets counted by team as they come. In an app the counts come from the server:\n//   useLive('tickets', (e) => count((e.data as { team: string }).team))\n// The gallery has no /api/live, so a timer stands in.\nimport { computed, onMounted, onUnmounted, ref } from 'vue'\nimport { BarChart } from '@weft/ui'\n\nconst teams = ['Billing', 'Shipping', 'Accounts', 'Returns']\nconst counts = ref([12, 7, 9, 4])\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const i = Math.floor(Math.random() * teams.length)\n    counts.value = counts.value.map((n, k) => (k === i ? n + 1 : n))\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\nconst series = computed(() => [{ name: 'Open tickets', points: teams.map((x, i) => ({ x, y: counts.value[i]! })) }])\n</script>\n\n<template>\n  <BarChart :series=\"series\" label=\"Open tickets by team\" horizontal />\n</template>\n"
+        }
+      ]
+    },
+    {
       "name": "Breadcrumb",
       "group": "navigation",
       "file": "packages/ui/src/navigation/Breadcrumb.vue",
@@ -3829,6 +3910,73 @@
           "title": "Basic",
           "file": "packages/ui/examples/Divider/basic.vue",
           "source": "<script setup vapor lang=\"ts\">\nimport { Divider, Stack } from '@weft/ui'\n</script>\n\n<template>\n  <Stack :gap=\"3\">\n    <p>Signed in as ada@example.com</p>\n    <Divider />\n    <Stack direction=\"row\" :gap=\"3\" align=\"center\">\n      <span>Profile</span>\n      <Divider orientation=\"vertical\" />\n      <span>Sign out</span>\n    </Stack>\n  </Stack>\n</template>\n"
+        }
+      ]
+    },
+    {
+      "name": "DonutChart",
+      "group": "charts",
+      "file": "packages/ui/src/charts/DonutChart.vue",
+      "purpose": "The parts of one whole as a ring, each named with its value and share.",
+      "use": "To show how one total divides among a few parts (orders by channel, storage by kind, accounts by plan), from an array or live data.",
+      "avoid": "To compare amounts that are not parts of a whole, use BarChart; for a trend, LineChart; past six parts, fold the smallest into \"Other\" or use a Table.",
+      "adapts": {
+        "input": "On touch a press marks a part and says it; with a pointer the part under it is marked, and the mark goes when the pointer leaves.",
+        "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
+        "width": "The ring sits beside its parts; when its own box is narrow (under 640 px) the parts go under it. CSS does it from `data-width`, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "items",
+          "type": "{ label: string; value: number }[]",
+          "required": true,
+          "default": null,
+          "description": "The parts: `{ label, value }`. A value that is not a positive finite number has no slice, and keeps its row in the table."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the chart shows, said as its name and the caption of its table: \"Orders by channel\"."
+        },
+        {
+          "name": "total",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "A line in the middle of the ring, such as the total: \"1,240 orders\"."
+        },
+        {
+          "name": "format",
+          "type": "(value: number) => string",
+          "required": false,
+          "default": null,
+          "description": "A value as text, beside each part, in the tooltip and in the table; defaults to the number for the locale."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "`items` is `{ label, value }[]`. Each part is a slice of the ring, from\nthe top, clockwise, in the order given, sized by its share of the sum; a\npart under one percent is still drawn and named. Each has its colour by\nits place, `--weft-chart-1` to `-6` from the theme; a seventh takes the\nfirst again, so fold the rest into \"Other\". A value that is not a positive\nfinite number has no slice and keeps its row. Beside the ring each part is\nnamed with its value and its share (\"Online 310 62%\"); `total` puts a line\nin the middle, such as the sum.\n\n`label` names the chart: it is the svg's accessible name (`role=\"img\"`)\nand the caption of the table of its data, a visually hidden `<table>` with\na row per part: its name, its value and its share. `format` writes a value\nbeside each part, in the table and in what is said; the share is a percent\nfor the locale, with at most one decimal.\n\nThe chart takes focus. The **arrow keys** move from part to part round the\nring, **Home** and **End** go to the first and the last, and **Escape**\nclears the mark. The part marked stands out, the others step back, and it\nis said in a live region (\"Online: 310, 62%\") when the keys or a press\nmove to it; `labels.keys` is the hint that the arrow keys move between\npoints.\n\nIts parts can change in place: it redraws without remounting. Nothing is\nanimated but the mark, which does not fade under reduced motion. With no\nparts, or none above zero, it says \"No data\" (`labels.empty`).",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/DonutChart/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { DonutChart } from '@weft/ui'\n\nconst channels = [\n  { label: 'Online', value: 310 },\n  { label: 'In store', value: 130 },\n  { label: 'Phone', value: 60 },\n]\n</script>\n\n<template>\n  <DonutChart :items=\"channels\" label=\"Orders by channel\" total=\"500 orders\" />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/DonutChart/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// Storage by kind, as files come in. In an app the amounts come from the server:\n//   useLive('files', (e) => add((e.data as { kind: string; size: number })))\n// The gallery has no /api/live, so a timer stands in.\nimport { computed, onMounted, onUnmounted, ref } from 'vue'\nimport { DonutChart } from '@weft/ui'\n\nconst kinds = ['Images', 'Documents', 'Video']\nconst used = ref([420, 180, 260])\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const i = Math.floor(Math.random() * kinds.length)\n    used.value = used.value.map((n, k) => (k === i ? n + 5 : n))\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\nconst items = computed(() => kinds.map((label, i) => ({ label, value: used.value[i]! })))\nconst total = computed(() => `${used.value.reduce((a, b) => a + b, 0)} MB`)\n</script>\n\n<template>\n  <DonutChart :items=\"items\" label=\"Storage by kind\" :total=\"total\" :format=\"(v) => `${v} MB`\" />\n</template>\n"
         }
       ]
     },

@@ -28,18 +28,19 @@ component uses. Neither is counted in the rows below.
 
 ## Per component
 
-88 components. Median: JS 2.94 KB, CSS 1.32 KB.
+90 components. Median: JS 2.94 KB, CSS 1.38 KB.
 
 | Component | JS | Later | CSS | Total |
 | --- | ---: | ---: | ---: | ---: |
 | Accordion | 2.79 | — | 0.76 | 3.55 |
 | Alert | 2.85 | 0.70 | 1.72 | 4.57 |
 | AppShell | 18.57 | 0.70 | 3.79 | 22.36 |
-| AreaChart | 4.28 | — | 1.12 | 5.39 |
+| AreaChart | 4.71 | — | 1.38 | 6.08 |
 | Avatar | 1.33 | — | 0.52 | 1.85 |
 | AvatarGroup | 1.35 | — | 0.40 | 1.74 |
 | Badge | 0.86 | — | 0.80 | 1.66 |
 | Banner | 3.06 | 0.70 | 1.57 | 4.63 |
+| BarChart | 5.15 | — | 1.38 | 6.52 |
 | Breadcrumb | 1.53 | — | 0.57 | 2.09 |
 | Button | 1.54 | 0.69 | 1.39 | 2.93 |
 | Calendar | 11.02 | — | 1.32 | 12.34 |
@@ -60,6 +61,7 @@ component uses. Neither is counted in the rows below.
 | DateRangePicker | 25.75 | — | 2.73 | 28.47 |
 | Dialog | 8.07 | 0.70 | 2.27 | 10.34 |
 | Divider | 0.47 | — | 0.34 | 0.81 |
+| DonutChart | 2.57 | — | 1.38 | 3.94 |
 | Drawer | 6.94 | 0.70 | 2.29 | 9.24 |
 | DropdownMenu | 15.05 | 0.70 | 2.34 | 17.39 |
 | EmptyState | 2.36 | 0.69 | 1.60 | 3.96 |
@@ -83,7 +85,7 @@ component uses. Neither is counted in the rows below.
 | InputTime | 6.42 | — | 0.95 | 7.37 |
 | Island | 0.77 | — | 0.25 | 1.03 |
 | Kbd | 0.59 | — | 0.27 | 0.86 |
-| LineChart | 4.11 | — | 1.12 | 5.22 |
+| LineChart | 4.57 | — | 1.38 | 5.95 |
 | Link | 0.87 | — | 0.32 | 1.20 |
 | Listbox | 8.67 | — | 1.54 | 10.21 |
 | NavigationMenu | 16.78 | 0.70 | 3.04 | 19.82 |
@@ -102,7 +104,7 @@ component uses. Neither is counted in the rows below.
 | Sheet | 6.60 | 0.70 | 2.27 | 8.87 |
 | Skeleton | 0.53 | — | 0.45 | 0.97 |
 | Slider | 3.38 | — | 1.02 | 4.39 |
-| Sparkline | 2.69 | — | 1.16 | 3.85 |
+| Sparkline | 2.88 | — | 1.42 | 4.29 |
 | Spinner | 0.51 | — | 0.53 | 1.04 |
 | Stack | 0.35 | — | 0.27 | 0.62 |
 | StatCard | 2.83 | — | 1.06 | 3.88 |

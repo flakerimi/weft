@@ -68,7 +68,7 @@ export function commandsNotYet(comingNext: string): string[] {
 export const NOT_YET: { see: string; missing: string; instead: string }[] = [
   { see: 'Login and permissions', missing: "An avatar on a user, and changing a user's email", instead: 'keep a picture in an `image` field of your own; for a new address, invite it and remove the old account' },
   { see: 'Data', missing: 'An explicit `join=<table_name>` option for two `many_to_many` relations to the same table', instead: 'use one `many_to_many` relation per pair of tables, or keep a second link table as a model of its own with two `belongs_to` fields' },
-  { see: 'Attachments and live data', missing: 'S3 storage (`STORAGE=s3`), signed URLs, image resizing, a shared event bus across instances, `BarChart` and `DonutChart`', instead: 'use local `storage.Module()`, one server instance with `events.Module()` and `live.Module()`, and `LineChart` or `AreaChart`' },
+  { see: 'Attachments and live data', missing: 'S3 storage (`STORAGE=s3`), signed URLs, image resizing, and a shared event bus across instances', instead: 'use local `storage.Module()`, and one server instance with `events.Module()` and `live.Module()`' },
   { see: 'App routes', missing: 'A client-side router and `layouts/`', instead: 'each page is a document of its own; share a layout as a component the pages use' },
 ]
 
