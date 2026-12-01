@@ -503,7 +503,10 @@ echo "<p>home</p>" >site-src/dist/index.html
 	write(r.root, "go.mod", "module github.com/flakerimi/weft\n\ngo 1.26\n", 0o644)
 	write(r.root, "version.go", "package weft\n\nvar Version = \"0.0.0-dev\"\n", 0o644)
 	write(r.root, "version_test.go", "package weft\n\nimport \"testing\"\n\nfunc TestNothing(t *testing.T) { t.Fatal(\"a test file was pushed\") }\n", 0o644)
-	write(r.root, "warp/warp.go", "package warp\n\nimport \"github.com/flakerimi/weft/warp/data\"\n\nfunc Name() string { return data.Name }\n", 0o644)
+	write(r.root, "warp/warp.go", "package warp\n\nimport (\n\t\"github.com/flakerimi/weft/internal/hook\"\n\t\"github.com/flakerimi/weft/warp/data\"\n)\n\nfunc Name() string { return data.Name + hook.Name }\n", 0o644)
+	// warp imports packages under internal/, as the real one does: the tree needs them.
+	write(r.root, "internal/hook/hook.go", "package hook\n\nconst Name = \"\"\n", 0o644)
+	write(r.root, "internal/hook/hook_test.go", "package hook\n\nthis does not compile\n", 0o644)
 	write(r.root, "warp/warp_test.go", "package warp\n\nthis does not compile\n", 0o644)
 	write(r.root, "warp/data/data.go", "package data\n\nconst Name = \"warp\"\n", 0o644)
 	write(r.root, "warp/data/data_test.go", "package data\n\nthis does not compile\n", 0o644)
@@ -1195,14 +1198,62 @@ func TestPublishSiteTreeCompiles(t *testing.T) {
 		t.Fatalf("dry run trees %v", trees)
 	}
 	got := files(t, trees[0])
-	if strings.Contains(got, "_test.go") || !strings.Contains(","+got+",", ",warp/data/data.go,") {
+	if strings.Contains(got, "_test.go") || !strings.Contains(","+got+",", ",warp/data/data.go,") || !strings.Contains(","+got+",", ",internal/hook/hook.go,") {
 		t.Fatalf("the tree holds %s", got)
+	}
+	if df, _ := os.ReadFile(filepath.Join(trees[0], "Dockerfile")); !strings.Contains(string(df), "COPY warp warp\nCOPY internal internal\n") {
+		t.Fatalf("the Dockerfile does not copy internal:\n%s", df)
 	}
 	build := exec.Command("go", "build", "-o", filepath.Join(t.TempDir(), "weft-site"), "./site-src")
 	build.Dir = trees[0]
 	build.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build ./site-src in the push tree: %v\n%s", err, out)
+	}
+}
+
+// The server compiles the tree, and refuses an upload over 500 MB: a tree
+// that would fail either is refused here, by a publish and a dry run alike,
+// before the tag is made or pushed, since a tag on origin never moves and a
+// version tagged for a push that failed is a version lost.
+func TestPublishSiteChecksTheTreeBeforeTheTag(t *testing.T) {
+	skipWindows(t)
+	untagged := func(r *fakeRepo, why string) {
+		t.Helper()
+		if r.lisa() != "" {
+			t.Fatalf("%s: lisa ran: %s", why, r.lisa())
+		}
+		for _, dir := range []string{r.root, filepath.Join(r.fake, "origin.git")} {
+			if out, _ := exec.Command("git", "-C", dir, "tag", "-l", "v0.0.3").Output(); strings.TrimSpace(string(out)) != "" {
+				t.Fatalf("%s: %s has the tag v0.0.3", why, dir)
+			}
+		}
+		if got := r.read("site/releases.txt"); got != "0.0.1\n0.0.2\n" {
+			t.Fatalf("%s: releases.txt %q", why, got)
+		}
+	}
+	for _, args := range [][]string{{"0.0.3"}, {"--dry-run", "0.0.3"}} {
+		// A tree that does not compile: warp imports a package the tree lacks.
+		r := newFakeRepo(t)
+		os.WriteFile(filepath.Join(r.root, "site-src/main.go"), []byte("package main\n\nimport \"github.com/flakerimi/weft/elsewhere\"\n\n// olderReleases\nfunc main() { elsewhere.Run() }\n"), 0o644)
+		os.MkdirAll(filepath.Join(r.root, "elsewhere"), 0o755)
+		os.WriteFile(filepath.Join(r.root, "elsewhere/elsewhere.go"), []byte("package elsewhere\n\nfunc Run() {}\n"), 0o644)
+		r.git(t, "add", "-A")
+		r.git(t, "commit", "-q", "-m", "the site imports a package the tree does not carry")
+		out, err := r.run("publish-site.sh", args...)
+		if err == nil || !strings.Contains(out, "publish: the push tree does not compile (see above), so the server could not build the site from it; nothing is tagged or pushed: fix scripts/publish-site.sh or the code so that go build ./site-src passes in the tree, and publish again.") {
+			t.Fatalf("%v, a tree that does not compile: err %v, output\n%s", args, err, out)
+		}
+		untagged(r, "a tree that does not compile")
+
+		// A tree over the server's limit.
+		r = newFakeRepo(t)
+		r.env = append(r.env, "WEFT_PUSH_MAX_MB=0")
+		out, err = r.run("publish-site.sh", args...)
+		if err == nil || !strings.Contains(out, "MB, over the 0 MB the server takes in one push; nothing is tagged or pushed: make the tree smaller (it holds the site's build and one release) and publish again.") {
+			t.Fatalf("%v, a tree too large: err %v, output\n%s", args, err, out)
+		}
+		untagged(r, "a tree too large")
 	}
 }
 
@@ -1713,12 +1764,17 @@ func TestPublishSiteRefusesUntrackedFiles(t *testing.T) {
 	skipWindows(t)
 	r := newFakeRepo(t)
 	os.WriteFile(filepath.Join(r.root, "coord.md"), []byte("notes\n"), 0o644)
-	for _, f := range []string{"warp/new.go", "warp/data/more.go", "templates/app/extra.tmpl", "packages/ui/x.ts"} {
+	for _, f := range []string{"warp/new.go", "warp/data/more.go", "internal/hook/more.go", "templates/app/extra.tmpl", "packages/ui/x.ts"} {
 		os.MkdirAll(filepath.Dir(filepath.Join(r.root, f)), 0o755)
-		os.WriteFile(filepath.Join(r.root, f), []byte("x\n"), 0o644)
+		// Go that compiles, where it is Go: a dry run goes on to build the tree.
+		text := "x\n"
+		if strings.HasSuffix(f, ".go") {
+			text = "package " + filepath.Base(filepath.Dir(f)) + "\n"
+		}
+		os.WriteFile(filepath.Join(r.root, f), []byte(text), 0o644)
 	}
 	out, err := r.run("publish-site.sh", "0.0.3")
-	want := "publish: files git does not track are in what the release and the site are built from (packages/ui/x.ts, templates/app/extra.tmpl, warp/data/more.go, …), so the tag v0.0.3 would not name what is built; commit them, or move them out, and publish again."
+	want := "publish: files git does not track are in what the release and the site are built from (internal/hook/more.go, packages/ui/x.ts, templates/app/extra.tmpl, …), so the tag v0.0.3 would not name what is built; commit them, or move them out, and publish again."
 	if err == nil || out != want {
 		t.Fatalf("err %v, output %q, want %q", err, out, want)
 	}
@@ -1726,11 +1782,11 @@ func TestPublishSiteRefusesUntrackedFiles(t *testing.T) {
 		t.Fatal("the refused publish built, pushed or tagged")
 	}
 	out, err = r.run("publish-site.sh", "--dry-run", "0.0.3")
-	if err != nil || !strings.Contains(out, "publish: files git does not track are in what the release and the site are built from (packages/ui/x.ts, templates/app/extra.tmpl, warp/data/more.go, …), which a publish refuses") {
+	if err != nil || !strings.Contains(out, "publish: files git does not track are in what the release and the site are built from (internal/hook/more.go, packages/ui/x.ts, templates/app/extra.tmpl, …), which a publish refuses") {
 		t.Fatalf("dry run: err %v, output\n%s", err, out)
 	}
 	// Moved out, only the owner's notes are left untracked, and that is no matter.
-	for _, d := range []string{"warp/new.go", "warp/data/more.go", "templates", "packages"} {
+	for _, d := range []string{"warp/new.go", "warp/data/more.go", "internal/hook/more.go", "templates", "packages"} {
 		os.Rename(filepath.Join(r.root, d), filepath.Join(t.TempDir(), "moved"))
 	}
 	if out, err := r.run("publish-site.sh", "0.0.3"); err != nil {
@@ -1792,6 +1848,12 @@ func TestPublishSiteWithoutGhInstalled(t *testing.T) {
 		t.Skip("no git")
 	}
 	os.Symlink(git, filepath.Join(bin, "git"))
+	// And go, which compiles the push tree before anything is tagged.
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go")
+	}
+	os.Symlink(goTool, filepath.Join(bin, "go"))
 	// The system's tools, but never a gh of its own: a CI runner has one in
 	// /usr/bin, so the system folders are linked in tool by tool, gh left out.
 	for _, dir := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {

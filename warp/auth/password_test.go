@@ -25,17 +25,26 @@ func TestHashAndVerify(t *testing.T) {
 		t.Fatalf("two hashes of one password are the same (%v); the salt is not random", err)
 	}
 
-	long := strings.Repeat("é", maxPassword)
+	// The longest password costs what a short one costs: PBKDF2 hashes a long
+	// key once, so its length must not buy an attacker the server's time. The
+	// two are timed one after the other and compared, since a bound in seconds
+	// measures the machine (1.2 s in a busy container) and not the code.
 	start := time.Now()
+	if _, err := hashPassword("correct horse battery"); err != nil {
+		t.Fatal(err)
+	}
+	short := time.Since(start)
+	long := strings.Repeat("é", maxPassword)
+	start = time.Now()
 	stored, err = hashPassword(long)
 	took := time.Since(start)
 	if err != nil || !verifyPassword(stored, long) {
 		t.Fatalf("a %d-character password does not round-trip: %v", maxPassword, err)
 	}
-	if took > time.Second && !raceDetector {
-		t.Fatalf("hashing a %d-character password took %v, want well under a second", maxPassword, took)
+	if took > 3*short+250*time.Millisecond && !raceDetector {
+		t.Fatalf("hashing a %d-character password took %v, against %v for a short one; a long password must cost no more", maxPassword, took, short)
 	}
-	t.Logf("one hash took %v", took)
+	t.Logf("one hash took %v, of the longest password %v", short, took)
 }
 
 func TestHashFormat(t *testing.T) {

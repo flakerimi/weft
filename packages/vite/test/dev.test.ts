@@ -186,7 +186,10 @@ export default {
 /** The body's text, without its tags. */
 const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, '')
 
-describe('devSite', { timeout: 30_000 }, () => {
+// 120 s: a test here waits for the server more than once, up to 20 s each
+// time (until), and says which wait failed. A limit under the sum of those
+// waits, as 30 s was, fails a slow machine first, and names none of them.
+describe('devSite', { timeout: 120_000 }, () => {
   it('serves a page', async () => {
     const dev = await start(site('dev-site'))
     expect(dev.url).toMatch(/^http:\/\/localhost:\d+\/$/)

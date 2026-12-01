@@ -342,7 +342,9 @@ describe.skipIf(!browserPath)('landing blocks in a real browser (C1, N1–N4, I1
     await send('Page.addScriptToEvaluateOnNewDocument', {
       source: `window.r = 'author-r'; window.s = 'author-s'; window.m = 1; window.__cls = 0; window.__pageErrors = []; window.addEventListener('error', (e) => window.__pageErrors.push(String(e.message))); new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) window.__cls += e.value }).observe({ type: 'layout-shift', buffered: true });`,
     })
-  }, 60_000)
+    // Six site builds, one per theme, then Chrome: 14 s alone, and past a
+    // minute beside the other packages' suites on a busy machine.
+  }, 240_000)
 
   afterAll(async () => {
     ws?.close()
