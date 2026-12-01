@@ -1026,7 +1026,15 @@ func (s *Store[T]) handleFileServe(app *warp.App, c *column) http.Handler {
 		defer content.Close()
 
 		h := w.Header()
-		h.Set("Cache-Control", "private, no-cache")
+		// The URL names the record and the field, not the file, so a cache
+		// asks again each time (the ETag answers 304): a file replaced is
+		// never served stale. Only a public field's may be kept by a shared
+		// cache.
+		if c.file.public {
+			h.Set("Cache-Control", "public, no-cache")
+		} else {
+			h.Set("Cache-Control", "private, no-cache")
+		}
 		h.Set("ETag", `"`+sum+`"`)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Content-Security-Policy", "sandbox")

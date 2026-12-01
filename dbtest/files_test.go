@@ -342,8 +342,14 @@ func TestFileReadFollowsTheRecord(t *testing.T) {
 			t.Fatalf("signed-out GET cover = %d, want 401", res.Status)
 		}
 		// Public field (badge) gives 200 to anyone, even signed out.
-		if res := anon.Get(prod.Badge.URL); res.Status != http.StatusOK {
+		res := anon.Get(prod.Badge.URL)
+		if res.Status != http.StatusOK {
 			t.Fatalf("signed-out GET public badge = %d, want 200", res.Status)
+		}
+		// A public file may be kept by a shared cache, and is checked by its
+		// ETag at every use: its URL names the record, not the file.
+		if got := res.Header.Get("Cache-Control"); got != "public, no-cache" {
+			t.Fatalf("a public file's Cache-Control = %q, want public, no-cache", got)
 		}
 		// Viewer cannot upload (requires products:create -> 403).
 		if res := uploadMultipart(t, viewer, "/api/files/file_products/cover", "v.png", "image/png", validPNG); res.Status != http.StatusForbidden {

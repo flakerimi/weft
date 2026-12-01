@@ -16,6 +16,8 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 - In `@weft/ui` and `weft gen`: `File` and `{ id: number } | null` input types, `format: 'image' | 'file'`, `accept`, `max`, `upload` and `api.<module>.uploads` in the generated client; `useFileFields()` and `uploadFile()` wiring `FileUpload` into `EntityDialog` and thumbnails/links into `DataTable`; `useLive()`, `useLiveSeries()` and `DataTable`'s `live` prop sharing one `EventSource` per page.
 - `weft scaffold`, the app template and `weft upgrade`: `image` and `file` fields (`:public`, `:required`, `:nullable`, `:max=`, `:accept=`), `live="<plural>"` on generated tables, `events.Module()`, `storage.Module()` and `live.Module()` in `templates/app` and `examples/shop`, and an upgrade note for 0.0.26 apps.
 - `warp/auth`: inviting an address retries on a transient database busy or deadlock error (`data.Busy`) across concurrent invitations on MySQL.
+- `weft scaffold`: a resource may be named as a module the app lists (`event`, whose module is then `eventsapp`: `api.eventsapp.list()`), and not `live` or `files`, whose routes are Warp's; an `image` or `file` field's story uploads a smallest file of the field's first type, and a field scaffold has no sample for is refused before anything is written. A `public` file is served `Cache-Control: public, no-cache`, any other `private, no-cache`.
+
 
 ## 0.0.27
 
