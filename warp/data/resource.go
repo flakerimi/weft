@@ -15,8 +15,18 @@ import (
 type ResourceOption func(*resourceConfig)
 
 type resourceConfig struct {
-	each []warp.RouteOption
-	per  []func(action string) []warp.RouteOption
+	each     []warp.RouteOption
+	per      []func(action string) []warp.RouteOption
+	byAction bool
+}
+
+// ByAction names the six routes by the action alone (list, all, show,
+// create, update, remove), as a resource whose path ends in its module's
+// name is named without it. It is for a module that keeps one resource under
+// another name than its own: weft scaffold writes it for events in the
+// module eventsapp, so the client reads api.eventsapp.list.
+func ByAction() ResourceOption {
+	return func(c *resourceConfig) { c.byAction = true }
 }
 
 // Each gives all six routes of a resource the options opts.
@@ -121,11 +131,8 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 		}
 	}
 	segment := path[strings.LastIndex(path, "/")+1:]
-	// A module named for its resource names its routes by the action alone:
-	// products in module products, and events in module eventsapp, the name
-	// weft scaffold gives a resource whose own name a module of Warp has.
 	name := func(action string) string {
-		if segment == app.Module() || segment+"app" == app.Module() {
+		if segment == app.Module() || cfg.byAction {
 			return action
 		}
 		return segment + "_" + action

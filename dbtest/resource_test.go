@@ -509,6 +509,19 @@ func TestResourceMistakes(t *testing.T) {
 		t.Errorf("two resources: %q, names %q", got, names)
 	}
 
+	// data.ByAction names a resource's routes by the action alone, whatever
+	// the module is called: only with it, never by the module's name.
+	got, routes = mistakes(func(app *warp.App) {
+		data.Resource(app, "/variants", data.NewStore[Product](data.For(app), "variants"), data.ByAction())
+	})
+	names = nil
+	for _, r := range routes {
+		names = append(names, r.Name)
+	}
+	if want := []string{"list", "all", "show", "create", "update", "remove"}; len(got) != 0 || !slices.Equal(names, want) {
+		t.Errorf("data.ByAction: %q, names %q, want %q", got, names, want)
+	}
+
 	// Twice on one last segment: one sentence of data's, and the first
 	// resource's routes alone.
 	for _, second := range []string{"/products", "/admin/products"} {

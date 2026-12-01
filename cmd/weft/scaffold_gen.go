@@ -13,6 +13,7 @@ import (
 type resource struct {
 	scaffoldSpec
 	Module       string            // the app's module path
+	TargetAPIs   map[string]string // a relation's target plural to its group in the client, when its module is named otherwise (events to eventsapp)
 	ModuleName   string            // the name of the resource's own module; the plural, or <plural>app when app/modules.go imports a package of that name
 	Type         string            // Product
 	API          string            // products, as weft gen names api.products
@@ -78,7 +79,7 @@ func (f scaffoldField) fileSample() (name, dataExpr string, size int, ok bool) {
 		return "sample.webp", "sampleWebP", 34, true
 	case kind == "application/pdf":
 		return "sample.pdf", "samplePDF", 306, true
-	case strings.HasPrefix(kind, "text/"):
+	case kind == "text/plain": // what the server sniffs any text as: text/csv has no sample
 		return "sample.txt", `[]byte("a")`, 1, true
 	}
 	return "", "", 0, false
@@ -128,10 +129,16 @@ func (r *resource) routes() ([]byte, error) {
 		b.WriteString(wrap("// ", fmt.Sprintf("Register adds the six routes of the %s, open to anyone, since app/modules.go lists no login module.", human(r.Plural))))
 	}
 	fmt.Fprintf(&b, "func (module) Register(app *warp.App) error {\n\tstore := data.NewStore[%s](data.For(app), %q)\n", r.Type, r.Plural)
+	// A module under another name than its resource's names its routes by
+	// the action alone, as one named for it does.
+	byAction := ""
+	if r.moduleName() != r.Plural {
+		byAction = ", data.ByAction()"
+	}
 	if r.Auth {
-		fmt.Fprintf(&b, "\tdata.Resource(app, %q, store, data.PerAction(auth.Per(%q)))\n", "/"+r.Plural, r.Plural)
+		fmt.Fprintf(&b, "\tdata.Resource(app, %q, store, data.PerAction(auth.Per(%q))%s)\n", "/"+r.Plural, r.Plural, byAction)
 	} else {
-		fmt.Fprintf(&b, "\tdata.Resource(app, %q, store)\n", "/"+r.Plural)
+		fmt.Fprintf(&b, "\tdata.Resource(app, %q, store%s)\n", "/"+r.Plural, byAction)
 	}
 	b.WriteString("\treturn nil\n}\n\n// Module returns the module, for app/modules.go to list.\nfunc Module() warp.Module { return module{} }\n")
 	return format.Source([]byte(b.String()))
@@ -214,7 +221,7 @@ func (r *resource) story() ([]byte, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "package %s_test\n\nimport (\n", pkg)
 	if usesFile {
-		b.WriteString("\t\"bytes\"\n\tmp \"mime/multipart\"\n")
+		fmt.Fprintf(&b, "\t\"bytes\"\n\t%s \"mime/multipart\"\n", r.multipartName())
 	}
 	b.WriteString("\t\"net/http\"\n")
 	if usesFile {
@@ -240,7 +247,7 @@ func (r *resource) story() ([]byte, error) {
 				fmt.Fprintf(&b, "// %s is a one-pixel image, or a one-page document, for the story's uploads.\nvar %s = []byte(%q)\n\n", v.name, v.name, v.lit)
 			}
 		}
-		b.WriteString("// upload sends one file to path as multipart/form-data and returns the pending data.File.\nfunc upload(t *testing.T, c *warptest.Client, path, name string, content []byte) data.File {\n\tt.Helper()\n\tvar buf bytes.Buffer\n\tmw := mp.NewWriter(&buf)\n\tpart, err := mw.CreateFormFile(\"file\", name)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := part.Write(content); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif err := mw.Close(); err != nil {\n\t\tt.Fatal(err)\n\t}\n\treq := httptest.NewRequest(http.MethodPost, \"http://warptest.local\"+path, &buf)\n\treq.Header.Set(\"Origin\", \"http://warptest.local\")\n\treq.Header.Set(\"Content-Type\", mw.FormDataContentType())\n\tvar out data.File\n\tc.Do(req).Want(http.StatusCreated).JSON(&out)\n\treturn out\n}\n\n")
+		b.WriteString(strings.Replace("// upload sends one file to path as multipart/form-data and returns the pending data.File.\nfunc upload(t *testing.T, c *warptest.Client, path, name string, content []byte) data.File {\n\tt.Helper()\n\tvar buf bytes.Buffer\n\tmw := MP.NewWriter(&buf)\n\tpart, err := mw.CreateFormFile(\"file\", name)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := part.Write(content); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif err := mw.Close(); err != nil {\n\t\tt.Fatal(err)\n\t}\n\treq := httptest.NewRequest(http.MethodPost, \"http://warptest.local\"+path, &buf)\n\treq.Header.Set(\"Origin\", \"http://warptest.local\")\n\treq.Header.Set(\"Content-Type\", mw.FormDataContentType())\n\tvar out data.File\n\tc.Do(req).Want(http.StatusCreated).JSON(&out)\n\treturn out\n}\n\n", "MP.", r.multipartName()+".", 1))
 	}
 	b.WriteString("// start starts the app's modules over a database file of the test's own.\nfunc start(t *testing.T) *warptest.Client {\n\tt.Helper()\n\treturn warptest.New(t, map[string]string{\n")
 	b.WriteString("\t\t\"DB_DRIVER\": \"sqlite\",\n\t\t\"DB_URL\": \"file:\" + filepath.Join(t.TempDir(), \"data\", \"test.db\"),\n")
@@ -586,8 +593,7 @@ func (r *resource) tableVue() string {
 			}
 		}
 		for _, target := range relTargets {
-			tAPI := camel(target)
-			fmt.Fprintf(&b, "  %sOptions.value = (await api.%s.all()).map((r) => ({ label: r.name, value: r.id }))\n", tAPI, tAPI)
+			fmt.Fprintf(&b, "  %sOptions.value = (await api.%s.all()).map((r) => ({ label: r.name, value: r.id }))\n", camel(target), r.apiOf(target))
 		}
 		if userField != nil {
 			b.WriteString("  me.value = visitor.id\n  canReadUsers.value = useSession().can('users:read')\n  usersOptions.value = canReadUsers.value ? await allUsers() : [{ label: visitor.name || visitor.email, value: visitor.id }]\n")
@@ -877,3 +883,21 @@ const (
 	sampleWebPLit = "RIFF\x1a\x00\x00\x00WEBPVP8L\r\x00\x00\x00/\x00\x00\x00\x10\a\x10\x11\x11\x88\x88\xfe\a\x00"
 	samplePDFLit  = "%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 1 1]>>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000054 00000 n \n0000000105 00000 n \ntrailer\n<</Size 4/Root 1 0 R>>\nstartxref\n166\n%%EOF\n"
 )
+
+// apiOf is the client's group of the resource kept in the table target: its
+// plural, or the name its module has in app/modules.go when that differs.
+func (r resource) apiOf(target string) string {
+	if a := r.TargetAPIs[target]; a != "" {
+		return a
+	}
+	return camel(target)
+}
+
+// multipartName is the name the story imports mime/multipart by: one that is
+// neither the resource's package nor a name the story declares.
+func (r resource) multipartName() string {
+	if r.Plural == "mp" {
+		return "mpart"
+	}
+	return "mp"
+}

@@ -963,6 +963,7 @@ func planScaffold(appDir string, s scaffoldSpec) (*scaffoldPlan, error) {
 		return nil, err
 	}
 	r.ModuleName = used
+	r.TargetAPIs = aliasedModules(src, module+"/app/")
 	r.API = camel(used) // weft gen names the client's group by the module
 	if err := checkRelationTargets(appDir, src, &s, r); err != nil {
 		return nil, err
@@ -1610,4 +1611,23 @@ func (tag reflectStructTag) Lookup(key string) (value string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// aliasedModules gives, for each package under prefix that app/modules.go
+// imports by another name than its own (events as eventsapp), its folder and
+// the client's group of that name. A relation to such a resource reads
+// api.eventsapp, as weft gen names the group by the module.
+func aliasedModules(src []byte, prefix string) map[string]string {
+	f, err := parser.ParseFile(token.NewFileSet(), "app/modules.go", src, parser.ImportsOnly)
+	if err != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, imp := range f.Imports {
+		p, _ := strconv.Unquote(imp.Path.Value)
+		if folder, ok := strings.CutPrefix(p, prefix); ok && imp.Name != nil && imp.Name.Name != folder {
+			out[folder] = camel(imp.Name.Name)
+		}
+	}
+	return out
 }

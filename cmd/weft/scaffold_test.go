@@ -313,6 +313,16 @@ func TestScaffoldDateAppBuilds(t *testing.T) {
 	if code, out, errs := scaffold(t, "bin", "title", "--plural", "storage"); code != 0 {
 		t.Fatalf("weft scaffold bin --plural storage: exit %d: %s%s", code, out, errs)
 	}
+	// A relation to it reads the client's group by the module's name.
+	if code, out, errs := scaffold(t, "ticket", "title:string:required", "event:belongs_to:nullable"); code != 0 {
+		t.Fatalf("weft scaffold ticket event:belongs_to: exit %d: %s%s", code, out, errs)
+	}
+	if table, _ := os.ReadFile(filepath.Join(app, "web", "components", "TicketsTable.vue")); !strings.Contains(string(table), "await api.eventsapp.all()") || strings.Contains(string(table), "api.events.") {
+		t.Errorf("TicketsTable.vue does not ask api.eventsapp for the events:\n%s", table)
+	}
+	if routes, _ := os.ReadFile(filepath.Join(app, "app", "events", "routes.go")); !strings.Contains(string(routes), `data.PerAction(auth.Per("events")), data.ByAction())`) || !strings.Contains(string(routes), `return "eventsapp"`) {
+		t.Errorf("app/events/routes.go is not the module eventsapp with data.ByAction():\n%s", routes)
+	}
 	modules, _ := os.ReadFile(filepath.Join(app, "app", "modules.go"))
 	for _, want := range []string{"eventsapp \"myapp/app/events\"", "eventsapp.Module(),", "storageapp \"myapp/app/storage\"", "storageapp.Module(),"} {
 		if !strings.Contains(string(modules), want) {
@@ -407,8 +417,12 @@ func TestScaffoldImageAndFileFields(t *testing.T) {
 	if code, out, errs := scaffold(t, "part", "title", "photo:file:accept=image/jpeg", "anim:file:accept=image/gif", "pic:file:accept=image/webp|image/png", "note:file:accept=text/plain:max=1B", "--plural", "multipart", "--api"); code != 0 {
 		t.Fatalf("weft scaffold part --plural multipart: exit %d: %s%s", code, out, errs)
 	}
+	// Nor does one named mp, which the import is named for otherwise.
+	if code, out, errs := scaffold(t, "piece", "name:string:required", "attachment:file", "--plural", "mp", "--api"); code != 0 {
+		t.Fatalf("weft scaffold piece --plural mp: exit %d: %s%s", code, out, errs)
+	}
 	test := goIn(t, app, "test", "-count=1", "-tags", "dev", "./...")
-	for _, want := range []string{"ok  \tmyapp/app/products", "ok  \tmyapp/app/multipart"} {
+	for _, want := range []string{"ok  \tmyapp/app/products", "ok  \tmyapp/app/multipart", "ok  \tmyapp/app/mp"} {
 		if !strings.Contains(test, want) {
 			t.Errorf("go test did not run the story (%s):\n%s", want, test)
 		}
@@ -422,6 +436,7 @@ func TestScaffoldImageAndFileFields(t *testing.T) {
 // smallest sample, is refused before anything is written.
 func TestScaffoldFileFieldsNeedASample(t *testing.T) {
 	for arg, want := range map[string]string{
+		"sheet:file:accept=text/csv":               `field "sheet" accepts text/csv, a type weft scaffold has no sample file of for the story test; scaffold it without accept= and add the tag in model.go, or write the model by hand.`,
 		"doc:file:accept=application/zip":          `field "doc" accepts application/zip, a type weft scaffold has no sample file of for the story test; scaffold it without accept= and add the tag in model.go, or write the model by hand.`,
 		"cover:image:max=10B":                      `field "cover" has max=10B, below the 67 B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.`,
 		"doc:file:accept=application/pdf:max=305B": `field "doc" has max=305B, below the 306 B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.`,
