@@ -8,6 +8,13 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+- The agent kit (0.5.0, phase 6), so an agent is told when it goes against one of Weft's rules:
+  - `@weft/eslint-plugin`: six lint rules over an app's `web/`, each with a message that names what to use instead: `weft/no-raw-control` (`<button>`, `<select>`, `<textarea>`, `<dialog>`, `<input>`), `no-ui-library`, `no-device-check`, `vapor-only`, `no-api-fetch` and `class-list`, a warning. An app from `weft create` has it, an `eslint.config.js` and a `lint` script; `weft upgrade` tells an older app the line to add.
+  - `weft check [--json] [path...]`: the lint rules, the type check and `go vet`, a finding a line; exit 0, 1 with an error, 2 when it could not check.
+  - `weft mcp`: the component catalogue and `weft check` as three tools (`catalog_list`, `catalog_get`, `check`) over the Model Context Protocol, revision 2026-07-28 and the handshake of the ones before; an app from `weft create` has the `.mcp.json` a client starts it from.
+
 ## 0.0.31
 
 - `DonutChart`: a press on a part's name beside the ring marks the part and says it, and a pointer over the name marks it, as on its slice; the names are 44 px tall on touch. A slice too thin to press can now be chosen by touch.

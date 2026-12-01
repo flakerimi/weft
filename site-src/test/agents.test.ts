@@ -187,7 +187,9 @@ describe('index.md', () => {
     expect(step).toContain(`${SITE}/docs/coming-next`)
     // The template has the database and the login since W5.
     expect(step).not.toContain('The app template has no database')
-    expect(step).toContain(`- The commands ${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}.`)
+    // One command left is said as one: "The command `weft deploy`."
+    expect(listed.length).toBeGreaterThan(0)
+    expect(step).toContain(listed.length === 1 ? `- The command ${listed[0]}.` : `- The commands ${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}.`)
     for (const c of listed) expect(commands, c).not.toContain(c.replace(/`/g, '').split(' ')[1])
     const names = new Set(catalog.components.map((c) => c.name))
     for (const n of NOT_YET) {

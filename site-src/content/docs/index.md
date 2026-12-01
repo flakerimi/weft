@@ -34,6 +34,7 @@ Then read the guides as you need them:
 - [Data](guides/data.md): records in SQLite, PostgreSQL or MySQL, their relations, and the routes of a resource.
 - [Login](guides/login.md): the owner, sessions, roles, API keys, and who is signed in, in Vue.
 - [Accounts](guides/accounts.md): invitations, sign-up and password reset.
+- [Working with an agent](guides/agents.md): the lint rules, `weft check` and `weft mcp`.
 - [Mail](guides/mail.md): printed to the log, or sent over SMTP.
 - [Middleware](guides/middleware.md): security headers, a request log and a rate limit.
 - [Files](guides/files.md): images and files on records, uploaded to `/api/files/` and drawn with `FileUpload`.

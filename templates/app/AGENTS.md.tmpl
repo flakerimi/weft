@@ -14,6 +14,7 @@ weft routes     # every route, with its module, name and permission
 weft db         # show how the database differs from the app's records
 weft upgrade    # move the app to the Weft version of the weft you run
 weft catalog    # the components; weft catalog <Name> for one, --find <word> to search
+weft check      # Weft's lint rules, the type check and go vet
 go test ./...   # the Go tests; in a fresh clone, run weft unpack first
 pnpm lint       # Weft's lint rules over web/; each finding names what to use instead
 pnpm typecheck  # check the Vue files
@@ -33,6 +34,7 @@ Until the first `weft build`, `web/dist` holds only an empty marker (`weft creat
 | `app/modules.go` | The one list of the app's modules: `middleware`, `data`, `mail`, `events`, `storage`, `auth`, `live`, `hello` |
 | `app/<name>/routes.go` | One module: its routes, under `/api` |
 | `.env`, `.env.sample` | The settings: the port, the database, `AUTH_SECRET` and `AUTH_OWNER_EMAIL`, and the login's, mail's, middleware's, storage's and live's, commented with their defaults; `.env` is not committed, `.env.sample` is and says what each one is |
+| `eslint.config.js`, `.mcp.json` | Weft's lint rules for your editor and `weft check`, and the MCP server (`weft mcp`) a client such as Claude Code starts |
 | `data/` | The SQLite database and uploaded files, not committed |
 | `web/pages/` | One page per `.vue` file; its path is the route. `login.vue` signs in, `setup.vue` sets the owner's password, `register.vue` and `forgot.vue` ask for a mailed link, `password.vue` sets a password from one, `account.vue` is the signed-in user's own, `users.vue` lists users and invitations |
 | `web/components/` | Your components; an island is one used with `Island` |

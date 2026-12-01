@@ -10,11 +10,9 @@ Check here whether something you want is built yet: this is what Weft's design p
 
 | Command | What it will do | Phase |
 | --- | --- | --- |
-| `weft check` | Run Weft's lint rules and type checks | 6 |
-| `weft mcp` | Serve the catalogue and `check` to agents over MCP | 6 |
 | `weft deploy` | Publish an app | 6b |
 
-The commands that make, run, build and upgrade an app, `weft scaffold`, `weft gen`, `weft routes`, `weft db`, and `weft catalog`, which prints the component catalogue, work today: see the [CLI reference](reference/cli.md).
+The commands that make, run, build and upgrade an app, `weft scaffold`, `weft gen`, `weft routes`, `weft db`, `weft catalog`, which prints the component catalogue, and `weft check` and `weft mcp` ([Working with an agent](guides/agents.md)) work today: see the [CLI reference](reference/cli.md).
 
 ## App routes
 
@@ -71,7 +69,10 @@ The Warp design gives these no phase.
 
 ## The agent kit
 
-Lint rules (`@weft/eslint-plugin`) that flag a raw `<button>` where a Weft component exists, `weft check` to run them, and `weft mcp`. Phase 6.
+The lint rules (`@weft/eslint-plugin`), `weft check` and `weft mcp` work today ([Working with an agent](guides/agents.md)). Not yet, phase 6b:
+
+- a budget per page (JavaScript bytes, total bytes, image size) that `weft check` holds a build to;
+- what a running app has on screen (input, surface, theme, each component's width class) through `weft mcp`.
 
 ## Site features
 

@@ -126,7 +126,8 @@ What a newcomer meets first works, on every platform.
 - App routes (Weft phase 4c): a client-side router and `layouts/`, for an app
   whose pages switch without loading a document.
 - The agent kit (Weft phase 6): `@weft/eslint-plugin`, `weft check` and
-  `weft mcp`, so an agent is told when it writes markup Weft has a component for.
+  `weft mcp`, so an agent is told when it writes markup Weft has a component for
+  (done; the page budgets of `weft check` moved to phase 6b).
 
 ### 0.6.0: the rest of the modules (W7) and site features (6b)
 

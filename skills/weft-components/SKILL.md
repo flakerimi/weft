@@ -23,6 +23,8 @@ Names match without regard to case or hyphens (`date-picker`), and an unknown na
 
 Without `weft`, fetch one entry, such as `https://weft.base.al/components/date-picker.json` for `DatePicker`; `https://weft.base.al/catalog.json` has all of them. In the Weft repository the catalogue is `catalog/components.json`, generated: never edit it. Examples live in `packages/ui/examples/<Name>/`, and docs in `packages/ui/src/<group>/<Name>.docs.md`.
 
+After writing markup, run `weft check` in the app: each finding names what to use instead (`weft check <file>` for one file).
+
 ## Choose by `use` and `avoid`
 
 Always read `avoid`: it names the component to use instead. The choices most often got wrong:
