@@ -36,4 +36,10 @@ export const synthwave: Theme = {
   space: { 1: 4, 2: 8, 3: 12, 4: 16, 6: 24, 8: 32 },
   motion: { control: 150, layout: 220, dialog: 260, toast: 4000 },
   ease: { standard: [0.2, 0, 0, 1], emphasized: [0.3, 0, 0, 1] },
+  // Series colours, checked in test/chart.test.ts: 3:1 on every ground, apart
+  // from each other, and neighbours apart under red-green colour blindness.
+  chart: {
+    light: ['#A3127F', '#918E16', '#1392D4', '#4646CB', '#964101', '#E24484'],
+    dark: ['#E05EC6', '#37BC40', '#6594FA', '#88851C', '#00A19D', '#EC5022'],
+  },
 }

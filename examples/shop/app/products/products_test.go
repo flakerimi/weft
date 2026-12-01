@@ -1,6 +1,8 @@
 package products_test
 
 import (
+	"bytes"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -27,6 +29,7 @@ func shop(t *testing.T) *warptest.Client {
 	return warptest.New(t, map[string]string{
 		"DB_DRIVER":        "sqlite",
 		"DB_URL":           "file:" + filepath.Join(t.TempDir(), "data", "shop.db"),
+		"STORAGE_DIR":      filepath.Join(t.TempDir(), "data", "files"),
 		"AUTH_SECRET":      "a secret for tests that is long enough to sign",
 		"AUTH_OWNER_EMAIL": "owner@example.com",
 		"APP_URL":          "https://shop.example.com",
@@ -105,6 +108,38 @@ func TestStory(t *testing.T) {
 		t.Errorf("GET after the PATCH = %+v", shown)
 	}
 
+	// Upload a 1x1 PNG and attach it to Lamp; the owner reads its URL, and a
+	// visitor with no session gets 401.
+	samplePNG := []byte{
+		0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+		0x00, 0x00, 0x00, 0x0a, 'I', 'D', 'A', 'T', 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4,
+		0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,
+	}
+	var upBuf bytes.Buffer
+	mw := multipart.NewWriter(&upBuf)
+	part, err := mw.CreateFormFile("file", "lamp.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(samplePNG); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upReq := httptest.NewRequest(http.MethodPost, "http://warptest.local/api/files/products/image", &upBuf)
+	upReq.Header.Set("Origin", "http://warptest.local")
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	var uploaded data.File
+	c.Do(upReq).Want(http.StatusCreated).JSON(&uploaded)
+	c.Patch("/api/products/"+id(lamp), map[string]any{"image": map[string]any{"id": uploaded.ID}}).Want(http.StatusOK).JSON(&changed)
+	if changed.Image == nil || changed.Image.ID != uploaded.ID || changed.Image.URL == "" {
+		t.Fatalf("PATCH image answered %+v, want id %d with a URL", changed, uploaded.ID)
+	}
+	c.Get(changed.Image.URL).Want(http.StatusOK)
+
 	// A name another product has is a 422 on name, made or changed.
 	if e := c.Post("/api/products", map[string]any{"name": "Lamp", "price": 1, "status": "draft"}).Want(http.StatusUnprocessableEntity).Error(); e.Fields["name"] != "This is already taken." {
 		t.Errorf("a second Lamp: %+v", e)
@@ -129,6 +164,7 @@ func TestStory(t *testing.T) {
 	for name, r := range map[string]*warptest.Response{
 		"list":   anon.Get("/api/products"),
 		"show":   anon.Get("/api/products/" + id(lamp)),
+		"image":  anon.Get(changed.Image.URL),
 		"create": anon.Post("/api/products", map[string]any{"name": "Stool", "price": 9, "status": "live"}),
 		"update": anon.Patch("/api/products/"+id(lamp), map[string]any{"price": 1}),
 		"remove": anon.Delete("/api/products/" + id(lamp)),

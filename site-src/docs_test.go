@@ -181,7 +181,7 @@ func TestDocsCoverAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	guides := ""
-	for _, guide := range []string{"login", "accounts", "mail", "middleware"} {
+	for _, guide := range []string{"login", "accounts", "mail", "middleware", "files", "live"} {
 		b, err := os.ReadFile("content/docs/guides/" + guide + ".md")
 		if err != nil {
 			t.Errorf("content/docs/guides/%s.md is missing (%v); write that guide", guide, err)
@@ -201,7 +201,7 @@ func TestDocsCoverAccounts(t *testing.T) {
 		if !strings.HasPrefix(line, "| ") && !strings.HasPrefix(line, "- ") {
 			continue
 		}
-		for _, built := range []string{"egistration", "nvitation", "eset", "roles", "Roles", "session table", "sessions in a table", "`useSession", "`perm`", "route guard", "rate limit", "Rate limit", "date field", "Date field", "`mail`", "`middleware`", "API key"} {
+		for _, built := range []string{"egistration", "nvitation", "eset", "roles", "Roles", "session table", "sessions in a table", "`useSession", "`perm`", "route guard", "rate limit", "Rate limit", "date field", "Date field", "`mail`", "`middleware`", "API key", "`storage`", "`events`", "`live`", "`useLive`", "`useLiveSeries`"} {
 			if strings.Contains(line, built) {
 				t.Errorf("content/docs/coming-next.md lists %q as not built: %q; 0.2.0 built it, so say so or take it out", built, line)
 			}

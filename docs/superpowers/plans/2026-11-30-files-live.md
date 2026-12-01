@@ -212,7 +212,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
     - 503 past the stream cap.
 
     Otherwise it streams `text/event-stream`:
-    - `retry: 3000` first;
+    - `retry: 3000`, `id: <boot>-<n>` and `event: ready` with `data: {}` first, so script reads the accepted cursor before any business event;
     - each event as `id: <ID>`, `event: <Name>` and `data: <json>`;
     - `: ping` every 25 s;
     - one `event: reset` with `data: {}` when `last` is outside the ring.
@@ -348,7 +348,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 ### Task 7: Charts I: `Sparkline`, `LineChart`, `AreaChart`
 
 **Files:**
-- Create: `packages/ui/src/charts/chart.ts` (scales, ticks, the data table each chart carries), `Sparkline.vue`, `LineChart.vue` and `AreaChart.vue` with their `.docs.md` files and `examples/<Name>/` (each: `basic.vue`, plus one `live.vue` using `useLiveSeries` against a stub), and `charts.css`. Add `--weft-chart-1` to `--weft-chart-6` to every theme in `@weft/themes`.
+- Create: `packages/ui/src/charts/chart.ts` (scales, ticks, the data table each chart carries), `Sparkline.vue`, `LineChart.vue` and `AreaChart.vue` with their `.docs.md` files and `examples/<Name>/` (each: `basic.vue`, plus one `live.vue` fed by a timer in `useLiveSeries`'s `{ t, v }` shape, its comment and docs showing the real call. Call, Fable, 2026-12-01: the gallery has no `/api/live`, and a stream per visitor on the public site is not worth it; `useLiveSeries` with a chart is proved against a real server by the shop's `SalesChart` in Task 9's browser test.), and `charts.css`. Add `--weft-chart-1` to `--weft-chart-6` to every theme in `@weft/themes`.
 - Test: `packages/ui/test/charts/*.test.ts`
 
 **Interfaces:**
@@ -409,7 +409,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 - Modify:
   - `cmd/weft/scaffold.go` (remove `image` and `file` from `futureTypes`; `cover:image` and `cv:file`, with `:public`), `scaffold_gen.go` (the model field, the story test uploading a 1×1 PNG, and the pages' table and dialog), and the generated table's `live="<plural>"`;
   - `templates/app/app/modules.go.tmpl` (Call 10), its `.env.sample` (the settings, commented);
-  - `examples/shop` (a product `image`, the products table live, a `SalesChart` on a page with `useLiveSeries`);
+  - `examples/shop` (a product `image`, the products table live, a chart on a page with `useLiveSeries`: `ProductsActivity`, a `Sparkline` of the changes to the products as they come. Call, Fable, 2026-12-02: the shop has no sales to chart, so it is named for what it draws);
   - the docs: new guides `files.md` and `live.md`, the charts in the gallery, `reference/cli.md` and `scaffold.md`, `coming-next.md`, the `weft-go` and `weft-site` skills, the template's `AGENTS.md`, root `AGENTS.md` and the CHANGELOG's Unreleased section;
   - `cmd/weft/upgrade.go`: a 0.0.26 app is told to list `events.Module()`, `storage.Module()` and `live.Module()` if it wants them. It is told, never edited.
 - Test: `cmd/weft/scaffold_test.go`, `cmd/weft/testdata/scaffold-browser.mjs`, `examples/shop/test/browser.mjs`, `site-src/docs_test.go`

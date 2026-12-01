@@ -16,4 +16,6 @@ type Product struct {
 	Sale *float64 `json:"sale" warp:"min=0"`
 	// Status is draft or live, and filtered on.
 	Status string `json:"status" warp:"required,enum=draft|live" data:"filter"`
+	// Image is the product's picture, up to 5 MB, or none (null).
+	Image *data.File `json:"image" data:"image,max=5MB"`
 }

@@ -1,0 +1,21 @@
+// @vitest-environment node
+// What the charts' stylesheet must hold for layout a DOM test cannot see:
+// no layout runs there, so these rules are read from the file.
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../src/styles/chart.css'), 'utf8')
+
+describe('chart.css', () => {
+  it('lets a pointer through the line in the middle of a donut to the ring under it', () => {
+    expect(css).toMatch(/\.weft-donut__total \{[^}]*pointer-events: none/)
+  })
+
+  it('keeps room for horizontal bars beside a long category name', () => {
+    // The names take at most two fifths of the chart, wrap to two lines, and are cut after.
+    expect(css).toMatch(/\.weft-bars \.weft-chart__body \{[^}]*grid-template-columns: fit-content\(40%\) minmax\(0, 1fr\)/)
+    expect(css).toMatch(/\.weft-bars__names span \{[^}]*-webkit-line-clamp: 2/)
+  })
+})

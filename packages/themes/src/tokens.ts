@@ -24,6 +24,8 @@ export const tints = { soft: 14, softHover: 22, quiet: 10 } as const
 export type ColorKey = (typeof colorKeys)[number]
 export type ColorSet = Record<ColorKey, string>
 export type Curve = [number, number, number, number]
+/** Six #RRGGBB colours, a chart's series in order. */
+export type ChartColors = [string, string, string, string, string, string]
 
 export interface Theme {
   name: string
@@ -62,4 +64,12 @@ export interface Theme {
   /** ms: transitions, and `toast`, how long a toast stays before it leaves on its own (an interaction delay, kept under reduced motion). */
   motion: { control: number; layout: number; dialog: number; toast: number }
   ease: { standard: Curve; emphasized: Curve }
+  /**
+   * The series colours of a chart, in order, as `--weft-chart-1` to `-6`, for
+   * each scheme. Each reaches 3:1 on bg, surface and surface-raised (WCAG
+   * 1.4.11), or the build refuses. They are ordered so that neighbours stay
+   * apart under red-green colour blindness: test/chart.test.ts holds the
+   * checks, and a theme's colours were picked to pass them.
+   */
+  chart: { light: ChartColors; dark: ChartColors }
 }

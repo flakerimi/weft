@@ -237,6 +237,96 @@ func TestGenerateEdges(t *testing.T) {
 	}
 }
 
+func TestGenerateFiles(t *testing.T) {
+	tsc := repoTool(t, "tsc")
+	d := description{
+		Routes: []routeInfo{
+			{
+				Module:  "products",
+				Name:    "create",
+				Method:  "POST",
+				Path:    "/api/products",
+				Typed:   true,
+				Body:    "ProductInput",
+				Output:  &outputInfo{TS: "Product"},
+				Uploads: map[string]string{"cover": "/api/files/products/cover", "manual": "/api/files/products/manual"},
+			},
+			{
+				Module:     "products",
+				Name:       "update",
+				Method:     "PATCH",
+				Path:       "/api/products/{id}",
+				Typed:      true,
+				PathParams: []paramInfo{{Name: "id", TS: "number"}},
+				Body:       "ProductInput",
+				Partial:    true,
+				Output:     &outputInfo{TS: "Product"},
+				Uploads:    map[string]string{"cover": "/api/files/products/cover", "manual": "/api/files/products/manual"},
+			},
+		},
+		Types: []typeInfo{
+			{
+				Name: "File",
+				Go:   "github.com/flakerimi/weft/warp/data.File",
+				Fields: []fieldInfo{
+					{Name: "id", TS: "number"},
+					{Name: "name", TS: "string"},
+					{Name: "type", TS: "string"},
+					{Name: "size", TS: "number"},
+					{Name: "url", TS: "string", Optional: true},
+				},
+			},
+			{
+				Name: "Product",
+				Go:   "example.com/shop.Product",
+				Fields: []fieldInfo{
+					{Name: "id", TS: "number", Readonly: true},
+					{Name: "name", TS: "string", Rules: []ruleInfo{{Name: "required"}}},
+					{Name: "cover", TS: "File | null", Optional: true, Format: "image", Accept: "image/png,image/jpeg", Max: 5242880, Upload: "/api/files/products/cover"},
+					{Name: "manual", TS: "File | null", Optional: true, Format: "file", Accept: "application/pdf", Max: 10485760, Upload: "/api/files/products/manual"},
+				},
+			},
+			{
+				Name: "ProductInput",
+				Go:   "example.com/shop.Product",
+				Fields: []fieldInfo{
+					{Name: "name", TS: "string", Rules: []ruleInfo{{Name: "required"}}},
+					{Name: "cover", TS: "File | null", Optional: true, Format: "image", Accept: "image/png,image/jpeg", Max: 5242880, Upload: "/api/files/products/cover"},
+					{Name: "manual", TS: "File | null", Optional: true, Format: "file", Accept: "application/pdf", Max: 10485760, Upload: "/api/files/products/manual"},
+				},
+			},
+		},
+	}
+	got := mustGenerate(t, d)
+	for _, want := range []string{
+		"export interface File {\n  id: number\n  name: string\n  type: string\n  size: number\n  url?: string\n}\n",
+		"    cover: { kind: 'object', format: 'image', accept: 'image/png,image/jpeg', max: 5242880, upload: '/api/files/products/cover', nullable: true },\n",
+		"    manual: { kind: 'object', format: 'file', accept: 'application/pdf', max: 10485760, upload: '/api/files/products/manual', nullable: true },\n",
+		"    uploads: { cover: '/api/files/products/cover', manual: '/api/files/products/manual' },\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the output has no\n%s\nin\n%s", want, got)
+		}
+	}
+	schemaTS, err := os.ReadFile(filepath.Join("..", "..", "packages", "ui", "src", "forms", "schema.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decls := fieldRuleRe.FindAllString(string(schemaTS), -1)
+	use := `import { api, schema, type Product, type ProductInput } from './api.ts'
+import type { FieldSchema } from './rules.ts'
+
+export const productSchema: FieldSchema<Extract<keyof ProductInput, string>> = schema.ProductInput
+
+export async function run(): Promise<void> {
+  const created: Product = await api.products.create({ name: 'Lamp', cover: { id: 12 }, manual: null })
+  const updated: Product = await api.products.update(created.id, { cover: null })
+  console.log(updated.cover?.url, api.products.uploads.cover)
+}
+`
+	tscCheck(t, tsc, map[string]string{"api.ts": got, "rules.ts": strings.Join(decls, ""), "use.ts": use}, "api.ts", "use.ts")
+}
+
 // parseDescription takes what an app prints and refuses anything else.
 func TestParseDescription(t *testing.T) {
 	for _, bad := range []string{"", "hello\n", "{}", `{"routes": []} trailing`, "[]"} {
@@ -856,6 +946,7 @@ func TestGenInApp(t *testing.T) {
 		"GET     /api/auth/keys                 auth    keys               -\n" +
 		"POST    /api/auth/keys                 auth    create_key         -\n" +
 		"DELETE  /api/auth/keys/{id}            auth    remove_key         -\n" +
+		"GET     /api/live                      live    stream             -\n" +
 		"GET     /api/hello                     hello   hello              -\n"
 	if code != 0 || out != want {
 		t.Errorf("weft routes: exit %d, stdout %q, stderr %q, want %q", code, out, errs, want)

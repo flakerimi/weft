@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/flakerimi/weft/internal/datahook"
 )
 
 // plan is how a typed route fills its input type: made once, when the route
@@ -911,17 +913,57 @@ func (p *plan) bodyError(data []byte, err error) error {
 			return p.refused(data)
 		}
 		if te.Field != "" {
+			if fileField := p.fileFieldOf(te.Field); fileField != "" {
+				return Invalid(map[string]string{fileField: "Upload the file again."})
+			}
 			return wrongType(map[string]string{fieldPath(p.view, te.Field): sendWhat(te.Type)})
 		}
 		return BadRequest(notJSON)
 	}
 	if name, ok := unknownField(err); ok {
+		if _, topUnk := unknownField(decodeStrict(data, reflect.New(p.raw).Interface())); !topUnk {
+			if fileField := p.fileFieldWithInvalidValue(data); fileField != "" {
+				return Invalid(map[string]string{fileField: "Upload the file again."})
+			}
+		}
 		return unknown(name)
 	}
 	if se := (*json.SyntaxError)(nil); errors.As(err, &se) {
 		return BadRequest(notJSON)
 	}
 	return p.refused(data)
+}
+
+func (p *plan) fileFieldOf(field string) string {
+	seg, _, _ := strings.Cut(field, ".")
+	ft := fieldByJSONKey(p.view, seg)
+	if datahook.IsFileType(ft) {
+		return fieldPath(p.view, seg)
+	}
+	return ""
+}
+
+func (p *plan) fileFieldWithInvalidValue(data []byte) string {
+	rawVal := reflect.New(p.raw)
+	if decodeStrict(data, rawVal.Interface()) != nil {
+		return ""
+	}
+	for i := range p.view.NumField() {
+		vf := p.view.Field(i)
+		if !datahook.IsFileType(vf.Type) {
+			continue
+		}
+		rawBytes := rawVal.Elem().Field(i).Bytes()
+		if len(rawBytes) == 0 {
+			continue
+		}
+		holder := reflect.New(vf.Type)
+		if decodeStrict(rawBytes, holder.Interface()) != nil {
+			key, _, _ := jsonTagOf(vf)
+			return key
+		}
+	}
+	return ""
 }
 
 // refused is the answer to a body a field's own decoder refused: that field,

@@ -166,6 +166,14 @@ func diffMissingDatabase(tables []*table, migrations []Migration) []Difference {
 			Model:    "migration",
 		})
 	}
+	if tablesHaveFiles(tables) {
+		diffs = append(diffs, Difference{
+			Table:    filesTable,
+			Item:     "table",
+			Database: "missing",
+			Model:    "table",
+		})
+	}
 	for _, t := range tables {
 		diffs = append(diffs, Difference{
 			Table:    t.name,
@@ -296,7 +304,21 @@ func diffDatabase(ctx context.Context, q querier, d dialect, tables []*table, mi
 		}
 	}
 
-	// 2. Compare each store's table, columns, collation, deleted_flag, unique indexes, and foreign keys.
+	// 2. Compare _warp_files if any model has a *data.File field, then each store's table, columns, collation, deleted_flag, unique indexes, and foreign keys.
+	if tablesHaveFiles(tables) {
+		haveFiles, err := d.columns(ctx, q, filesTable)
+		if err != nil {
+			return nil, err
+		}
+		if len(haveFiles) == 0 {
+			diffs = append(diffs, Difference{
+				Table:    filesTable,
+				Item:     "table",
+				Database: "missing",
+				Model:    "table",
+			})
+		}
+	}
 	for _, t := range tables {
 		have, err := d.columns(ctx, q, t.name)
 		if err != nil {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/flakerimi/weft/internal/datahook"
 )
 
 // Description is what an app says of itself: every route, and every struct
@@ -34,18 +36,19 @@ type Description struct {
 // a nested object that is sent is checked whole. Output is nil when the
 // route answers None (with 204) and for Handle.
 type RouteInfo struct {
-	Module     string      `json:"module"`
-	Name       string      `json:"name"`
-	Method     string      `json:"method"`
-	Path       string      `json:"path"` // with /api in front, as registered: /api/products/{id}
-	Status     int         `json:"status"`
-	Permission string      `json:"permission"`
-	Typed      bool        `json:"typed"`
-	PathParams []ParamInfo `json:"path_params"`
-	Query      []ParamInfo `json:"query"`
-	Body       string      `json:"body"`
-	Partial    bool        `json:"partial"`
-	Output     *OutputInfo `json:"output"`
+	Module     string            `json:"module"`
+	Name       string            `json:"name"`
+	Method     string            `json:"method"`
+	Path       string            `json:"path"` // with /api in front, as registered: /api/products/{id}
+	Status     int               `json:"status"`
+	Permission string            `json:"permission"`
+	Typed      bool              `json:"typed"`
+	PathParams []ParamInfo       `json:"path_params"`
+	Query      []ParamInfo       `json:"query"`
+	Body       string            `json:"body"`
+	Partial    bool              `json:"partial"`
+	Output     *OutputInfo       `json:"output"`
+	Uploads    map[string]string `json:"uploads,omitempty"`
 }
 
 // ParamInfo describes a path parameter or a query field. Name is its key in
@@ -84,9 +87,10 @@ type TypeInfo struct {
 
 // FieldInfo describes one field of a type: its JSON name, its TypeScript
 // type, whether it is optional, whether it is readonly (answered and never
-// read), its rules as its warp tag has them, and for a time its format:
-// "datetime" for a time.Time or *time.Time, "date" for one with the rule
-// date, absent for any other field. Optional means the field may
+// read), its rules as its warp tag has them, for a time or file its format
+// ("datetime" or "date" for time.Time; "image" or "file" for *data.File),
+// and for a *data.File field its accepted MIME types, max size in bytes, and
+// upload route path. Optional means the field may
 // be absent or, for a pointer, null: it is a pointer, or its json tag has
 // omitempty or omitzero (on a type's own entry, which is what is answered;
 // not on its Input twin, since those options never change what is read).
@@ -98,6 +102,9 @@ type FieldInfo struct {
 	Readonly bool       `json:"readonly"`
 	Rules    []RuleInfo `json:"rules"`
 	Format   string     `json:"format,omitempty"`
+	Accept   string     `json:"accept,omitempty"`
+	Max      int64      `json:"max,omitempty"`
+	Upload   string     `json:"upload,omitempty"`
 }
 
 // RuleInfo is one rule of a warp tag: its name and what follows its =, as
@@ -122,7 +129,7 @@ func (a *App) Describe() (Description, error) {
 	registered := slices.Clone(a.mistakes)
 	a.mu.Unlock()
 
-	d := &describer{fields: map[reflect.Type][]descField{}, read: map[reflect.Type]bool{}, half: map[reflect.Type]bool{}, registered: registered}
+	d := &describer{app: a, fields: map[reflect.Type][]descField{}, read: map[reflect.Type]bool{}, half: map[reflect.Type]bool{}, registered: registered}
 	for _, p := range plans {
 		if p != nil && p.bodyType != nil {
 			d.markRead(p.bodyType)
@@ -161,6 +168,9 @@ func (a *App) Describe() (Description, error) {
 				d.use(t, at, at+" answers", "give the route another output")
 				d.unaddressed(rt.Out, true, nil, at+" answers", map[unaddressedKey]bool{})
 				info.Output = &OutputInfo{TS: d.ts(t, nil), List: list}
+			}
+			if uploads := datahook.RouteUploads(a, rt.Method, rt.Path); len(uploads) > 0 {
+				info.Uploads = uploads
 			}
 		}
 		out.Routes = append(out.Routes, info)
@@ -218,6 +228,7 @@ func (a *App) Describe() (Description, error) {
 
 // describer collects the struct types a description reaches, each once.
 type describer struct {
+	app      *App
 	types    []reflect.Type // in order of first use
 	fields   map[reflect.Type][]descField
 	read     map[reflect.Type]bool // the types a body is read into, at any depth
@@ -250,6 +261,10 @@ type descField struct {
 	omits       bool
 	quoted      bool
 	rules       []RuleInfo
+	format      string
+	accept      string
+	maxBytes    int64
+	upload      string
 }
 
 // markRead marks the struct type a value of type t holds as one a body is
@@ -261,7 +276,7 @@ func (d *describer) markRead(t reflect.Type) {
 		return
 	}
 	d.read[t] = true
-	for _, f := range readFields(t) {
+	for _, f := range readFields(d.app, t) {
 		if !f.readonly {
 			d.markRead(f.typ)
 		}
@@ -309,9 +324,9 @@ func (d *describer) use(t reflect.Type, route, where, fix string) {
 		}
 		var fields []descField
 		if d.read[t] {
-			fields = readFields(t)
+			fields = readFields(d.app, t)
 		} else {
-			fields = jsonFields(t)
+			fields = jsonFields(d.app, t)
 		}
 		d.fields[t] = fields
 		d.types = append(d.types, t)
@@ -381,7 +396,7 @@ func (d *describer) unaddressed(t reflect.Type, addr bool, held reflect.Type, wh
 		if t == timeType {
 			return
 		}
-		for _, f := range jsonFields(t) {
+		for _, f := range jsonFields(d.app, t) {
 			d.unaddressed(f.typ, addr, held, where, seen)
 		}
 	}
@@ -427,9 +442,14 @@ func (d *describer) twins() map[reflect.Type]bool {
 // what the server writes, never what it reads, so on a twin only a pointer
 // is optional.
 func (d *describer) fieldInfo(f descField, twin map[reflect.Type]bool, input bool) FieldInfo {
+	format := f.format
+	if format == "" {
+		format = timeFormat(f.typ, f.rules)
+	}
 	return FieldInfo{
 		Name: f.key, TS: d.ts(f.typ, twin), Optional: f.typ.Kind() == reflect.Pointer || f.omits && !input,
-		Readonly: f.readonly, Rules: f.rules, Format: timeFormat(f.typ, f.rules),
+		Readonly: f.readonly, Rules: f.rules, Format: format,
+		Accept: f.accept, Max: f.maxBytes, Upload: f.upload,
 	}
 }
 
@@ -622,7 +642,7 @@ func indexKey(index []int) string { return fmt.Sprint(index) }
 // have a json name the binder takes, readonly ones included. Registration
 // has refused any other field of such a type, so these are what the plan's
 // view holds, with the readonly fields beside them.
-func readFields(t reflect.Type) []descField {
+func readFields(app *App, t reflect.Type) []descField {
 	inner, _ := inputFields(t, nil)
 	rules := rulesOf(t)
 	fields := []descField{}
@@ -631,11 +651,15 @@ func readFields(t reflect.Type) []descField {
 		if !ok || !validJSONName(key) {
 			continue
 		}
-		fields = append(fields, descField{
+		df := descField{
 			key: key, goName: f.Name, typ: f.Type, index: f.index, readonly: isReadonly(f.StructField),
 			omits: hasJSONOption(opts, "omitempty") || hasJSONOption(opts, "omitzero"), quoted: hasJSONOption(opts, "string"),
 			rules: rulesFor(rules, f.index),
-		})
+		}
+		if format, accept, maxB, upload, isFile := datahook.DescribeFileField(app, t, f.StructField); isFile {
+			df.format, df.accept, df.maxBytes, df.upload = format, accept, maxB, upload
+		}
+		fields = append(fields, df)
 	}
 	return fields
 }
@@ -658,7 +682,7 @@ func rulesFor(rules map[string][]RuleInfo, index []int) []RuleInfo {
 // what a readonly field holds. Nothing checked such a type at registration,
 // so its fields are found as encoding/json finds them; a type a body is read
 // into has its fields from readFields, the binder's own list.
-func jsonFields(t reflect.Type) []descField {
+func jsonFields(app *App, t reflect.Type) []descField {
 	type candidate struct {
 		descField
 		depth  int
@@ -705,10 +729,14 @@ func jsonFields(t reflect.Type) []descField {
 				}
 				key = f.Name
 			}
-			all = append(all, candidate{descField{
+			df := descField{
 				key: key, goName: f.Name, typ: f.Type, index: index, readonly: isReadonly(f),
 				omits: viaPointer || hasJSONOption(opts, "omitempty") || hasJSONOption(opts, "omitzero"), quoted: hasJSONOption(opts, "string"),
-			}, depth, tagged})
+			}
+			if format, accept, maxB, upload, isFile := datahook.DescribeFileField(app, t, f); isFile {
+				df.format, df.accept, df.maxBytes, df.upload = format, accept, maxB, upload
+			}
+			all = append(all, candidate{df, depth, tagged})
 		}
 	}
 	walk(t, nil, 0, false)

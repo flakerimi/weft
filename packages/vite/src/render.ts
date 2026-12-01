@@ -69,9 +69,9 @@ export interface PageFile {
  * A Vite dev server in middleware mode for rendering the site's pages: the
  * site's own `vite.config` if it has one, plus what server rendering needs.
  * `mode` is what the pages see as `import.meta.env.MODE`; `plugins` come after
- * the site's own. Close it when done.
+ * the site's own; `theme` is the theme whose chart colours a chart draws in. Close it when done.
  */
-export async function createRenderServer(root: string, mode = 'development', plugins: Plugin[] = []): Promise<ViteDevServer> {
+export async function createRenderServer(root: string, mode = 'development', plugins: Plugin[] = [], theme = 'neutral'): Promise<ViteDevServer> {
   return createServer(
     await siteConfig(resolve(root), { command: 'serve', mode }, {
       plugins,
@@ -80,7 +80,7 @@ export async function createRenderServer(root: string, mode = 'development', plu
       server: { middlewareMode: true, ws: false },
       optimizeDeps: { noDiscovery: true, include: [] },
       ssr: { noExternal: ['@weft/ui'] },
-    }),
+    }, theme),
   )
 }
 

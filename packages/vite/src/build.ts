@@ -202,7 +202,7 @@ export async function buildSite(opts: BuildOptions): Promise<Manifest> {
   // One server renders every page, and loads the dynamic pages for getPaths().
   const pages: (ExpandedRoute & RenderResult)[] = []
   const linked = linkedSheets(root, outDir)
-  const server = await createRenderServer(root, 'production', [linked.plugin])
+  const server = await createRenderServer(root, 'production', [linked.plugin], theme)
   const vueFiles: string[] = []
   let contentAssets: ContentAsset[] = []
   let cssTarget: Targets | undefined

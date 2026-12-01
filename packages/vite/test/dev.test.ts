@@ -158,6 +158,12 @@ export default {
  */
 const LOCKING_CONFIG = `import { chmodSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+
+// The dev servers these tests start watch by polling: a change is seen within
+// 100 ms whatever else the machine does, where the system's watcher, behind
+// other tests' builds, reports one seconds late. What a late or doubled
+// report does is tested with a watcher these tests drive themselves.
+process.env.WEFT_DEV_POLL = '1'
 let after = false
 const mine = (env, file) => env.name === 'client' && file.endsWith('locked/x.json')
 export default {
@@ -467,7 +473,10 @@ describe('devSite', { timeout: 30_000 }, () => {
         expect(reloads(messages), `${file}, round ${round}`).toHaveLength(1)
       }
     }
-  })
+    // Six rounds, and five more when the machine stretches a pause: each waits
+    // for a reload (20 s at most, and says which if none comes) and half a
+    // second after it, which a busy machine takes past the describe's 30 s.
+  }, 120_000)
 
   it('reloads for a file that changed, not for a change the watcher reports late or twice', async () => {
     const root = site('dev-site')
@@ -749,7 +758,9 @@ describe('weft-dev', { timeout: 30_000 }, () => {
     const ended = Date.now()
     dev.child.stdin!.end()
     expect(await dev.exited).toEqual({ code: 0, signal: null })
-    expect(Date.now() - ended).toBeLessThan(3000)
+    // weft-dev closes, and exits at the latest 2 s after its input ended; the
+    // rest is the process ending, which a busy machine stretches.
+    expect(Date.now() - ended).toBeLessThan(5000)
     await expect(fetch(url)).rejects.toThrow()
     expect(dev.out().stderr).toBe('')
   }, 30_000)

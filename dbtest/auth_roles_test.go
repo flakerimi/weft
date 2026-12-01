@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -157,6 +159,141 @@ func TestMePermissionsMatchGuard(t *testing.T) {
 			t.Fatalf("a viewer's me = %s", body)
 		}
 	})
+}
+
+func TestCheckMatchesCanAllEngines(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		perms := []string{"products:read", "products:create", "users:read", "reports:export"}
+		av := authEnv(t, vars)
+		av["API_KEYS"] = "on"
+		c := warptest.New(t, av, data.Module(), mail.Module(), auth.Module(auth.Grant(auth.RoleAdministrator, "reports:export")), checkProbe{perms})
+		owner := authtest.Owner(t, c)
+
+		type actor struct {
+			name string
+			cl   *warptest.Client
+			user auth.User
+		}
+		actors := []actor{
+			{name: "signed-out", cl: c.Fork()},
+			{name: auth.RoleOwner, cl: c, user: owner},
+		}
+		for _, role := range []string{auth.RoleViewer, auth.RoleMember, auth.RoleAdministrator} {
+			rc, u := authtest.As(t, c, role)
+			actors = append(actors, actor{name: role, cl: rc, user: u})
+		}
+
+		expected := map[string]map[string]int{
+			"signed-out": {
+				"products:read":   401,
+				"products:create": 401,
+				"users:read":      401,
+				"reports:export":  401,
+			},
+			auth.RoleViewer: {
+				"products:read":   200,
+				"products:create": 403,
+				"users:read":      403,
+				"reports:export":  403,
+			},
+			auth.RoleMember: {
+				"products:read":   200,
+				"products:create": 200,
+				"users:read":      403,
+				"reports:export":  403,
+			},
+			auth.RoleAdministrator: {
+				"products:read":   200,
+				"products:create": 200,
+				"users:read":      200,
+				"reports:export":  200,
+			},
+			auth.RoleOwner: {
+				"products:read":   200,
+				"products:create": 200,
+				"users:read":      200,
+				"reports:export":  200,
+			},
+		}
+
+		for _, a := range actors {
+			for _, perm := range perms {
+				wantStatus := expected[a.name][perm]
+				canRes := a.cl.Get("/api/can/" + perm)
+				checkRes := a.cl.Get("/api/check/" + perm)
+				if checkRes.Status != wantStatus || canRes.Status != wantStatus || string(checkRes.Body) != string(canRes.Body) {
+					t.Fatalf("%s on %s: want %d\nCheck = %d %s\nCan   = %d %s", a.name, perm, wantStatus, checkRes.Status, checkRes.Body, canRes.Status, canRes.Body)
+				}
+			}
+		}
+
+		// Also verify API keys (for viewer, member, administrator) and a bad API key.
+		var created struct {
+			Secret string `json:"secret"`
+		}
+		c.Post("/api/auth/keys", map[string]any{"name": "viewer-key", "role": auth.RoleViewer, "days": 30}).Want(201).JSON(&created)
+		viewerKey := created.Secret
+		c.Post("/api/auth/keys", map[string]any{"name": "member-key", "role": auth.RoleMember, "days": 30}).Want(201).JSON(&created)
+		memberKey := created.Secret
+		c.Post("/api/auth/keys", map[string]any{"name": "admin-key", "role": auth.RoleAdministrator, "days": 30}).Want(201).JSON(&created)
+		adminKey := created.Secret
+
+		keyCases := []struct {
+			name string
+			role string
+			key  string
+		}{
+			{"key-viewer", auth.RoleViewer, viewerKey},
+			{"key-member", auth.RoleMember, memberKey},
+			{"key-admin", auth.RoleAdministrator, adminKey},
+			{"key-bad", "signed-out", "wk_999_invalid_secret"},
+		}
+		for _, kc := range keyCases {
+			for _, perm := range perms {
+				wantStatus := expected[kc.role][perm]
+				kcl := c.Fork()
+				r1 := httptest.NewRequest(http.MethodGet, "http://warptest.local/api/can/"+perm, nil)
+				r1.Header.Set("Authorization", "Bearer "+kc.key)
+				canRes := kcl.Do(r1)
+
+				r2 := httptest.NewRequest(http.MethodGet, "http://warptest.local/api/check/"+perm, nil)
+				r2.Header.Set("Authorization", "Bearer "+kc.key)
+				checkRes := kcl.Do(r2)
+
+				if checkRes.Status != wantStatus || canRes.Status != wantStatus || string(checkRes.Body) != string(canRes.Body) {
+					t.Fatalf("%s on %s: want %d\nCheck = %d %s\nCan   = %d %s", kc.name, perm, wantStatus, checkRes.Status, checkRes.Body, canRes.Status, canRes.Body)
+				}
+			}
+		}
+
+		// Also verify cross-site POST refusal (403 before auth).
+		for _, path := range []string{"/api/can/products:read", "/api/check/products:read"} {
+			xReq := httptest.NewRequest(http.MethodPost, "http://warptest.local"+path, nil)
+			xReq.Header.Set("Sec-Fetch-Site", "cross-site")
+			if res := c.Do(xReq); res.Status != http.StatusForbidden {
+				t.Fatalf("cross-site POST to %s = %d, want 403", path, res.Status)
+			}
+		}
+	})
+}
+
+type checkProbe struct{ perms []string }
+
+func (checkProbe) Name() string { return "check_probe" }
+
+func (m checkProbe) Register(app *warp.App) error {
+	for _, perm := range m.perms {
+		p := perm
+		warp.Get(app, "/can/"+p, func(ctx context.Context, _ warp.None) (auth.User, error) {
+			u, _ := auth.UserOf(ctx)
+			return u, nil
+		}, auth.Can(p), warp.Name("can_"+p))
+
+		warp.Get(app, "/check/"+p, func(ctx context.Context, _ warp.None) (auth.User, error) {
+			return auth.Check(warp.Request(ctx), p)
+		}, warp.Name("check_"+p))
+	}
+	return nil
 }
 
 // A role with no permission at all still answers a list, never null.

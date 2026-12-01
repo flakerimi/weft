@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import WeftProvider from '../../../src/adaptive/WeftProvider.vue'
 import EntityDialog from '../../../src/data/EntityDialog.vue'
 import { useDateFields } from '../../../src/data/dateFields.ts'
+import { useFileFields } from '../../../src/data/fileFields.ts'
 import Input from '../../../src/forms/Input.vue'
 import type { EntityDialogLabels, EntityFieldConfig, EntityFieldRule, EntitySchema } from '../../../src/data/entity.ts'
 
@@ -44,6 +45,8 @@ const props = withDefaults(
     customNameSlot?: boolean
     /** Give the dialog the DatePicker and InputTime, as useDateFields does. */
     dateFields?: boolean
+    /** Give the dialog FileUpload, as useFileFields does. */
+    fileFields?: boolean
   }>(),
   {
     open: false,
@@ -61,9 +64,11 @@ const props = withDefaults(
     customBody: false,
     customNameSlot: false,
     dateFields: false,
+    fileFields: false,
   },
 )
 if (props.dateFields) useDateFields()
+if (props.fileFields) useFileFields()
 
 const isOpen = ref(props.open)
 const currentRecord = ref<Item | null>(props.record ?? null)

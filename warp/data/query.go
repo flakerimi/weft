@@ -334,12 +334,15 @@ func (s *Store[T]) List(ctx context.Context, q Query) (List[T], error) {
 		return out, unavailable(ctx, d, err)
 	}
 	rows.Close()
-	if len(out.Items) > 0 && (len(s.t.belongsTo) > 0 || len(s.t.manyToMany) > 0 || len(s.t.hasMany) > 0) {
+	if len(out.Items) > 0 && (len(s.t.belongsTo) > 0 || len(s.t.manyToMany) > 0 || len(s.t.hasMany) > 0 || s.t.hasFiles()) {
 		rvs := make([]reflect.Value, len(out.Items))
 		for i := range out.Items {
 			rvs[i] = reflect.ValueOf(&out.Items[i]).Elem()
 		}
 		if err := s.t.loadRelations(ctx, s.db, conn, d, rvs); err != nil {
+			return out, err
+		}
+		if err := s.t.loadFiles(ctx, conn, d, rvs); err != nil {
 			return out, err
 		}
 	}

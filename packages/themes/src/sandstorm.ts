@@ -36,4 +36,10 @@ export const sandstorm: Theme = {
   space: { 1: 4, 2: 8, 3: 12, 4: 16, 6: 24, 8: 32 },
   motion: { control: 180, layout: 260, dialog: 300, toast: 4000 },
   ease: { standard: [0.2, 0, 0, 1], emphasized: [0.3, 0, 0, 1] },
+  // Series colours, checked in test/chart.test.ts: 3:1 on every ground, apart
+  // from each other, and neighbours apart under red-green colour blindness.
+  chart: {
+    light: ['#A2462F', '#0F86AD', '#4646CB', '#A50371', '#876DF9', '#E74368'],
+    dark: ['#D78C00', '#7F63EE', '#0DB98E', '#1AA2EB', '#DE3B40', '#C444AC'],
+  },
 }

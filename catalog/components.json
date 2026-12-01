@@ -377,6 +377,80 @@
       ]
     },
     {
+      "name": "AreaChart",
+      "group": "charts",
+      "file": "packages/ui/src/charts/AreaChart.vue",
+      "purpose": "Amounts over time filled to zero, overlapping or stacked into a total.",
+      "use": "For a volume over time (traffic, storage, revenue), and with `stacked` for how its parts make up the total (accounts by plan, requests by status).",
+      "avoid": "For a trend to compare without filling, or series that cross, use LineChart; for one figure's recent shape, Sparkline; for exact values to read off, Table.",
+      "adapts": {
+        "input": "On touch a press shows the values at the nearest x and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
+        "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
+        "width": "It fills its container. When its own box is narrow (under 640 px) the plot is 180 px tall rather than 240, and every other x label goes; CSS does it from `data-width`, set by the page's pre-paint script, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "series",
+          "type": "ChartSeries[]",
+          "required": true,
+          "default": null,
+          "description": "The areas: `{ name, points: [{ x, y }] }`, the first at the bottom when stacked. An x is a number, a Date or a category."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the chart shows, said as its name and the caption of its table: \"Accounts by plan\"."
+        },
+        {
+          "name": "stacked",
+          "type": "boolean",
+          "required": false,
+          "default": null,
+          "description": "Each series on the ones before it, so the top line is the total; a series without a value at an x adds nothing there, and has a gap."
+        },
+        {
+          "name": "xFormat",
+          "type": "(x: ChartX) => string",
+          "required": false,
+          "default": null,
+          "description": "An x as text, on the axis, in the tooltip and in the table; a Date defaults to its UTC day (\"Nov 30\")."
+        },
+        {
+          "name": "yFormat",
+          "type": "(y: number) => string",
+          "required": false,
+          "default": null,
+          "description": "A value as text, in the tooltip and the table, and each y tick; defaults to the number for the locale."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "LineChart's frame and props, with each series filled from its line down\nto zero, so its scale always starts at zero. Unstacked, the areas overlap,\neach a light fill in its colour under a 2 px line; a missing value is\ndrawn as zero. `stacked` puts each series on the ones before it, the first\nat the bottom, so the top line is the total and the scale holds the\ntotals; a series without a value at an x adds nothing there. The tooltip,\nthe table and what is said give each series' own value, and the tooltip's\npoints sit at the top of each band.\n\n`series` is `{ name, points: [{ x, y }] }[]`: an x is a number or a Date,\nplaced by its value, or a category, placed evenly in the order it first\ncomes. Each series has its colour, `--weft-chart-1` to `-6` from the\ntheme, in order, and a legend names them when there are two or more.\n`label` is the svg's accessible name and the caption of the hidden table\nof its data. `x-format` and `y-format` write an x and a value; a Date\ndefaults to its day in UTC, the ticks to the short form (\"20K\").\n\nThe chart takes focus: **Arrow Left** and **Right** move the tooltip,\n**Home** and **End** go to the first and last x, **Escape** closes it, and\na live region says what it shows. Its data can change in place, and it\nredraws without remounting. In an app, `useLiveSeries(topic, pick)` gives\nthe points from `/api/live`; the gallery has no server, so the live example\nadds a point on a timer, in the same `{ t, v }` shape.\nNothing is animated but the tooltip's move, which stands still under\nreduced motion. With no points it says \"No data\" (`labels.empty`). Stacked, positive values rise from zero and negative ones fall from it. A series with no value at an x has a gap there, stacked or not, and each line is drawn on a halo in the ground's colour, so it reads over another series' fill.",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/AreaChart/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { AreaChart } from '@weft/ui'\n\nconst weeks = ['W1', 'W2', 'W3', 'W4', 'W5', 'W6']\nconst series = [\n  { name: 'Paid', points: weeks.map((x, i) => ({ x, y: [42, 48, 51, 58, 63, 71][i]! })) },\n  { name: 'Trial', points: weeks.map((x, i) => ({ x, y: [18, 24, 20, 27, 25, 30][i]! })) },\n]\n</script>\n\n<template>\n  <AreaChart :series=\"series\" label=\"Active accounts by week\" stacked />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/AreaChart/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// A reading a second. In an app the points come from the server:\n//   const { points } = useLiveSeries('requests', (e) => (e.data as { count: number }).count)\n// The gallery has no /api/live, so a timer stands in, in the same { t, v } shape.\nimport { computed, onMounted, onUnmounted, ref } from 'vue'\nimport { AreaChart } from '@weft/ui'\n\nconst points = ref([120, 132, 128, 141, 150, 146, 158, 163].map((v, t) => ({ t, v })))\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const last = points.value.at(-1)!\n    points.value = [...points.value, { t: last.t + 1, v: Math.max(0, last.v + Math.round(Math.random() * 20 - 10)) }].slice(-30)\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\nconst series = computed(() => [{ name: 'Requests', points: points.value.map((p) => ({ x: p.t, y: p.v })) }])\n</script>\n\n<template>\n  <AreaChart :series=\"series\" label=\"Requests per second\" :x-format=\"(t) => `${t}s`\" />\n</template>\n"
+        }
+      ]
+    },
+    {
       "name": "Avatar",
       "group": "basics",
       "file": "packages/ui/src/basics/Avatar.vue",
@@ -682,6 +756,87 @@
           "title": "Basic",
           "file": "packages/ui/examples/Banner/basic.vue",
           "source": "<script setup vapor lang=\"ts\">\nimport { Banner } from '@weft/ui'\n</script>\n\n<template>\n  <Banner\n    icon=\"info\"\n    title=\"Scheduled maintenance on Saturday, 02:00 to 04:00.\"\n    :actions=\"[{ label: 'Details', to: '/status' }]\"\n    close\n  />\n</template>\n"
+        }
+      ]
+    },
+    {
+      "name": "BarChart",
+      "group": "charts",
+      "file": "packages/ui/src/charts/BarChart.vue",
+      "purpose": "Amounts by category as bars from zero, grouped or stacked, upright or lying.",
+      "use": "To compare amounts across a few categories (orders by month, tickets by team, revenue by plan), one series or a few, from an array or live data.",
+      "avoid": "For a trend over an ordered x, use LineChart; for parts of one whole, DonutChart; for exact values to read off, Table.",
+      "adapts": {
+        "input": "On touch a press shows a category's values and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
+        "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
+        "width": "It fills its container. Standing, when its own box is narrow (under 640 px) the plot is 180 px tall rather than 240 and every other category label goes; lying (`horizontal`), every category keeps its row and its name at any width, which is why long names and many categories lie. CSS does it from `data-width`, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "series",
+          "type": "ChartSeries[]",
+          "required": true,
+          "default": null,
+          "description": "The bars: `{ name, points: [{ x, y }] }`. Each x is a category with a band of its own, in the order it first comes (numbers and dates by their value)."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the chart shows, said as its name and the caption of its table: \"Orders by month\"."
+        },
+        {
+          "name": "horizontal",
+          "type": "boolean",
+          "required": false,
+          "default": null,
+          "description": "The bars lie on their side, a row per category, the values along the x axis."
+        },
+        {
+          "name": "stacked",
+          "type": "boolean",
+          "required": false,
+          "default": null,
+          "description": "Each series on the one before it, so a bar's whole length is the total."
+        },
+        {
+          "name": "xFormat",
+          "type": "(x: ChartX) => string",
+          "required": false,
+          "default": null,
+          "description": "A category as text, on the axis, in the tooltip and in the table; a Date defaults to its UTC day (\"Nov 30\")."
+        },
+        {
+          "name": "yFormat",
+          "type": "(y: number) => string",
+          "required": false,
+          "default": null,
+          "description": "A value as text, in the tooltip and the table, and each tick; defaults to the number for the locale."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "`series` is `{ name, points: [{ x, y }] }[]`. Each x is a category with a\nband of its own, in the order it first comes across the series (numbers\nand dates by their value); a bar fills 70% of its band, from zero up to\nits value, or down when it is negative. With two series or more the bars\nof a category sit side by side and a legend names them; `stacked` sets\neach series on the one before it, so a bar's whole length is the total;\npositive values stack up from zero and negative ones down from it, never\none inside the other.\nA series with no value at a category has no bar there. The value axis has\nat most six round ticks and always holds zero. Each series has its\ncolour, `--weft-chart-1` to `-6` from the theme, in order; a seventh takes\nthe first again, so fold the rest into \"Other\".\n\n`horizontal` lays the bars on their side: a row per category with its\nname beside it, the values along the x axis, and the plot as tall as its\nrows. Use it for long names, or more categories than fit side by side: a\nname takes at most two fifths of the chart, on two lines, and is cut after\nthem (the table keeps it whole).\n\n`label` names the chart: it is the svg's accessible name (`role=\"img\"`)\nand the caption of the table of its data, a visually hidden `<table>` with\na row per category and a column per series. `x-format` writes a category\non the axis, in the tooltip and in the table (a Date defaults to its day\nin UTC); `y-format` writes a value and the ticks (the ticks default to the\nshort form, \"20K\").\n\nThe chart takes focus. **Arrow Left** and **Right** (lying, **Up** and\n**Down**) move from category to category, **Home** and **End** go to the\nfirst and the last, **Escape** closes the tooltip, and what it shows\n(\"Feb: Online 18, Store 6\") is said in a live region when the keys or a\npress move to it; `labels.keys` is the hint that the arrow keys move\nbetween points. A pointer shows the category under it.\n\nIts data can change in place: it redraws without remounting. In an app,\n`useLiveSeries(topic, pick)` gives points from `/api/live` to count into\nbars; the gallery has no server, so the live example counts on a timer.\nNothing is animated but the tooltip's move, which stands still under\nreduced motion. With no values it says \"No data\" (`labels.empty`).",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/BarChart/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { BarChart } from '@weft/ui'\n\nconst months = ['Aug', 'Sep', 'Oct', 'Nov']\nconst online = [150, 240, 220, 310]\nconst store = [110, 100, 140, 130]\nconst series = [\n  { name: 'Online', points: months.map((x, i) => ({ x, y: online[i]! })) },\n  { name: 'In store', points: months.map((x, i) => ({ x, y: store[i]! })) },\n]\n</script>\n\n<template>\n  <BarChart :series=\"series\" label=\"Orders by month\" />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/BarChart/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// Tickets counted by team as they come. In an app the counts come from the server:\n//   useLive('tickets', (e) => count((e.data as { team: string }).team))\n// The gallery has no /api/live, so a timer stands in.\nimport { computed, onMounted, onUnmounted, ref } from 'vue'\nimport { BarChart } from '@weft/ui'\n\nconst teams = ['Billing', 'Shipping', 'Accounts', 'Returns']\nconst counts = ref([12, 7, 9, 4])\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const i = Math.floor(Math.random() * teams.length)\n    counts.value = counts.value.map((n, k) => (k === i ? n + 1 : n))\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\nconst series = computed(() => [{ name: 'Open tickets', points: teams.map((x, i) => ({ x, y: counts.value[i]! })) }])\n</script>\n\n<template>\n  <BarChart :series=\"series\" label=\"Open tickets by team\" horizontal />\n</template>\n"
         }
       ]
     },
@@ -2971,6 +3126,13 @@
           "required": false,
           "default": "undefined",
           "description": "Resource name; New, Edit and Delete need its create, edit and delete permissions."
+        },
+        {
+          "name": "live",
+          "type": "string | string[]",
+          "required": false,
+          "default": "undefined",
+          "description": "Topics of the app's events (as `useLive` takes them); on each, the page is read again."
         }
       ],
       "emits": [
@@ -3068,7 +3230,7 @@
           "dynamic": true
         }
       ],
-      "notes": "It has no stylesheet of its own: it composes `Stack`, `FormField`, `Input`,\n`RadioGroup`, `Select`, `Button`, `Table`, `EmptyState`, `EntityDialog` and\n`ConfirmDialog`.\n\n`DataTable` pairs a toolbar, `Table`, `EntityDialog` and `ConfirmDialog`\naround a generated Warp resource (`{ list, create, update, remove }`) and its\nfield schema (`schema.ProductInput` from `weft gen`). Pass\n`:resource=\"api.products\"` (or individual `fetch`, `create`, `update` and\n`remove` functions) and `:schema=\"schema.ProductInput\"`.\n\n**Toolbar.** When `searchable` is true (the default), the toolbar renders a\nsearch `Input` bound to `v-model:search` with `search-debounce` (default\n250 ms). Each entry in `filter-defs` (`{ key, label, items, allLabel, control }`)\nrenders a filter control bound into `v-model:filters`, prepending\n`allLabel || labels.anyFilter` (default `\"Any\"`, value `\"\"`) unless\n`allLabel: false`; filters with four or fewer options render a horizontal\n`RadioGroup` on regular and wide containers and a `Select` when narrow. When\n`create` and `schema` (or `#dialog`) are present, a `\"New <name>\"` button\nopens `EntityDialog` in create mode.\n\n**Columns and row actions.** `columns` takes the same typed array as `Table`,\nand every `#<key>-cell` and `#<key>-header` slot forwards to `Table`.\nUnslotted cells format numbers in the `WeftProvider`'s locale (`en-US` by\ndefault) and booleans with `labels.booleanYes` / `labels.booleanNo`. When\n`update` (with `schema` or `#dialog`) or `remove` is present and `columns` has\nno `actions` column, `DataTable` appends a trailing `Actions` column with\n`Edit` (`aria-label` `\"Edit <itemLabel>\"`) and `Delete` (`aria-label`\n`\"Delete <itemLabel>\"`).\n\n**By permission.** `perm` takes a resource name, such as `perm=\"products\"`:\n`\"New <name>\"` is drawn only for a signed-in user with `products:create`,\n`Edit` only with `products:edit` and `Delete` only with `products:delete`\n(`useSession().can`, always true for the role `owner`), and the `Actions`\ncolumn is dropped when neither row action is left. It hides; it does not\ndisable, and the server still decides: a route guarded by `auth.Per` answers\n403 to anyone without the permission. Pages are built with no session, so the\nserver draws none of the three, and neither does the browser's first render;\nthey appear once the table has mounted and `GET /api/auth/me` has answered,\nso hydration always matches. Without `perm` nothing is asked. When they\nappear, the toolbar gains New and every row its Actions cell, so the table\nshifts once, as the page's first answer arrives.\n\n**Dialogs and refresh.** Saving in `EntityDialog` emits `saved` and refreshes\n`Table`. Confirming in `ConfirmDialog` calls `remove(row[idKey])`, emits\n`deleted`, refreshes the table, and moves focus to the next row's action\nbutton (or `\"New <name>\"` when empty); if `remove` rejects, the dialog stays\nopen with an `Alert` (`role=\"alert\"`). `defineExpose` provides `refresh()`,\n`edit(record)` and `askRemove(record)`.\n\n**A field's own control.** Every `#<key>-field` slot is passed to the\n`EntityDialog`, as `EntityDialog` takes it: the control of that one field,\ninside its `FormField`, with `{ state, record, rule, field }`. The dialog\nstill draws every other field, dates included. A list, such as the ids of a\n`many_to_many` (`tag_ids`), has no control of its own and is drawn only\nthrough its slot: give it one, and name it in `fields`, as\n`{ name: 'tag_ids', label: 'Tags' }`. `#dialog` replaces the whole form\ninstead.\n\n**Dates and times.** A field the schema gives a `format` (`date` or\n`datetime`) is drawn in the dialog with the browser's own inputs, or with a\n`DatePicker` and an `InputTime` once `useDateFields()` is called in the setup\nof the island's component that draws the table, not in the page's: each\nisland is an app of its own in the browser, so a call outside it reaches only\nthe server's render. `EntityDialog` says what each saves.",
+      "notes": "It has no stylesheet of its own: it composes `Stack`, `FormField`, `Input`,\n`RadioGroup`, `Select`, `Button`, `Table`, `EmptyState`, `EntityDialog` and\n`ConfirmDialog`.\n\n`DataTable` pairs a toolbar, `Table`, `EntityDialog` and `ConfirmDialog`\naround a generated Warp resource (`{ list, create, update, remove }`) and its\nfield schema (`schema.ProductInput` from `weft gen`). Pass\n`:resource=\"api.products\"` (or individual `fetch`, `create`, `update` and\n`remove` functions) and `:schema=\"schema.ProductInput\"`.\n\n**Toolbar.** When `searchable` is true (the default), the toolbar renders a\nsearch `Input` bound to `v-model:search` with `search-debounce` (default\n250 ms). Each entry in `filter-defs` (`{ key, label, items, allLabel, control }`)\nrenders a filter control bound into `v-model:filters`, prepending\n`allLabel || labels.anyFilter` (default `\"Any\"`, value `\"\"`) unless\n`allLabel: false`; filters with four or fewer options render a horizontal\n`RadioGroup` on regular and wide containers and a `Select` when narrow. When\n`create` and `schema` (or `#dialog`) are present, a `\"New <name>\"` button\nopens `EntityDialog` in create mode.\n\n**Columns and row actions.** `columns` takes the same typed array as `Table`,\nand every `#<key>-cell` and `#<key>-header` slot forwards to `Table`.\nUnslotted cells format numbers in the `WeftProvider`'s locale (`en-US` by\ndefault), booleans with `labels.booleanYes` / `labels.booleanNo`, `image`\ncolumns as a 40 px lazy thumbnail (`alt` set to the file's name), and `file`\ncolumns as a link with the name. When\n`update` (with `schema` or `#dialog`) or `remove` is present and `columns` has\nno `actions` column, `DataTable` appends a trailing `Actions` column with\n`Edit` (`aria-label` `\"Edit <itemLabel>\"`) and `Delete` (`aria-label`\n`\"Delete <itemLabel>\"`).\n\n**By permission.** `perm` takes a resource name, such as `perm=\"products\"`:\n`\"New <name>\"` is drawn only for a signed-in user with `products:create`,\n`Edit` only with `products:edit` and `Delete` only with `products:delete`\n(`useSession().can`, always true for the role `owner`), and the `Actions`\ncolumn is dropped when neither row action is left. It hides; it does not\ndisable, and the server still decides: a route guarded by `auth.Per` answers\n403 to anyone without the permission. Pages are built with no session, so the\nserver draws none of the three, and neither does the browser's first render;\nthey appear once the table has mounted and `GET /api/auth/me` has answered,\nso hydration always matches. Without `perm` nothing is asked. When they\nappear, the toolbar gains New and every row its Actions cell, so the table\nshifts once, as the page's first answer arrives.\n\n**Dialogs and refresh.** Saving in `EntityDialog` emits `saved` and refreshes\n`Table`. Confirming in `ConfirmDialog` calls `remove(row[idKey])`, emits\n`deleted`, refreshes the table, and moves focus to the next row's action\nbutton (or `\"New <name>\"` when empty); if `remove` rejects, the dialog stays\nopen with an `Alert` (`role=\"alert\"`). `defineExpose` provides `refresh()`,\n`edit(record)` and `askRemove(record)`.\n\n**A field's own control.** Every `#<key>-field` slot is passed to the\n`EntityDialog`, as `EntityDialog` takes it: the control of that one field,\ninside its `FormField`, with `{ state, record, rule, field }`. The dialog\nstill draws every other field, dates included. A list, such as the ids of a\n`many_to_many` (`tag_ids`), has no control of its own and is drawn only\nthrough its slot: give it one, and name it in `fields`, as\n`{ name: 'tag_ids', label: 'Tags' }`. `#dialog` replaces the whole form\ninstead.\n\n**Dates, times and files.** A field the schema gives a `format` (`date` or\n`datetime`) is drawn in the dialog with the browser's own inputs, or with a\n`DatePicker` and an `InputTime` once `useDateFields()` is called in the setup\nof the island's component that draws the table, not in the page's: each\nisland is an app of its own in the browser, so a call outside it reaches only\nthe server's render. Likewise, an `image` or `file` field is drawn in the\ndialog with `FileUpload` once `useFileFields()` is called in that setup (and\nas a read-only line with the file's name without it). `EntityDialog` says what\neach saves.\n\n**Live data.** `live` takes one or more topics of the app's event stream (such\nas `live=\"products\"`, or `:live=\"['products', 'orders']\"`, as `useLive` takes\nthem). Once mounted in the browser, the table subscribes to the page's shared\n`EventSource` at `GET /api/live` (whose first frame is `event: ready` with the\nstream's initial cursor `id: <boot>-<n>`) and re-reads its current page quietly\n(`refresh({ quiet: true })`) on each event or `reset`, at most once per\n300 ms, keeping the current page, sort, search, filters and selection without\ndimming the rows or announcing a loading state. `useLive(topic, on, { onReset })`\nand `useLiveSeries(topic, pick, { max })` share the same stream across every\nisland on the page.",
       "examples": [
         {
           "name": "basic",
@@ -3752,6 +3914,73 @@
       ]
     },
     {
+      "name": "DonutChart",
+      "group": "charts",
+      "file": "packages/ui/src/charts/DonutChart.vue",
+      "purpose": "The parts of one whole as a ring, each named with its value and share.",
+      "use": "To show how one total divides among a few parts (orders by channel, storage by kind, accounts by plan), from an array or live data.",
+      "avoid": "To compare amounts that are not parts of a whole, use BarChart; for a trend, LineChart; past six parts, fold the smallest into \"Other\" or use a Table.",
+      "adapts": {
+        "input": "On touch a press on a slice marks its part and says it (a slice too thin to press is reached by the arrow keys); with a pointer the part under it is marked, and the mark goes when the pointer leaves.",
+        "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
+        "width": "The ring sits beside its parts; when its own box is narrow (under 640 px) the parts go under it. CSS does it from `data-width`, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "items",
+          "type": "{ label: string; value: number }[]",
+          "required": true,
+          "default": null,
+          "description": "The parts: `{ label, value }`. A value that is not a positive finite number has no slice, and keeps its row in the table."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the chart shows, said as its name and the caption of its table: \"Orders by channel\"."
+        },
+        {
+          "name": "total",
+          "type": "string",
+          "required": false,
+          "default": null,
+          "description": "A line in the middle of the ring, such as the total: \"1,240 orders\"."
+        },
+        {
+          "name": "format",
+          "type": "(value: number) => string",
+          "required": false,
+          "default": null,
+          "description": "A value as text, beside each part, in the tooltip and in the table; defaults to the number for the locale."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "`items` is `{ label, value }[]`. Each part is a slice of the ring, from\nthe top, clockwise, in the order given, sized by its share of the sum; a\npart under one percent is still drawn (at least half a degree wide, the\nroom taken from the larger parts, so no slice lies on another) and\nnamed, its share read as \"<0.1%\" when it rounds to nothing, and the rest\nas \">99.9%\". Each has its colour by\nits place, `--weft-chart-1` to `-6` from the theme; a seventh takes the\nfirst again, so fold the rest into \"Other\". A value that is not a positive\nfinite number has no slice and keeps its row. Beside the ring each part is\nnamed with its value and its share (\"Online 310 62%\"); `total` puts a line\nin the middle, such as the sum.\n\n`label` names the chart: it is the svg's accessible name (`role=\"img\"`)\nand the caption of the table of its data, a visually hidden `<table>` with\na row per part: its name, its value and its share. `format` writes a value\nbeside each part, in the table and in what is said; the share is a percent\nfor the locale, with at most one decimal.\n\nThe chart takes focus. The **arrow keys** move from part to part round the\nring, **Home** and **End** go to the first and the last, and **Escape**\nclears the mark. The part marked stands out, the others step back, and it\nis said in a live region (\"Online: 310, 62%\") when the keys or a press\nmove to it; `labels.keys` is the hint that the arrow keys move between\npoints.\n\nIts parts can change in place: it redraws without remounting. Nothing is\nanimated but the mark, which does not fade under reduced motion. With no\nparts, or none above zero, it says \"No data\" (`labels.empty`).",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/DonutChart/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { DonutChart } from '@weft/ui'\n\nconst channels = [\n  { label: 'Online', value: 310 },\n  { label: 'In store', value: 130 },\n  { label: 'Phone', value: 60 },\n]\n</script>\n\n<template>\n  <DonutChart :items=\"channels\" label=\"Orders by channel\" total=\"500 orders\" />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/DonutChart/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// Storage by kind, as files come in. In an app the amounts come from the server:\n//   useLive('files', (e) => add((e.data as { kind: string; size: number })))\n// The gallery has no /api/live, so a timer stands in.\nimport { computed, onMounted, onUnmounted, ref } from 'vue'\nimport { DonutChart } from '@weft/ui'\n\nconst kinds = ['Images', 'Documents', 'Video']\nconst used = ref([420, 180, 260])\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const i = Math.floor(Math.random() * kinds.length)\n    used.value = used.value.map((n, k) => (k === i ? n + 5 : n))\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\nconst items = computed(() => kinds.map((label, i) => ({ label, value: used.value[i]! })))\nconst total = computed(() => `${used.value.reduce((a, b) => a + b, 0)} MB`)\n</script>\n\n<template>\n  <DonutChart :items=\"items\" label=\"Storage by kind\" :total=\"total\" :format=\"(v) => `${v} MB`\" />\n</template>\n"
+        }
+      ]
+    },
+    {
       "name": "Drawer",
       "group": "overlays",
       "file": "packages/ui/src/overlays/Drawer.vue",
@@ -4095,98 +4324,98 @@
           "type": "boolean",
           "required": false,
           "default": "undefined",
-          "description": "Open or closed, bound with `v-model:open`."
+          "description": "Open state (`v-model:open`)."
         },
         {
           "name": "defaultOpen",
           "type": "boolean",
           "required": false,
           "default": "false",
-          "description": "Whether it starts open when `v-model:open` is not bound."
+          "description": "Starts open when `v-model:open` is not bound."
         },
         {
           "name": "record",
           "type": "T | null",
           "required": false,
           "default": null,
-          "description": "`null` or `undefined` for create mode; a record for edit mode."
+          "description": "`null` for create; a record for edit."
         },
         {
           "name": "schema",
           "type": "{ [K in Name]?: EntityFieldRule }",
           "required": true,
           "default": null,
-          "description": "The generated `schema.<Name>Input` object."
+          "description": "Generated `schema.<Name>Input`."
         },
         {
           "name": "create",
           "type": "(body: TInput) => Promise<T>",
           "required": false,
           "default": "undefined",
-          "description": "Called on create submit (`record == null`)."
+          "description": "Create handler (`record == null`)."
         },
         {
           "name": "update",
           "type": "(id: any, body: Partial<TInput>) => Promise<T>",
           "required": false,
           "default": "undefined",
-          "description": "Called on edit submit (`record != null`) with only changed fields."
+          "description": "Edit handler (`record != null`), called with changed fields."
         },
         {
           "name": "idKey",
           "type": "string",
           "required": false,
           "default": "'id'",
-          "description": "Key used to read the record ID for `update`; default `'id'`."
+          "description": "Record ID property; default `'id'`."
         },
         {
           "name": "labelKey",
           "type": "string",
           "required": false,
           "default": "'name'",
-          "description": "Key used to read the record's display name for the edit title; default `'name'`, falling back to `'title'`, then `name`."
+          "description": "Title property for edit; default `'name'`, then `'title'`."
         },
         {
           "name": "name",
           "type": "string",
           "required": false,
           "default": "'item'",
-          "description": "Singular entity name (e.g. `'product'`), used for default titles (`\"New product\"`, `\"Edit Kettle\"`)."
+          "description": "Singular name (e.g. `'product'`)."
         },
         {
           "name": "title",
           "type": "string",
           "required": false,
           "default": "undefined",
-          "description": "Explicit dialog title override."
+          "description": "Dialog title override."
         },
         {
           "name": "description",
           "type": "string",
           "required": false,
           "default": "undefined",
-          "description": "Optional dialog description."
+          "description": "Dialog description."
         },
         {
           "name": "defaults",
           "type": "Partial<TInput> | (() => Partial<TInput>)",
           "required": false,
           "default": "undefined",
-          "description": "Initial field values for create mode."
+          "description": "Initial values for create."
         },
         {
           "name": "fields",
           "type": "EntityFieldConfig[]",
           "required": false,
           "default": "undefined",
-          "description": "Ordered field configurations (`name`, `label`, `hint`, `description`, `placeholder`, `control`, `step`, `rows`, `items`, `hidden`)."
+          "description": "Ordered field configs."
         },
         {
           "name": "labels",
           "type": "Partial<EntityDialogLabels>",
           "required": false,
           "default": null,
-          "description": "The words it says; give some or all to translate them."
+          "description": "Labels override."
         }
       ],
       "emits": [
@@ -4227,7 +4456,7 @@
           "dynamic": true
         }
       ],
-      "notes": "It has no stylesheet of its own: it composes `Dialog`, `Form`, `Stack`,\n`Alert`, `FormField`, `Button` and the form controls, and with\n`useDateFields()` `DatePicker` and `InputTime`.\n\n`EntityDialog` pairs `Dialog` and `Form` around a generated `schema`\n(`schema.ProductInput` from `weft gen`). In create mode (`record` null or\nomitted) it starts each field from `defaults` (an object or factory function,\nor the schema's empty value) and calls `create(body)` on submit. In edit mode\n(`record` set) it populates the form from `record`, diffs the submitted values\nagainst `record`, calls `update(record[idKey], changed)` with only the fields\nthat changed, and closes without a request or `saved` event when nothing\nchanged.\n\n**Controls from the schema.** Each field in `schema` renders a `FormField`\nwhose label defaults to the sentence-cased field name (`firstName` →\n`First name`, `unit_price` → `Unit price`) and whose control follows the rule:\n- `enum` (or a `fields` entry's `items`) with four or fewer choices renders a\n  horizontal `RadioGroup` on regular and wide viewports and a `Select` when\n  narrow; five or more choices render a `Select`. An optional non-nullable\n  enum prepends `labels.noneOption` (default `\"None\"`).\n- `kind: 'boolean'` (or `type: 'boolean'`) renders a `Checkbox` (or a `Switch`\n  with `control: 'switch'`).\n- `kind: 'number'` (or `type: 'number'`) renders an `InputNumber` with `min`\n  and `max` from the rule and `step` from the field's `step` when given.\n- `format: 'date'` (a Go field with the rule `date`) renders a `DatePicker`,\n  and `format: 'datetime'` (any other `time.Time`) a `DatePicker` and an\n  `InputTime` (hours and minutes) side by side in a `FieldGroup`, once\n  `useDateFields()` is called in the setup of the island's component that\n  draws the dialog (a `DataTable`'s too), not in the page's: each island is\n  an app of its own in the browser, so a call outside it reaches only the\n  server's render. Without it they are the browser's own\n  `<Input type=\"date\">` and `<Input type=\"datetime-local\">`: a page's CSS is\n  all its imports reach, so only a page that calls it pays for the date\n  controls and the calendar. With them, the field's label is for the date,\n  and the time is named `labels.timeOf(label)` (`\"Starts, time\"`). The draft\n  holds what the wire holds: a date as midnight in UTC\n  (`2026-03-29T00:00:00Z`), shown and entered as written in every time zone,\n  and a datetime as an instant in UTC, shown and entered in the browser's\n  zone (a date chosen before a time is at midnight there; a time the clocks\n  skip, such as 02:30 when they go from 02:00 to 03:00, is moved on by the\n  hour skipped, so it is saved as 03:30; a time the clocks repeat, such as\n  02:30 when they go back from 03:00 to 02:00, is the earlier of the two).\n  Go's zero time is empty. Both start\n  empty (`null`), an emptied one is `null`, and one not touched is not in\n  the `update`, so a datetime's seconds survive an edit of other fields.\n  `wireToDate`, `dateToWire`, `wireToLocal`, `localToWire` and\n  `wireTimeText` (for a column's `format`) are exported for pages of your\n  own.\n- `email: true` renders `<Input type=\"email\">`, `url: true` renders\n  `<Input type=\"url\">`, `control: 'textarea'` renders `Textarea`, and\n  everything else scalar renders `<Input type=\"text\">`. Non-scalar kinds\n  (`list`, `record`, `object`) start as `[]` or `{}` and render only when\n  given a `#<name>-field` slot.\n\n**Customizing fields.** When `fields` is omitted, every field in `schema`\nrenders in key order. When `fields` is given, it takes an array of\n`EntityFieldConfig` objects\n(`{ name, label, hint, description, placeholder, control, step, rows, items, hidden }`),\nrendering only the fields it lists, in that order, each merged with\n`schema[f.name]`. The `#<name>-field=\"{ state, record, rule, field }\"` slot\nreplaces one field's control inside its `FormField`, and the default slot\n`#default=\"{ state, record, schema }\"` replaces the whole field list while\nkeeping the top `Alert` (`role=\"alert\"`) and the Cancel and Create/Save\nbuttons.\n\n**Errors.** Before calling `create` or `update`, `Form` checks every rendered\nfield against `schema` (with non-nullable number fields in edit mode marked\nrequired so an emptied number is caught before sending). When `create` or\n`update` rejects with Warp's `ApiError` shape (`{ status, code, message, fields }`),\nfield errors matching rendered fields attach to their `FormField`s and focus\nmoves to the first invalid control once the form is no longer busy; unknown\nfield keys or a top-level `message` appear in an `Alert` (`role=\"alert\"`) at\nthe top of the form; `code === 'network'` shows `labels.unreachable`;\n`code === 'http'` shows `labels.unavailable`; and any other error logs to\n`console.error` and shows `labels.pageFailed`. Reopening the dialog or\nswitching `record` resets the draft and clears every error.",
+      "notes": "It has no stylesheet of its own: it composes `Dialog`, `Form`, `Stack`,\n`Alert`, `FormField`, `Button` and the form controls, with\n`useDateFields()` `DatePicker` and `InputTime`, and with `useFileFields()`\n`FileUpload`.\n\n`EntityDialog` pairs `Dialog` and `Form` around a generated `schema`\n(`schema.ProductInput` from `weft gen`). In create mode (`record` null or\nomitted) it starts each field from `defaults` (an object or factory function,\nor the schema's empty value) and calls `create(body)` on submit. In edit mode\n(`record` set) it populates the form from `record`, diffs the submitted values\nagainst `record`, calls `update(record[idKey], changed)` with only the fields\nthat changed, and closes without a request or `saved` event when nothing\nchanged.\n\n**Controls from the schema.** Each field in `schema` renders a `FormField`\nwhose label defaults to the sentence-cased field name (`firstName` →\n`First name`, `unit_price` → `Unit price`) and whose control follows the rule:\n- `enum` (or a `fields` entry's `items`) with four or fewer choices renders a\n  horizontal `RadioGroup` on regular and wide viewports and a `Select` when\n  narrow; five or more choices render a `Select`. An optional non-nullable\n  enum prepends `labels.noneOption` (default `\"None\"`).\n- `kind: 'boolean'` (or `type: 'boolean'`) renders a `Checkbox` (or a `Switch`\n  with `control: 'switch'`).\n- `kind: 'number'` (or `type: 'number'`) renders an `InputNumber` with `min`\n  and `max` from the rule and `step` from the field's `step` when given.\n- `format: 'date'` (a Go field with the rule `date`) renders a `DatePicker`,\n  and `format: 'datetime'` (any other `time.Time`) a `DatePicker` and an\n  `InputTime` (hours and minutes) side by side in a `FieldGroup`, once\n  `useDateFields()` is called in the setup of the island's component that\n  draws the dialog (a `DataTable`'s too), not in the page's: each island is\n  an app of its own in the browser, so a call outside it reaches only the\n  server's render. Without it they are the browser's own\n  `<Input type=\"date\">` and `<Input type=\"datetime-local\">`: only a page that\n  calls it pays for the date controls and calendar. With them, the field's\n  label is for the date, and the time is named `labels.timeOf(label)`\n  (`\"Starts, time\"`). The draft holds what the wire holds: a date as midnight\n  UTC (`2026-03-29T00:00:00Z`), shown and entered as written in every zone,\n  and a datetime as an instant in UTC, shown and entered in the browser's\n  zone (a date chosen before a time is at midnight there; a skipped DST time\n  moves forward by the skipped hour; a repeated DST time uses the earlier\n  occurrence). Go's zero time is empty. Both start empty (`null`), an emptied\n  one is `null`, and an untouched one is left out of `update`, preserving a\n  datetime's seconds. `wireToDate`, `dateToWire`, `wireToLocal`, `localToWire`\n  and `wireTimeText` (for a column's `format`) are exported.\n- `format: 'image'` and `format: 'file'` (a Go `*data.File` field) render a\n  single-file `FileUpload` with `accept` and `max-size` from the rule and\n  `upload` wired to `uploadFile` on the resource's upload route (`rule.upload`\n  or `field.upload`) once `useFileFields()` is called in the island's setup\n  (and a read-only line with the file's name, warning once in dev, without it).\n  While uploading, submit is `aria-disabled` and Enter announces\n  `labels.waitForUpload(name)`; a failed upload sets `labels.uploadFailed(name)`\n  until retried or removed. Once uploaded, the draft holds `{ id }`. Without a\n  chosen file on create, a nullable field sends `null` and a non-nullable one\n  is omitted; on edit, removing sends `null` and an unchanged file is left out\n  of the `update` PATCH.\n- `email: true` renders `<Input type=\"email\">`, `url: true` renders\n  `<Input type=\"url\">`, `control: 'textarea'` renders `Textarea`, and\n  everything else scalar renders `<Input type=\"text\">`. Non-scalar kinds\n  (`list`, `record`, `object`) start as `[]` or `{}` and render only when\n  given a `#<name>-field` slot.\n\n**Customizing fields.** Without `fields`, every field in `schema` renders in\nkey order. `fields` takes an array of `EntityFieldConfig` objects\n(`{ name, label, hint, description, placeholder, control, step, rows, items, hidden }`),\nrendering only the fields listed, in order, each merged with `schema[f.name]`.\n`#<name>-field=\"{ state, record, rule, field }\"` replaces one field's control\ninside its `FormField`, and `#default=\"{ state, record, schema }\"` replaces the\nfield list while keeping the top `Alert` (`role=\"alert\"`) and buttons.\n\n**Errors.** Before calling `create` or `update`, `Form` checks every rendered\nfield against `schema` (requiring non-nullable numbers in edit mode). When\n`create` or `update` rejects with Warp's `ApiError` shape\n(`{ status, code, message, fields }`), field errors matching rendered fields\nattach to their `FormField`s and focus moves to the first invalid control once\nthe form is not busy; unknown keys or a top-level `message` appear in the top\n`Alert`; `code === 'network'` shows `labels.unreachable`, `'http'` shows\n`labels.unavailable`, and any other error logs to `console.error` and shows\n`labels.pageFailed`. Reopening or switching `record` resets the draft and errors.",
       "examples": [
         {
           "name": "basic",
@@ -4240,6 +4469,12 @@
           "title": "Dates",
           "file": "packages/ui/examples/EntityDialog/dates.vue",
           "source": "<script setup vapor lang=\"ts\">\nimport { ref } from 'vue'\nimport { Button, EntityDialog, useDateFields, type EntitySchema } from '@weft/ui'\n\ninterface Event {\n  id: number\n  title: string\n  due: string | null\n  starts: string\n}\n\n// The DatePicker and InputTime for the dialog's dates; without this it draws the browser's own inputs.\nuseDateFields()\n\nconst open = ref(false)\nconst schema: EntitySchema = {\n  title: { kind: 'string', required: true },\n  due: { kind: 'string', format: 'date', nullable: true },\n  starts: { kind: 'string', format: 'datetime', required: true },\n}\n\nasync function create(body: Omit<Event, 'id'>): Promise<Event> {\n  return { id: 1, ...body }\n}\n</script>\n\n<template>\n  <Button label=\"New event\" icon=\"plus\" @click=\"open = true\" />\n  <EntityDialog\n    v-model:open=\"open\"\n    name=\"event\"\n    :schema=\"schema\"\n    :fields=\"[\n      { name: 'title' },\n      { name: 'due', hint: 'A date alone, the same in every zone.' },\n      { name: 'starts', hint: 'In your time zone; saved in UTC.' },\n    ]\"\n    :create=\"create\"\n  />\n</template>\n"
+        },
+        {
+          "name": "files",
+          "title": "Files",
+          "file": "packages/ui/examples/EntityDialog/files.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { ref } from 'vue'\nimport { Button, EntityDialog, useFileFields, type EntitySchema, type FileRef } from '@weft/ui'\n\nuseFileFields()\n\nconst open = ref(false)\nconst schema: EntitySchema = {\n  name: { kind: 'string', required: true },\n  cover: { kind: 'object', format: 'image', accept: 'image/png,image/jpeg', max: 5_242_880, upload: '/api/files/products/cover', nullable: true },\n}\nconst upload = async (f: File): Promise<FileRef> => ({ id: 1, name: f.name, type: f.type, size: f.size })\nconst create = async (b: { name: string }) => ({ id: 1, ...b })\n</script>\n\n<template>\n  <Button label=\"New product\" icon=\"plus\" @click=\"open = true\" />\n  <EntityDialog v-model:open=\"open\" name=\"product\" :schema=\"schema\" :fields=\"[{ name: 'name' }, { name: 'cover', upload }]\" :create=\"create\" />\n</template>\n"
         }
       ]
     },
@@ -6415,6 +6650,73 @@
       ]
     },
     {
+      "name": "LineChart",
+      "group": "charts",
+      "file": "packages/ui/src/charts/LineChart.vue",
+      "purpose": "Values over time or an ordered x, a line per series, with a tooltip.",
+      "use": "For a trend a person follows (orders per day, response time, sign-ups by month), one series or a few to compare, from an array or live data.",
+      "avoid": "For volumes, or parts that make up a total, use AreaChart (stacked); for one figure's recent shape, Sparkline; for exact values to read off, Table.",
+      "adapts": {
+        "input": "On touch a press shows the values at the nearest x and a scroll takes them away; with a pointer they follow it and go when it leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
+        "surface": "Nothing changes in behaviour; its labels follow the surface's type scale.",
+        "width": "It fills its container. When its own box is narrow (under 640 px) the plot is 180 px tall rather than 240, and every other x label goes; CSS does it from `data-width`, set by the page's pre-paint script, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "series",
+          "type": "ChartSeries[]",
+          "required": true,
+          "default": null,
+          "description": "The lines: `{ name, points: [{ x, y }] }`. An x is a number, a Date or a category."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the chart shows, said as its name and the caption of its table: \"Orders per day\"."
+        },
+        {
+          "name": "xFormat",
+          "type": "(x: ChartX) => string",
+          "required": false,
+          "default": null,
+          "description": "An x as text, on the axis, in the tooltip and in the table; a Date defaults to its UTC day (\"Nov 30\")."
+        },
+        {
+          "name": "yFormat",
+          "type": "(y: number) => string",
+          "required": false,
+          "default": null,
+          "description": "A value as text, in the tooltip and the table, and each y tick; defaults to the number for the locale."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "`series` is `{ name, points: [{ x, y }] }[]`. An x is a number or a Date,\nplaced by its value, or a category (a string), placed evenly in the order\nit first comes; a series without a value at some x breaks its line there.\nThe y axis has at most six round ticks (steps of 1, 2, 2.5 or 5 times a\npower of ten) and starts at zero only when the data does. Each series has\nits colour, `--weft-chart-1` to `-6` from the theme, in order; a seventh\ntakes the first again, so fold the rest into \"Other\". With two series or\nmore a legend names them; one series is named by `label`.\n\n`label` names the chart: it is the svg's accessible name (`role=\"img\"`)\nand the caption of the table of its data, a visually hidden `<table>` with\na row per x and a column per series. `x-format` writes an x on the axis,\nin the tooltip and in the table (a Date defaults to its day in UTC, \"Nov\n30\", the same on the server and in every browser); `y-format` writes a\nvalue and the y ticks (the ticks default to the short form, \"20K\").\n\nThe chart takes focus. **Arrow Left** and **Right** move the tooltip from\nx to x, **Home** and **End** go to the first and the last, **Escape**\ncloses it, and what it shows (\"Feb: Online 18, Store 6\") is said in a live\nregion. A pointer shows the nearest x, a press on touch too.\n\nIts data can change in place: give it the array a timer or a live stream\ngrows, and it redraws without remounting, its tooltip kept on its x.\nIn an app, `useLiveSeries(topic, pick)` turns `/api/live` events into\npoints; the gallery has no server, so the live example stands in for it\nwith a timer that adds a point, in the same `{ t, v }` shape. The tooltip moves under the\ntheme's control duration, and stands still under reduced motion; nothing\nelse is animated. With no points it says \"No data\" (`labels.empty`). A point is said when the keys or a press move to it, not as live data slides; `labels.keys` is the hint that the arrow keys move between points. Categories keep each series' own order; dates under a day apart that span under two days are labelled by their hour in UTC, else by their day.",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/LineChart/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { LineChart } from '@weft/ui'\n\nconst months = ['Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov']\nconst online = [120, 190, 150, 240, 220, 310]\nconst store = [90, 80, 110, 100, 140, 130]\nconst series = [\n  { name: 'Online', points: months.map((x, i) => ({ x, y: online[i]! })) },\n  { name: 'In store', points: months.map((x, i) => ({ x, y: store[i]! })) },\n]\n</script>\n\n<template>\n  <LineChart :series=\"series\" label=\"Orders by month\" />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/LineChart/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// A point a second. In an app the points come from the server:\n//   const { points } = useLiveSeries('orders', (e) => (e.data as { total: number }).total)\n// The gallery has no /api/live, so a timer stands in, in the same { t, v } shape.\nimport { computed, onMounted, onUnmounted, ref } from 'vue'\nimport { LineChart } from '@weft/ui'\n\nconst points = ref([40, 44, 41, 47, 52, 49, 55, 58].map((v, t) => ({ t, v })))\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const last = points.value.at(-1)!\n    points.value = [...points.value, { t: last.t + 1, v: Math.max(0, last.v + Math.round(Math.random() * 10 - 5)) }].slice(-30)\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\nconst series = computed(() => [{ name: 'Orders', points: points.value.map((p) => ({ x: p.t, y: p.v })) }])\n</script>\n\n<template>\n  <LineChart :series=\"series\" label=\"Orders per second\" :x-format=\"(t) => `${t}s`\" />\n</template>\n"
+        }
+      ]
+    },
+    {
       "name": "Link",
       "group": "basics",
       "file": "packages/ui/src/basics/Link.vue",
@@ -8560,6 +8862,66 @@
           "title": "Range",
           "file": "packages/ui/examples/Slider/range.vue",
           "source": "<script setup vapor lang=\"ts\">\nimport { ref } from 'vue'\nimport { FormField, Slider } from '@weft/ui'\n\nconst price = ref<number | number[]>([20, 80])\n</script>\n\n<template>\n  <FormField label=\"Price\" :hint=\"Array.isArray(price) ? `€${price[0]} to €${price[1]}` : ''\">\n    <Slider v-model=\"price\" :min=\"0\" :max=\"200\" :step=\"5\" :min-steps-between-thumbs=\"2\" />\n  </FormField>\n</template>\n"
+        }
+      ]
+    },
+    {
+      "name": "Sparkline",
+      "group": "charts",
+      "file": "packages/ui/src/charts/Sparkline.vue",
+      "purpose": "A small line of how one figure went, with no axes, beside the figure.",
+      "use": "Next to a key figure (sign-ups this week, a server's load, a price), where the shape of its recent values matters more than any one of them.",
+      "avoid": "For values to read off or compare, use LineChart, with axes and a legend; for the figure itself, StatCard.",
+      "adapts": {
+        "input": "On touch a press shows the nearest value and a scroll takes it away; with a pointer it follows and goes when the pointer leaves. The plot keeps vertical scrolling for the page (touch-action pan-y).",
+        "surface": "Nothing changes in behaviour; its tooltip follows the surface's type scale.",
+        "width": "It fills its container's width, 40 px tall unless the container sizes it; nothing else changes, so the server's markup serves every width."
+      },
+      "props": [
+        {
+          "name": "values",
+          "type": "number[]",
+          "required": true,
+          "default": null,
+          "description": "The figure's values, oldest first."
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true,
+          "default": null,
+          "description": "What the values are, said as its name and the caption of its table: \"Sign-ups this week\"."
+        },
+        {
+          "name": "area",
+          "type": "boolean",
+          "required": false,
+          "default": null,
+          "description": "Fill under the line."
+        },
+        {
+          "name": "labels",
+          "type": "Partial<ChartLabels>",
+          "required": false,
+          "default": null,
+          "description": "The words it says; give some or all to translate them."
+        }
+      ],
+      "emits": [],
+      "slots": [],
+      "notes": "`values` are the figure's values, oldest first, drawn left to right with\nthe lowest at the bottom and the highest at the top (no zero line: it\nshows the shape, not the size), in the theme's first chart colour,\n`--weft-chart-1`. Equal values draw a level line across the middle.\n`area` fills under the line.\n\n`label` says what the values are: it is the svg's accessible name\n(`role=\"img\"`) and the caption of a visually hidden table of the values,\nnumbered from 1. The chart takes focus: **Arrow Left** and **Right** move\na tooltip of the value from point to point, **Home** and **End** go to the\nfirst and the last, **Escape** closes it, and a live region says where it\nis (\"3 of 12: 18\"; translate with `labels.point`). A pointer, or a press\non touch, shows the nearest value. Values are written for the locale (a\nWeftProvider's, else `en-US`).\n\nGive it the array a timer or a live stream grows and it redraws in place.\nIn an app, `useLiveSeries(topic, pick)` gives the values from `/api/live`\n(`points.map((p) => p.v)`); the gallery has no server, so the live example\nadds a value on a timer.\nNothing is animated but the tooltip's move, which stands still under\nreduced motion. With no values it says \"No data\" (`labels.empty`). A point is said when the keys or a press move to it, not as live data slides; `labels.keys` is the hint that the arrow keys move between points.",
+      "examples": [
+        {
+          "name": "basic",
+          "title": "Basic",
+          "file": "packages/ui/examples/Sparkline/basic.vue",
+          "source": "<script setup vapor lang=\"ts\">\nimport { Sparkline } from '@weft/ui'\n\nconst signups = [32, 41, 38, 45, 52, 49, 61, 58, 66, 72, 69, 80]\n</script>\n\n<template>\n  <Sparkline :values=\"signups\" label=\"Sign-ups, the last 12 days\" />\n</template>\n"
+        },
+        {
+          "name": "live",
+          "title": "Live",
+          "file": "packages/ui/examples/Sparkline/live.vue",
+          "source": "<script setup vapor lang=\"ts\">\n// A reading a second. In an app the values come from the server:\n//   const { points } = useLiveSeries('load', (e) => (e.data as { percent: number }).percent)\n//   and :values=\"points.map((p) => p.v)\"\n// The gallery has no /api/live, so a timer stands in.\nimport { onMounted, onUnmounted, ref } from 'vue'\nimport { Sparkline } from '@weft/ui'\n\nconst load = ref([42, 47, 44, 51, 58, 55, 49, 53])\nlet timer: ReturnType<typeof setInterval> | undefined\nonMounted(() => {\n  timer = setInterval(() => {\n    const last = load.value.at(-1)!\n    load.value = [...load.value, Math.min(100, Math.max(0, last + Math.round(Math.random() * 12 - 6)))].slice(-40)\n  }, 1000)\n})\nonUnmounted(() => clearInterval(timer))\n</script>\n\n<template>\n  <Sparkline :values=\"load\" label=\"Server load, percent\" area />\n</template>\n"
         }
       ]
     },

@@ -6,8 +6,9 @@ developer would:
 
 - `app/modules.go` lists `middleware` (security headers, a request log and a
   rate limit), `data` (SQLite, through `warp/data`), `mail` (printed to the
-  log), `auth` (a login with four roles, invitations and password reset,
-  `warp/auth`) and `products`;
+  log), `events` and `storage` (uploaded files on disk), `auth` (a login with
+  four roles, invitations and password reset, `warp/auth`), `live`
+  (server-sent events at `/api/live`) and `products`;
 - `app/products/` is one model and one line of routes, `data.Resource`, with a
   permission per action, and `products_test.go`, the whole story over HTTP:
   the owner's, and the one with a member, a viewer and an API key;

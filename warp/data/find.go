@@ -46,6 +46,10 @@ func (s *Store[T]) First(ctx context.Context, field string, value any) (v T, ok 
 		var zero T
 		return zero, false, err
 	}
+	if err := s.t.loadFiles(ctx, q, d, []reflect.Value{rv}); err != nil {
+		var zero T
+		return zero, false, err
+	}
 	return v, true, nil
 }
 

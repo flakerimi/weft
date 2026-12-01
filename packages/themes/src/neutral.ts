@@ -28,4 +28,10 @@ export const neutral: Theme = {
   space: { 1: 4, 2: 8, 3: 12, 4: 16, 6: 24, 8: 32 },
   motion: { control: 150, layout: 220, dialog: 260, toast: 4000 },
   ease: { standard: [0.2, 0, 0, 1], emphasized: [0.3, 0, 0, 1] },
+  // Series colours, checked in test/chart.test.ts: 3:1 on every ground, apart
+  // from each other, and neighbours apart under red-green colour blindness.
+  chart: {
+    light: ['#2563EB', '#609D10', '#964101', '#E24484', '#90209B', '#1096C2'],
+    dark: ['#3B82F6', '#FB5C99', '#967F0E', '#1BB0CE', '#6FB511', '#B74BC2'],
+  },
 }

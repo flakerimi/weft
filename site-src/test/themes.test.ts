@@ -10,6 +10,8 @@ import { siteThemeCSS } from '../themes/plugin.ts'
 
 const themeCSS = (name: string) =>
   readFileSync(createRequire(createRequire(import.meta.url).resolve('@weft/ui/styles/base.css')).resolve(`@weft/themes/${name}.css`), 'utf8')
+const chartCSS = (name: string) =>
+  readFileSync(createRequire(createRequire(import.meta.url).resolve('@weft/ui/styles/base.css')).resolve(`@weft/themes/${name}-chart.css`), 'utf8')
 
 /** The declarations of the rule whose selector is exactly `selector`. */
 function rule(css: string, selector: string): string {
@@ -67,6 +69,27 @@ describe('the site themes', () => {
     const css = siteThemeCSS(name, themeCSS(name))
     expect(rule(css, `.gallery-canvas[data-theme="${name}"]`)).toContain('--weft-color-bg:')
     expect(rule(css, `.gallery-canvas[data-theme="${name}"][data-weft-scheme="dark"]`)).toContain('--weft-color-bg:')
+  })
+
+  // A chart on the page has the site theme's chart colours (chart.css brings
+  // them); a theme picked in the menu, or forced on the stage's canvas, brings
+  // its own over them, light and dark.
+  it.each(SITE_THEMES.map((t) => t.name))("%s brings its chart colours, light and dark, scoped as its other tokens", (name) => {
+    const css = siteThemeCSS(name, themeCSS(name), chartCSS(name))
+    const colours = (scheme: 'light' | 'dark') => {
+      const block = scheme === 'light' ? /:where\(:root, \[data-weft-scheme="light"\]\) \{([^}]*)\}/ : /:where\(\[data-weft-scheme="dark"\]\) \{([^}]*)\}/
+      return [...block.exec(chartCSS(name))![1]!.matchAll(/--weft-chart-\d: #[0-9A-F]{6};/g)].map((m) => m[0])
+    }
+    expect(colours('light')).toHaveLength(6)
+    expect(colours('dark')).toHaveLength(6)
+    const at = `:where(:root)[data-site-theme="${name}"]`
+    const light = css.split(`${at}, :where(${at}) [data-weft-scheme="light"] {`).slice(1).join('')
+    const dark = css.split(`${at}[data-weft-scheme="dark"], :where(${at}) [data-weft-scheme="dark"] {`).slice(1).join('')
+    for (const c of colours('light')) expect(light, c).toContain(c)
+    for (const c of colours('dark')) expect(dark, c).toContain(c)
+    if (['neutral', 'lisa'].includes(name)) {
+      for (const c of colours('light')) expect(css.split(`.gallery-canvas[data-theme="${name}"] {`).slice(1).join(''), c).toContain(c)
+    }
   })
 
   it('brings the fonts a theme names that every page does not already have, self-hosted', () => {

@@ -44,6 +44,13 @@ const when = (time: string) => new Date(time).toLocaleString()
       <Card v-else-if="product">
         <template #header>{{ product.name }}</template>
         <Stack :gap="2">
+          <img
+            v-if="product.image?.url"
+            :src="product.image.url"
+            :alt="product.image.name"
+            width="80"
+            height="80"
+          />
           <Stack direction="row" :gap="2" align="center">
             <span>{{ product.price.toFixed(2) }}</span>
             <Badge :label="product.status" :tone="product.status === 'live' ? 'success' : 'neutral'" variant="soft" />

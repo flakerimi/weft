@@ -1107,6 +1107,9 @@ func checkStartupRelations(tables []*table) error {
 	}
 	for _, t := range tables {
 		for _, rel := range t.belongsTo {
+			if rel.target == filesTable {
+				continue
+			}
 			if byName[rel.target] == nil {
 				return startupMistakeError{fmt.Sprintf("warp: %s: %s is tagged data:\"belongs_to=%s\", and no store keeps table %s; register a store for %s.",
 					t.name, rel.col.field, rel.target, rel.target, rel.target)}

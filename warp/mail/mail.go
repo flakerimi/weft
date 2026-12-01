@@ -204,11 +204,15 @@ func (m *Mailer) stop(ctx context.Context) error {
 	return nil
 }
 
-// Send checks msg and sends it: under log it prints and keeps it at once;
-// under smtp it queues it and returns, and the sender sends it. A message
-// the checks refuse is an error that says which part to fix, a mistake of
-// the code that made it. A full queue is a warp.Unavailable, 503, which a
-// handler returns as it is.
+// Send checks msg and sends it: under log it prints and keeps it; under smtp
+// it takes a queue slot at once, queues the message and returns, and the
+// sender sends it. When ctx carries a transaction begun with
+// warp.WithCommitHooks (such as data.DB.Tx), the slot is reserved at once and
+// the message is printed or placed on the queue after the transaction commits,
+// or the slot is given back and nothing is sent if it rolls back. A message
+// the checks refuse is an error that says which part to fix, a mistake of the
+// code that made it. A full queue is a warp.Unavailable, 503, which a handler
+// returns as it is.
 func (m *Mailer) Send(ctx context.Context, msg Message) error {
 	if m == nil {
 		return errors.New("mail: Send was called on no Mailer; list mail.Module() in app/modules.go.")
@@ -218,23 +222,52 @@ func (m *Mailer) Send(ctx context.Context, msg Message) error {
 		return err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	switch m.state {
 	case notStarted:
+		m.mu.Unlock()
 		return errors.New("mail: Send was called before the app started; send from a handler, or after Start.")
 	case stopped:
+		m.mu.Unlock()
 		return errors.New("mail: Send was called after the app stopped; send while it runs.")
 	}
 	if m.s.driver == "log" {
-		m.print(msg)
+		m.mu.Unlock()
+		warp.AfterTx(ctx, func(_ context.Context, committed bool) {
+			if !committed {
+				return
+			}
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.state != running {
+				slog.Warn(fmt.Sprintf("mail to %s (%q) was not sent, since the transaction committed after the app stopped.", to.Address, msg.Subject))
+				return
+			}
+			m.print(msg)
+		})
 		return nil
 	}
 	select {
 	case m.slots <- struct{}{}:
 	default:
+		m.mu.Unlock()
 		return warp.Unavailable("The server is busy sending mail; try again in a moment.")
 	}
-	m.queue <- outgoing{to: to, subject: msg.Subject, data: m.compose(to, msg)} // never blocks: a slot was free
+	out := outgoing{to: to, subject: msg.Subject, data: m.compose(to, msg)}
+	m.mu.Unlock()
+	warp.AfterTx(ctx, func(_ context.Context, committed bool) {
+		if !committed {
+			<-m.slots
+			return
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.state != running {
+			<-m.slots
+			slog.Warn(fmt.Sprintf("mail to %s (%q) was not sent, since the transaction committed after the app stopped.", to.Address, msg.Subject))
+			return
+		}
+		m.queue <- out
+	})
 	return nil
 }
 

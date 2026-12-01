@@ -91,5 +91,11 @@ export function lisa(tokens: LisaTokens, opts: { accent?: string } = {}): Theme 
       standard: pick<Curve>(tokens.curve, 'standard', 'curve'),
       emphasized: pick<Curve>(tokens.curve, 'emphasized', 'curve'),
     },
+    // Series colours, checked in test/chart.test.ts: 3:1 on every ground, apart
+    // from each other, and neighbours apart under red-green colour blindness.
+    chart: {
+      light: ['#566609', '#876DF9', '#E24484', '#90209B', '#B97A13', '#1096C2'],
+      dark: ['#A8A405', '#06AAC7', '#646CF4', '#FB5C99', '#C95B0A', '#B74BC2'],
+    },
   }
 }

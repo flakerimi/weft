@@ -3,9 +3,11 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import EntityDialogCases, { type Item, type ItemInput } from '../fixtures/data/EntityDialogCases.vue'
+import { resetFileFieldsWarning } from '../../src/data/EntityDialog.vue'
 import { changes, entityProblem, humanLabel, inferControl, initialDraft, type EntityFieldConfig, type EntityFieldRule, type EntitySchema } from '../../src/data/entity.ts'
 import { localToWire, wireToLocal } from '../../src/data/when.ts'
 import { type as typeInto } from '../forms/helpers.ts'
+import { press as pressKey } from '../keyboard.ts'
 import { mount } from '../mount.ts'
 import { installResizeObserver } from '../resize-observer.ts'
 import { $, $$, key, overlays, reset, settle } from '../overlays/helpers.ts'
@@ -568,6 +570,346 @@ describe('EntityDialog', () => {
       record,
       rule: SCHEMA.name,
       field: { name: 'name', label: 'Product Name' },
+    })
+  })
+
+  describe('files and images', () => {
+    const FILES_SCHEMA: EntitySchema = {
+      name: { kind: 'string', required: true },
+      cover: {
+        kind: 'object',
+        format: 'image',
+        accept: 'image/png,image/jpeg',
+        max: 5_242_880,
+        upload: '/api/files/products/cover',
+        nullable: true,
+      },
+      manual: {
+        kind: 'object',
+        format: 'file',
+        accept: 'application/pdf',
+        max: 10_485_760,
+        upload: '/api/files/products/manual',
+        nullable: true,
+      },
+    }
+
+    interface FakeXHR {
+      method: string
+      url: string
+      status: number
+      responseText: string
+      body: FormData | null
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null }
+      onload: (() => void) | null
+      onerror: (() => void) | null
+    }
+    let xhrs: FakeXHR[] = []
+    class StubXHR implements FakeXHR {
+      method = ''
+      url = ''
+      status = 0
+      responseText = ''
+      body: FormData | null = null
+      upload = { onprogress: null }
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor() {
+        xhrs.push(this)
+      }
+      open(method: string, url: string) {
+        this.method = method
+        this.url = url
+      }
+      send(body: FormData | null) {
+        this.body = body
+      }
+      abort() {}
+    }
+
+    afterEach(() => {
+      xhrs = []
+      vi.unstubAllGlobals()
+    })
+
+    it('renders FileUpload for image and file fields with useFileFields(), uploads via uploadFile, and submits { cover: { id } } on create', async () => {
+      vi.stubGlobal('XMLHttpRequest', StubXHR)
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test/cover')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const create = vi.fn(async (body: ItemInput) => ({ id: 10, ...body }))
+      await cases({
+        schema: FILES_SCHEMA,
+        name: 'product',
+        fileFields: true,
+        create: fn(create),
+      })
+      const dialog = $('[role="dialog"]', overlays()!)
+      const fileInputs = $$<HTMLInputElement>('input[type="file"]', dialog)
+      expect(fileInputs).toHaveLength(2)
+      expect(fileInputs[0]!.accept).toBe('image/png,image/jpeg')
+      expect(fileInputs[1]!.accept).toBe('application/pdf')
+
+      typeInto($<HTMLInputElement>('input[name="name"]', dialog), 'Brass Lamp')
+      const dt = new DataTransfer()
+      dt.items.add(new File([new Uint8Array(512)], 'lamp.png', { type: 'image/png' }))
+      fileInputs[0]!.files = dt.files
+      fileInputs[0]!.dispatchEvent(new Event('change', { bubbles: true }))
+      await settle()
+
+      expect(xhrs).toHaveLength(1)
+      expect(xhrs[0]!.url).toBe(new URL('/api/files/products/cover', location.href).href)
+      xhrs[0]!.status = 201
+      xhrs[0]!.responseText = JSON.stringify({ id: 77, name: 'lamp.png', type: 'image/png', size: 512 })
+      xhrs[0]!.onload?.()
+      await settle()
+
+      $$('button', dialog).find((b) => b.textContent!.trim() === 'Create')!.click()
+      await settle()
+
+      expect(create).toHaveBeenCalledWith({
+        name: 'Brass Lamp',
+        cover: { id: 77 },
+        manual: null,
+      })
+    })
+
+    it('shows the record’s current file in edit mode, omits an untouched file from the PATCH diff, and sends null when removed', async () => {
+      const record = {
+        id: 4,
+        name: 'Brass Lamp',
+        cover: { id: 12, name: 'lamp.png', type: 'image/png', size: 1500, url: '/api/files/12/lamp.png' },
+        manual: { id: 13, name: 'guide.pdf', type: 'application/pdf', size: 4200, url: '/api/files/13/guide.pdf' },
+      } as unknown as Item
+      const update = vi.fn(async (id: number, body: Partial<ItemInput>) => ({ ...record, id, ...body }))
+      await cases({
+        schema: FILES_SCHEMA,
+        record,
+        name: 'product',
+        fileFields: true,
+        update: fn(update),
+      })
+      const dialog = () => $('[role="dialog"]', overlays()!)
+      expect(dialog().textContent).toContain('lamp.png')
+      expect(dialog().textContent).toContain('guide.pdf')
+
+      // Editing only name does not send cover or manual in the PATCH diff.
+      typeInto($<HTMLInputElement>('input[name="name"]', dialog()), 'Polished Lamp')
+      await settle()
+      $$('button', dialog()).find((b) => b.textContent!.trim() === 'Save')!.click()
+      await settle()
+      expect(update).toHaveBeenLastCalledWith(4, { name: 'Polished Lamp' })
+
+      // Reopen and remove the current cover file -> sends { cover: null }.
+      update.mockClear()
+      unmount!()
+      reset()
+      await cases({
+        schema: FILES_SCHEMA,
+        record,
+        name: 'product',
+        fileFields: true,
+        update: fn(update),
+      })
+      $<HTMLButtonElement>('[aria-label="Remove lamp.png"]', dialog()).click()
+      await settle()
+      expect(dialog().textContent).not.toContain('lamp.png')
+      $$('button', dialog()).find((b) => b.textContent!.trim() === 'Save')!.click()
+      await settle()
+      expect(update).toHaveBeenLastCalledWith(4, { cover: null })
+    })
+
+    it('draws a read-only line with the file’s name and warns once in dev when useFileFields() was not called', async () => {
+      resetFileFieldsWarning()
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const record = {
+          id: 4,
+          name: 'Brass Lamp',
+          cover: { id: 12, name: 'lamp.png', type: 'image/png', size: 1500, url: '/api/files/12/lamp.png' },
+          manual: null,
+        } as unknown as Item
+        await cases({
+          schema: FILES_SCHEMA,
+          record,
+          name: 'product',
+        })
+        const dialog = $('[role="dialog"]', overlays()!)
+        expect(dialog.querySelector('input[type="file"]')).toBeNull()
+        const coverInput = $<HTMLInputElement>('input[name="cover"]', dialog)
+        expect(coverInput.readOnly).toBe(true)
+        expect(coverInput.value).toBe('lamp.png')
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(warn.mock.calls[0]?.[0]).toContain('useFileFields()')
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it('guards Create and Save (by button and Enter) while a file is uploading or failed, allows retry or removal, and omits a removed nullable false / sends null on edit', async () => {
+      vi.stubGlobal('XMLHttpRequest', StubXHR)
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test/cover')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const create = vi.fn(async (body: ItemInput) => ({ id: 10, ...body }))
+      const m = await cases({
+        schema: {
+          name: { kind: 'string', required: true },
+          cover: {
+            kind: 'object',
+            format: 'image',
+            accept: 'image/png',
+            max: 5_242_880,
+            upload: '/api/files/products/cover',
+          },
+        },
+        name: 'product',
+        fileFields: true,
+        create: fn(create),
+      })
+      const dialog = () => $('[role="dialog"]', overlays()!)
+      const submitBtn = (text: string) => $$<HTMLButtonElement>('button', dialog()).find((b) => b.textContent!.trim() === text)!
+      const nameInput = () => $<HTMLInputElement>('input[name="name"]', dialog())
+      const fileInput = () => $<HTMLInputElement>('input[type="file"]', dialog())
+
+      typeInto(nameInput(), 'Brass Lamp')
+      const dt = new DataTransfer()
+      dt.items.add(new File([new Uint8Array(512)], 'lamp.png', { type: 'image/png' }))
+      fileInput().files = dt.files
+      fileInput().dispatchEvent(new Event('change', { bubbles: true }))
+      await settle()
+
+      // 1. While uploading (create mode): Create button stays enabled with aria-disabled="true", pressing Enter in the text input reaches the handler and announces waiting, and clicking Create is refused.
+      expect(xhrs).toHaveLength(1)
+      expect(submitBtn('Create').disabled).toBe(false)
+      expect(submitBtn('Create').getAttribute('aria-disabled')).toBe('true')
+      expect(dialog().textContent).not.toContain('Wait for lamp.png to finish uploading.')
+      expect(pressKey(nameInput(), 'Enter')).toBe(true)
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      expect(m.exposed.isOpen).toBe(true)
+      expect(dialog().textContent).toContain('Wait for lamp.png to finish uploading.')
+
+      submitBtn('Create').click()
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      expect(m.exposed.isOpen).toBe(true)
+
+      // 2. Upload fails (network error): field error is set and blocks submit by button and Enter.
+      xhrs[0]!.onerror?.()
+      await settle()
+      expect(submitBtn('Create').disabled).toBe(false)
+      expect(submitBtn('Create').hasAttribute('aria-disabled')).toBe(false)
+      expect(dialog().textContent).toContain('lamp.png did not upload; try again or remove it.')
+      submitBtn('Create').click()
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      expect(pressKey(nameInput(), 'Enter')).toBe(true)
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      expect(m.exposed.isOpen).toBe(true)
+
+      // 3. Retry upload and succeed -> submits { cover: { id: 88 } }.
+      $<HTMLButtonElement>('[aria-label="Retry lamp.png"]', dialog()).click()
+      await settle()
+      expect(xhrs).toHaveLength(2)
+      expect(submitBtn('Create').disabled).toBe(false)
+      expect(submitBtn('Create').getAttribute('aria-disabled')).toBe('true')
+      xhrs[1]!.status = 201
+      xhrs[1]!.responseText = JSON.stringify({ id: 88, name: 'lamp.png', type: 'image/png', size: 512 })
+      xhrs[1]!.onload?.()
+      await settle()
+      expect(submitBtn('Create').disabled).toBe(false)
+      expect(submitBtn('Create').hasAttribute('aria-disabled')).toBe(false)
+      expect(dialog().textContent).not.toContain('lamp.png did not upload; try again or remove it.')
+
+      // Remove the selection in create mode (non-nullable cover) -> omits cover on create!
+      $<HTMLButtonElement>('[aria-label="Remove lamp.png"]', dialog()).click()
+      await settle()
+      submitBtn('Create').click()
+      await settle()
+      expect(create).toHaveBeenCalledWith({ name: 'Brass Lamp' })
+      expect(m.exposed.isOpen).toBe(false)
+
+      // 4. Edit mode: pending, failed, retry/remove -> sends null on remove or { id } on success.
+      unmount!()
+      reset()
+      xhrs = []
+      const record = {
+        id: 4,
+        name: 'Brass Lamp',
+        cover: { id: 12, name: 'old.png', type: 'image/png', size: 1500, url: '/api/files/12/old.png' },
+        manual: null,
+      } as unknown as Item
+      const update = vi.fn(async (id: number, body: Partial<ItemInput>) => ({ ...record, id, ...body }))
+      const mEdit = await cases({
+        schema: FILES_SCHEMA,
+        record,
+        name: 'product',
+        fileFields: true,
+        update: fn(update),
+      })
+
+      const dt2 = new DataTransfer()
+      dt2.items.add(new File([new Uint8Array(600)], 'new.png', { type: 'image/png' }))
+      fileInput().files = dt2.files
+      fileInput().dispatchEvent(new Event('change', { bubbles: true }))
+      await settle()
+
+      // Pending upload in edit mode: Save enabled with aria-disabled="true", Enter in the text input announces waiting.
+      expect(xhrs).toHaveLength(1)
+      expect(submitBtn('Save').disabled).toBe(false)
+      expect(submitBtn('Save').getAttribute('aria-disabled')).toBe('true')
+      expect(pressKey(nameInput(), 'Enter')).toBe(true)
+      await settle()
+      expect(update).not.toHaveBeenCalled()
+      expect(dialog().textContent).toContain('Wait for new.png to finish uploading.')
+
+      // Fail upload in edit mode: field error blocks Save and Enter.
+      xhrs[0]!.status = 500
+      xhrs[0]!.responseText = 'error'
+      xhrs[0]!.onload?.()
+      await settle()
+      expect(submitBtn('Save').hasAttribute('aria-disabled')).toBe(false)
+      expect(dialog().textContent).toContain('new.png did not upload; try again or remove it.')
+      submitBtn('Save').click()
+      await settle()
+      expect(update).not.toHaveBeenCalled()
+      expect(pressKey(nameInput(), 'Enter')).toBe(true)
+      await settle()
+      expect(update).not.toHaveBeenCalled()
+
+      // Remove the failed selection in edit mode -> clears error and sends { cover: null } on Save.
+      $<HTMLButtonElement>('[aria-label="Remove new.png"]', dialog()).click()
+      await settle()
+      expect(dialog().textContent).not.toContain('new.png did not upload; try again or remove it.')
+      submitBtn('Save').click()
+      await settle()
+      expect(update).toHaveBeenCalledWith(4, { cover: null })
+      expect(mEdit.exposed.isOpen).toBe(false)
+
+      // 5. Edit mode retry and succeed -> sends { cover: { id: 99 } } on Save.
+      update.mockClear()
+      mEdit.exposed.isOpen = true
+      await settle()
+      const dt3 = new DataTransfer()
+      dt3.items.add(new File([new Uint8Array(600)], 'replaced.png', { type: 'image/png' }))
+      fileInput().files = dt3.files
+      fileInput().dispatchEvent(new Event('change', { bubbles: true }))
+      await settle()
+      expect(xhrs).toHaveLength(2)
+      xhrs[1]!.onerror?.()
+      await settle()
+      expect(dialog().textContent).toContain('replaced.png did not upload; try again or remove it.')
+      $<HTMLButtonElement>('[aria-label="Retry replaced.png"]', dialog()).click()
+      await settle()
+      expect(xhrs).toHaveLength(3)
+      xhrs[2]!.status = 201
+      xhrs[2]!.responseText = JSON.stringify({ id: 99, name: 'replaced.png', type: 'image/png', size: 600 })
+      xhrs[2]!.onload?.()
+      await settle()
+      submitBtn('Save').click()
+      await settle()
+      expect(update).toHaveBeenCalledWith(4, { cover: { id: 99 } })
+      expect(mEdit.exposed.isOpen).toBe(false)
     })
   })
 })

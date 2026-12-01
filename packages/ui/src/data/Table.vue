@@ -298,8 +298,8 @@ watch(
 onScopeDispose(() => sizes?.disconnect())
 
 defineExpose({
-  /** Ask `fetch` again for the page shown. */
-  refresh: () => load(),
+  /** Ask `fetch` again for the page shown; with `{ quiet: true }`, keeping the rows shown, without the busy state, until the answer comes. */
+  refresh: (opts?: { quiet?: boolean }) => load(opts),
 })
 </script>
 

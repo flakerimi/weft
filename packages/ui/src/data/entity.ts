@@ -35,6 +35,8 @@ export type EntityControlKind =
   | 'select'
   | 'date'
   | 'datetime'
+  | 'image'
+  | 'file'
 
 export interface EntityFieldConfig {
   /** The field's key in `schema` and `state`. */
@@ -47,7 +49,7 @@ export interface EntityFieldConfig {
   description?: string
   /** Placeholder text for text/number/select controls. */
   placeholder?: string
-  /** Control override (`'textarea'`, `'select'`, `'radio'`, `'switch'`, `'checkbox'`, `'number'`, `'date'`, `'datetime'`, `'input'`, `'text'`, `'email'`, `'url'`). */
+  /** Control override (`'textarea'`, `'select'`, `'radio'`, `'switch'`, `'checkbox'`, `'number'`, `'date'`, `'datetime'`, `'image'`, `'file'`, `'input'`, `'text'`, `'email'`, `'url'`). */
   control?: EntityControlKind
   /** Step for InputNumber (e.g. `0.01` for money, `1` for integers). */
   step?: number
@@ -55,6 +57,12 @@ export interface EntityFieldConfig {
   rows?: number
   /** Choice items for an enum field; default `{ label: humanLabel(v), value: v }` for each value in `rule.enum`. */
   items?: (string | { label: string; value: string | number })[]
+  /** Allowed MIME types for an `image` or `file` field, overriding `rule.accept`. */
+  accept?: string
+  /** Largest file size in bytes for an `image` or `file` field, overriding `rule.max`. */
+  maxSize?: number
+  /** Upload route (`POST /api/files/<table>/<field>`) or custom upload function for an `image` or `file` field, overriding `rule.upload`. */
+  upload?: string | ((file: File, context: { signal: AbortSignal; onProgress: (fraction: number) => void }) => Promise<unknown>)
   /** Hide the field from the auto-rendered form (its rules and field errors are also excluded from the auto-rendered form). */
   hidden?: boolean
 }
@@ -69,6 +77,9 @@ export interface EntityDialogLabels {
   noneOption: string
   /** The name of a datetime field's time, beside its date: `Starts, time`. */
   timeOf: (label: string) => string
+  removeFile: string
+  waitForUpload: (name: string) => string
+  uploadFailed: (name: string) => string
   unreachable: string
   unavailable: string
   pageFailed: string
@@ -83,6 +94,9 @@ export const ENTITY_DIALOG_LABELS: EntityDialogLabels = {
   close: 'Close',
   noneOption: 'None',
   timeOf: (label) => `${label}, time`,
+  removeFile: 'Remove',
+  waitForUpload: (name) => `Wait for ${name} to finish uploading.`,
+  uploadFailed: (name) => `${name} did not upload; try again or remove it.`,
   unreachable: 'The server could not be reached; check the connection and try again.',
   unavailable: 'The server could not answer right now; try again in a moment.',
   pageFailed: 'Something went wrong on this page; reload it and try again.',
@@ -93,6 +107,7 @@ export interface DataResource<T, TInput extends object = any> {
   create?: (body: TInput) => Promise<T>
   update?: (id: any, body: Partial<TInput>) => Promise<T>
   remove?: (id: any) => Promise<unknown>
+  uploads?: Record<string, string>
 }
 
 export interface DataTableFilter {
@@ -156,6 +171,7 @@ export function humanLabel(key: string): string {
 
 /** Returns true when a schema rule is a non-scalar kind (`list`, `record`, `object`) that requires a slot rather than an auto-rendered scalar input. */
 export function isNonScalarRule(rule: EntityFieldRule | undefined): boolean {
+  if (rule?.format === 'image' || rule?.format === 'file') return false
   const k = ruleKind(rule)
   return k === 'list' || k === 'record' || k === 'object'
 }
@@ -163,7 +179,7 @@ export function isNonScalarRule(rule: EntityFieldRule | undefined): boolean {
 /** Chooses the control kind for a schema rule and optional field configuration at `width`. */
 export function inferControl(rule: EntityFieldRule | undefined, config: Partial<EntityFieldConfig> | undefined, width: Width): Exclude<EntityControlKind, 'input'> {
   if (config?.control) return config.control === 'input' ? (rule?.email ? 'email' : rule?.url ? 'url' : 'text') : config.control
-  if (rule?.format === 'date' || rule?.format === 'datetime') return rule.format
+  if (rule?.format === 'date' || rule?.format === 'datetime' || rule?.format === 'image' || rule?.format === 'file') return rule.format
   const choices = config?.items ?? rule?.enum
   if (choices && choices.length > 0) {
     return choices.length <= 4 && width !== 'narrow' ? 'radio' : 'select'
@@ -258,6 +274,13 @@ export function initialDraft<T extends object, TInput extends object>(
   return out as TInput
 }
 
+function sameFileValue(a: unknown, b: unknown): boolean {
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false
+  const idA = (a as { id?: unknown }).id
+  const idB = (b as { id?: unknown }).id
+  return typeof idA === 'number' && idA === idB
+}
+
 /** Returns only the fields in `values` that differ from `was`, normalizing nullable empty values to `null`. */
 export function changes<TInput extends object, T extends object>(
   values: TInput,
@@ -273,6 +296,9 @@ export function changes<TInput extends object, T extends object>(
     const rule = schema[key]
     const nextVal = rule?.nullable ? (vals[key] ?? null) : vals[key]
     const prevVal = rule?.nullable ? (orig[key] ?? null) : orig[key]
+    if ((rule?.format === 'image' || rule?.format === 'file') && sameFileValue(nextVal, prevVal)) {
+      continue
+    }
     if (!Object.is(nextVal, prevVal)) {
       out[key] = nextVal
     }
@@ -338,5 +364,12 @@ export interface DateFields {
 }
 
 export const dateFieldsKey: InjectionKey<DateFields> = Symbol('weft-date-fields')
+
+/** The file upload control useFileFields gives the EntityDialogs below it. */
+export interface FileFields {
+  FileUpload: Component
+}
+
+export const fileFieldsKey: InjectionKey<FileFields> = Symbol('weft-file-fields')
 
 export type { ChoiceItem, SelectOption }
