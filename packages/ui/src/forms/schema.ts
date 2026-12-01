@@ -63,10 +63,15 @@ export interface FieldRule {
    */
   nullable?: boolean
   /**
-   * The field is a time: `date`, a date alone (`2026-03-29T00:00:00Z`), or
-   * `datetime`, an instant in UTC, as weft gen's schema says. Not checked.
+   * The field is a time (`date`, a date alone `2026-03-29T00:00:00Z`, or
+   * `datetime`, an instant in UTC) or an uploaded file (`image` or `file`), as
+   * weft gen's schema says. Not checked.
    */
-  format?: 'date' | 'datetime'
+  format?: 'date' | 'datetime' | 'image' | 'file'
+  /** The allowed MIME types for an `image` or `file` field, comma-separated. Not checked by Form. */
+  accept?: string
+  /** The upload route (`POST /api/files/<table>/<field>`) for an `image` or `file` field. Not checked. */
+  upload?: string
 }
 
 /** Rules by field name. */

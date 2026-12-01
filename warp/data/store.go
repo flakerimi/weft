@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flakerimi/weft/internal/datahook"
 	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/events"
 )
 
 // Record is what every model embeds, by value: its id and the times it was
@@ -61,6 +63,15 @@ func NewStore[T any](db *DB, table string) *Store[T] {
 	}
 	if ok && db.add(t) {
 		s.t = t
+		if t.hasFiles() && db.app != nil {
+			recordTableFileMeta(reflect.TypeFor[T](), table, "", nil, db.app)
+			for _, c := range t.cols {
+				if c.file.isFile {
+					datahook.RequireModule(db.app, "storage", fmt.Sprintf("%s: %s has a *data.File field and the app has no storage module; list storage.Module() in app/modules.go.", table, c.field))
+					break
+				}
+			}
+		}
 	}
 	return s
 }
@@ -136,6 +147,9 @@ func (s *Store[T]) get(ctx context.Context, id int64, lock bool) (T, error) {
 	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv}); err != nil {
 		return v, err
 	}
+	if err := s.t.loadFiles(ctx, q, d, []reflect.Value{rv}); err != nil {
+		return v, err
+	}
 	return v, nil
 }
 
@@ -150,7 +164,7 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	if v == nil {
 		return fmt.Errorf("data: Create of %s was given a nil record", s.name)
 	}
-	if (len(s.t.belongsTo) > 0 || len(s.t.manyToMany) > 0 || len(s.t.hasMany) > 0) && !s.db.inTx(ctx) {
+	if (len(s.t.belongsTo) > 0 || len(s.t.manyToMany) > 0 || len(s.t.hasMany) > 0 || s.t.hasFiles()) && !s.db.inTx(ctx) {
 		return s.db.Tx(ctx, func(txCtx context.Context) error {
 			return s.Create(txCtx, v)
 		})
@@ -158,6 +172,11 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 	rv := reflect.ValueOf(v).Elem()
 	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, nil, false, s.db.inTx(ctx)); err != nil {
 		return err
+	}
+	if s.t.hasFiles() {
+		if err := s.t.validatePendingFiles(ctx, s.db, q, d, rv, nil, false, nil); err != nil {
+			return err
+		}
 	}
 	now := s.db.now()
 	cols := s.t.inserted()
@@ -194,10 +213,19 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			return err
 		}
 	}
+	if s.t.hasFiles() {
+		if err := s.t.attachPendingFiles(ctx, q, d, id, rv, nil, false, nil); err != nil {
+			return err
+		}
+	}
 	origRec := *rv.FieldByIndex(s.t.record).Addr().Interface().(*Record)
 	rec := rv.FieldByIndex(s.t.record).Addr().Interface().(*Record)
 	rec.ID, rec.CreatedAt, rec.UpdatedAt = id, now, now
 	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{rv}); err != nil {
+		*rec = origRec
+		return err
+	}
+	if err := s.t.loadFiles(ctx, q, d, []reflect.Value{rv}); err != nil {
 		*rec = origRec
 		return err
 	}
@@ -219,6 +247,7 @@ func (s *Store[T]) Create(ctx context.Context, v *T) error {
 			rv.FieldByIndex(c.index).SetZero()
 		}
 	}
+	s.emitID(ctx, "created", id)
 	return nil
 }
 
@@ -270,7 +299,14 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 			break
 		}
 	}
-	if (hasBelongsTo || len(m2mRels) > 0 || len(s.t.hasMany) > 0) && !s.db.inTx(ctx) {
+	hasFileCol := false
+	for _, c := range cols {
+		if c.file.isFile {
+			hasFileCol = true
+			break
+		}
+	}
+	if (hasBelongsTo || hasFileCol || len(m2mRels) > 0 || len(s.t.hasMany) > 0 || s.t.hasFiles()) && !s.db.inTx(ctx) {
 		var txOut T
 		err := s.db.Tx(ctx, func(txCtx context.Context) error {
 			var err error
@@ -282,6 +318,16 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 	rv := reflect.ValueOf(v).Elem()
 	if err := s.t.validateBelongsTo(ctx, s.db, q, d, rv, cols, true, s.db.inTx(ctx)); err != nil {
 		return out, err
+	}
+	var existingFiles map[string]int64
+	if hasFileCol {
+		existingFiles, err = s.t.readRecordFileIDs(ctx, q, d, id)
+		if err != nil {
+			return out, err
+		}
+		if err := s.t.validatePendingFiles(ctx, s.db, q, d, rv, cols, true, existingFiles); err != nil {
+			return out, err
+		}
 	}
 	outRV := reflect.ValueOf(&out).Elem()
 	if len(cols) == 0 {
@@ -314,7 +360,31 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
 			return out, err
 		}
+		if err := s.t.loadFiles(ctx, q, d, []reflect.Value{outRV}); err != nil {
+			return out, err
+		}
+		s.emitID(ctx, "updated", id)
 		return out, nil
+	}
+	var oldFilesToDelete []int64
+	if hasFileCol {
+		for _, c := range cols {
+			if !c.file.isFile {
+				continue
+			}
+			oldID := existingFiles[c.name]
+			if oldID <= 0 {
+				continue
+			}
+			fv := rv.FieldByIndex(c.index)
+			var newID int64
+			if !fv.IsNil() {
+				newID = fv.Interface().(*File).ID
+			}
+			if newID != oldID {
+				oldFilesToDelete = append(oldFilesToDelete, oldID)
+			}
+		}
 	}
 	args := make([]any, 0, len(cols)+2)
 	for _, c := range cols {
@@ -333,6 +403,14 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		case err != nil:
 			return out, s.taken(ctx, d, err)
 		}
+		if hasFileCol {
+			if err := s.t.attachPendingFiles(ctx, q, d, id, rv, cols, true, existingFiles); err != nil {
+				return out, err
+			}
+			if err := s.db.deleteFilesAndRemoveAfterCommit(ctx, q, d, oldFilesToDelete); err != nil {
+				return out, err
+			}
+		}
 		if len(m2mRels) > 0 {
 			if err := s.t.syncManyToMany(ctx, s.db, q, d, id, rv, m2mRels); err != nil {
 				return out, err
@@ -341,6 +419,10 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 		if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
 			return out, err
 		}
+		if err := s.t.loadFiles(ctx, q, d, []reflect.Value{outRV}); err != nil {
+			return out, err
+		}
+		s.emitID(ctx, "updated", id)
 		return out, nil
 	}
 	if _, err := q.ExecContext(ctx, s.t.updateSQL(d, cols), args...); err != nil {
@@ -353,6 +435,14 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 	if err != nil {
 		return out, unavailable(ctx, d, err)
 	}
+	if hasFileCol {
+		if err := s.t.attachPendingFiles(ctx, q, d, id, rv, cols, true, existingFiles); err != nil {
+			return out, err
+		}
+		if err := s.db.deleteFilesAndRemoveAfterCommit(ctx, q, d, oldFilesToDelete); err != nil {
+			return out, err
+		}
+	}
 	if len(m2mRels) > 0 {
 		if err := s.t.syncManyToMany(ctx, s.db, q, d, id, rv, m2mRels); err != nil {
 			return out, err
@@ -361,6 +451,10 @@ func (s *Store[T]) Update(ctx context.Context, id int64, v *T, fields []string) 
 	if err := s.t.loadRelations(ctx, s.db, q, d, []reflect.Value{outRV}); err != nil {
 		return out, err
 	}
+	if err := s.t.loadFiles(ctx, q, d, []reflect.Value{outRV}); err != nil {
+		return out, err
+	}
+	s.emitID(ctx, "updated", id)
 	return out, nil
 }
 
@@ -370,13 +464,25 @@ func (s *Store[T]) Delete(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if s.t.hasBelongsToChildren(s.db) && !s.db.inTx(ctx) {
+	if (s.t.hasBelongsToChildren(s.db) || (!s.t.soft && s.t.hasFiles())) && !s.db.inTx(ctx) {
 		return s.db.Tx(ctx, func(txCtx context.Context) error {
 			return s.Delete(txCtx, id)
 		})
 	}
 	if err := s.t.checkBelongsToChildren(ctx, s.db, q, d, id, s.db.inTx(ctx)); err != nil {
 		return err
+	}
+	var oldFileIDs []int64
+	if !s.t.soft && s.t.hasFiles() {
+		existing, err := s.t.readRecordFileIDs(ctx, q, d, id)
+		if err != nil {
+			return err
+		}
+		for _, fid := range existing {
+			if fid > 0 {
+				oldFileIDs = append(oldFileIDs, fid)
+			}
+		}
 	}
 	var res sql.Result
 	if s.t.soft {
@@ -397,7 +503,37 @@ func (s *Store[T]) Delete(ctx context.Context, id int64) error {
 	if n == 0 {
 		return s.notFound(id)
 	}
+	if len(oldFileIDs) > 0 {
+		if err := s.db.deleteFilesAndRemoveAfterCommit(ctx, q, d, oldFileIDs); err != nil {
+			return err
+		}
+	}
+	s.emitID(ctx, "deleted", id)
 	return nil
+}
+
+type idPayload struct {
+	ID int64 `json:"id"`
+}
+
+type countPayload struct {
+	Count int `json:"count"`
+}
+
+func (s *Store[T]) emitID(ctx context.Context, action string, id int64) {
+	if s.db != nil {
+		if bus := events.For(s.db.app); bus != nil {
+			_ = bus.EmitFor(ctx, s.db, s.name+"."+action, idPayload{ID: id})
+		}
+	}
+}
+
+func (s *Store[T]) emitCount(ctx context.Context, count int) {
+	if count > 0 && s.db != nil {
+		if bus := events.For(s.db.app); bus != nil {
+			_ = bus.EmitFor(ctx, s.db, s.name+".changed", countPayload{Count: count})
+		}
+	}
 }
 
 // DeleteBy removes every record whose field, named as in JSON, equals value,
@@ -443,7 +579,8 @@ func (s *Store[T]) DeleteBefore(ctx context.Context, field string, t time.Time) 
 // each: in a transaction, after checking that no record of another store
 // belongs to one, when some store may; and by marking them on a soft store.
 func (s *Store[T]) deleteWhere(ctx context.Context, c *column, op string, arg any) (int, error) {
-	if s.t.hasBelongsToChildren(s.db) && !s.db.inTx(ctx) {
+	hasFilesToRemove := !s.t.soft && s.t.hasFiles()
+	if (s.t.hasBelongsToChildren(s.db) || hasFilesToRemove) && !s.db.inTx(ctx) {
 		var n int
 		err := s.db.Tx(ctx, func(txCtx context.Context) error {
 			var err error
@@ -460,8 +597,13 @@ func (s *Store[T]) deleteWhere(ctx context.Context, c *column, op string, arg an
 	if s.t.soft {
 		stamp = []any{d.timeValue(s.db.now())}
 	}
-	if !s.t.hasBelongsToChildren(s.db) {
-		return s.deleted(ctx, d, q, s.t.deleteWhereSQL(d, c, op, 0), append(stamp, arg)...)
+	if !s.t.hasBelongsToChildren(s.db) && !hasFilesToRemove {
+		n, err := s.deleted(ctx, d, q, s.t.deleteWhereSQL(d, c, op, 0), append(stamp, arg)...)
+		if err != nil {
+			return 0, err
+		}
+		s.emitCount(ctx, n)
+		return n, nil
 	}
 	// Only the records checked for children, each locked by the check, are
 	// deleted: one that another transaction moves into the condition after
@@ -473,6 +615,20 @@ func (s *Store[T]) deleteWhere(ctx context.Context, c *column, op string, arg an
 	for _, id := range ids {
 		if err := s.t.checkBelongsToChildren(ctx, s.db, q, d, id, s.db.inTx(ctx)); err != nil {
 			return 0, err
+		}
+	}
+	var oldFileIDs []int64
+	if hasFilesToRemove {
+		for _, id := range ids {
+			existing, err := s.t.readRecordFileIDs(ctx, q, d, id)
+			if err != nil {
+				return 0, err
+			}
+			for _, fid := range existing {
+				if fid > 0 {
+					oldFileIDs = append(oldFileIDs, fid)
+				}
+			}
 		}
 	}
 	total := 0
@@ -489,6 +645,12 @@ func (s *Store[T]) deleteWhere(ctx context.Context, c *column, op string, arg an
 		}
 		total += n
 	}
+	if len(oldFileIDs) > 0 {
+		if err := s.db.deleteFilesAndRemoveAfterCommit(ctx, q, d, oldFileIDs); err != nil {
+			return 0, err
+		}
+	}
+	s.emitCount(ctx, total)
 	return total, nil
 }
 

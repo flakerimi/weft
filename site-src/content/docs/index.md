@@ -36,6 +36,8 @@ Then read the guides as you need them:
 - [Accounts](guides/accounts.md): invitations, sign-up and password reset.
 - [Mail](guides/mail.md): printed to the log, or sent over SMTP.
 - [Middleware](guides/middleware.md): security headers, a request log and a rate limit.
+- [Files](guides/files.md): images and files on records, uploaded to `/api/files/` and drawn with `FileUpload`.
+- [Live data](guides/live.md): events after commit, server-sent events at `/api/live`, `useLive`, `useLiveSeries`, and live tables.
 - [Types from Go](guides/types-from-go.md): the typed client and form rules `weft gen` writes.
 - [Serving from Go](guides/go-serving.md): what `warp.Serve` sends, and when.
 - [Themes](guides/themes.md): colours, type and spacing as tokens.

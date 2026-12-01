@@ -178,9 +178,9 @@ func assertCreated(t *testing.T, dir string) {
 			t.Errorf(".env.sample lacks %q: %q", want, sample)
 		}
 	}
-	// Every setting of mail, the login and middleware is in .env.sample, as a
-	// comment holding its default or an example.
-	for _, key := range []string{"MAIL", "MAIL_HOST", "MAIL_PORT", "MAIL_USER", "MAIL_PASSWORD", "MAIL_FROM", "AUTH_REGISTRATION", "API_KEYS", "LOG", "RATE_LIMIT"} {
+	// Every setting of mail, the login, middleware, storage and live is in
+	// .env.sample, as a comment holding its default or an example.
+	for _, key := range []string{"MAIL", "MAIL_HOST", "MAIL_PORT", "MAIL_USER", "MAIL_PASSWORD", "MAIL_FROM", "AUTH_REGISTRATION", "API_KEYS", "LOG", "RATE_LIMIT", "STORAGE", "STORAGE_DIR", "STORAGE_MAX_MB", "LIVE", "LIVE_MAX_STREAMS"} {
 		if !strings.Contains(sample, "\n# "+key+"=") {
 			t.Errorf(".env.sample has no line # %s=…: %q", key, sample)
 		}
@@ -193,10 +193,10 @@ func assertCreated(t *testing.T, dir string) {
 	}
 	modules := read("app/modules.go")
 	at := -1
-	for _, m := range []string{"middleware", "data", "mail", "auth", "hello"} {
+	for _, m := range []string{"middleware", "data", "mail", "events", "storage", "auth", "live", "hello"} {
 		i := strings.Index(modules, "\t\t"+m+".Module(),\n")
 		if i <= at {
-			t.Errorf("app/modules.go does not list middleware, data, mail, auth and hello in that order: %q", modules)
+			t.Errorf("app/modules.go does not list middleware, data, mail, events, storage, auth, live and hello in that order: %q", modules)
 			break
 		}
 		at = i

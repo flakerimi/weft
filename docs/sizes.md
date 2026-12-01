@@ -20,7 +20,7 @@ page pays before anyone touches it.
 
 | What | Brotli |
 | --- | ---: |
-| Vue runtime (Vapor), its own chunk in each build, with Vite's preload helper where the build has one, as a page build's shared runtime has it | 17.67 to 27.84 KB |
+| Vue runtime (Vapor), its own chunk in each build, with Vite's preload helper where the build has one, as a page build's shared runtime has it | 17.67 to 27.91 KB |
 | `styles/base.css`, inlined on every page by the page build | 0.32 KB |
 
 Vue's runtime is tree-shaken per build, so it varies with the Vue features a
@@ -35,7 +35,7 @@ component uses. Neither is counted in the rows below.
 | Accordion | 2.79 | — | 0.76 | 3.55 |
 | Alert | 2.85 | 0.70 | 1.72 | 4.57 |
 | AppShell | 18.57 | 0.70 | 3.79 | 22.36 |
-| AreaChart | 4.04 | — | 1.09 | 5.13 |
+| AreaChart | 4.28 | — | 1.12 | 5.39 |
 | Avatar | 1.33 | — | 0.52 | 1.85 |
 | AvatarGroup | 1.35 | — | 0.40 | 1.74 |
 | Badge | 0.86 | — | 0.80 | 1.66 |
@@ -55,7 +55,7 @@ component uses. Neither is counted in the rows below.
 | Container | 0.77 | — | 0.14 | 0.92 |
 | ContextMenu | 14.62 | — | 1.90 | 16.52 |
 | Cta | 2.70 | 0.69 | 1.79 | 4.49 |
-| DataTable | 40.49 | 0.70 | 5.69 | 46.18 |
+| DataTable | 42.84 | 2.06 | 5.71 | 48.56 |
 | DatePicker | 11.83 | 14.84 | 2.72 | 14.55 |
 | DateRangePicker | 25.75 | — | 2.73 | 28.47 |
 | Dialog | 8.07 | 0.70 | 2.27 | 10.34 |
@@ -63,7 +63,7 @@ component uses. Neither is counted in the rows below.
 | Drawer | 6.94 | 0.70 | 2.29 | 9.24 |
 | DropdownMenu | 15.05 | 0.70 | 2.34 | 17.39 |
 | EmptyState | 2.36 | 0.69 | 1.60 | 3.96 |
-| EntityDialog | 31.93 | 0.70 | 4.62 | 36.55 |
+| EntityDialog | 33.68 | 0.70 | 4.62 | 38.30 |
 | ErrorState | 2.37 | 0.70 | 1.55 | 3.92 |
 | Faq | 3.91 | — | 1.11 | 5.02 |
 | FeatureGrid | 3.02 | — | 1.26 | 4.28 |
@@ -83,7 +83,7 @@ component uses. Neither is counted in the rows below.
 | InputTime | 6.42 | — | 0.95 | 7.37 |
 | Island | 0.77 | — | 0.25 | 1.03 |
 | Kbd | 0.59 | — | 0.27 | 0.86 |
-| LineChart | 3.91 | — | 1.09 | 5.00 |
+| LineChart | 4.11 | — | 1.12 | 5.22 |
 | Link | 0.87 | — | 0.32 | 1.20 |
 | Listbox | 8.67 | — | 1.54 | 10.21 |
 | NavigationMenu | 16.78 | 0.70 | 3.04 | 19.82 |
@@ -102,13 +102,13 @@ component uses. Neither is counted in the rows below.
 | Sheet | 6.60 | 0.70 | 2.27 | 8.87 |
 | Skeleton | 0.53 | — | 0.45 | 0.97 |
 | Slider | 3.38 | — | 1.02 | 4.39 |
-| Sparkline | 2.53 | — | 1.15 | 3.67 |
+| Sparkline | 2.69 | — | 1.16 | 3.85 |
 | Spinner | 0.51 | — | 0.53 | 1.04 |
 | Stack | 0.35 | — | 0.27 | 0.62 |
 | StatCard | 2.83 | — | 1.06 | 3.88 |
 | Stepper | 3.36 | — | 1.04 | 4.40 |
 | Switch | 1.99 | — | 1.42 | 3.40 |
-| Table | 12.08 | 0.70 | 2.79 | 14.88 |
+| Table | 12.09 | 0.70 | 2.82 | 14.91 |
 | Tabs | 4.05 | — | 1.34 | 5.39 |
 | Testimonials | 3.15 | — | 1.05 | 4.20 |
 | Textarea | 2.41 | — | 0.54 | 2.95 |
@@ -121,7 +121,7 @@ component uses. Neither is counted in the rows below.
 | Tree | 3.95 | — | 0.74 | 4.69 |
 | WeftProvider | 0.98 | — | 0.27 | 1.25 |
 
-The five heaviest: DataTable (46.18 KB), EntityDialog (36.55 KB), DateRangePicker (28.47 KB), Combobox (25.05 KB), Select (22.70 KB).
+The five heaviest: DataTable (48.56 KB), EntityDialog (38.30 KB), DateRangePicker (28.47 KB), Combobox (25.05 KB), Select (22.70 KB).
 
 ## Tree-shaking
 

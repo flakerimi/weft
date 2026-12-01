@@ -11,11 +11,13 @@
 // side (`format: 'datetime'`), when useDateFields gave them, else the
 // browser's own date and datetime-local inputs; the draft holds what the wire
 // holds, and the controls convert (see when.ts).
-import { computed, inject, onMounted, reactive, ref, shallowRef, useSlots, useTemplateRef, watch } from 'vue'
+import { computed, inject, onMounted, reactive, ref, shallowRef, toRaw, useSlots, useTemplateRef, watch } from 'vue'
+import { useLocale } from '../adaptive/locale.ts'
 import { useWidth } from '../adaptive/useWidth.ts'
 import Button from '../basics/Button.vue'
 import Alert from '../feedback/Alert.vue'
 import Checkbox from '../forms/Checkbox.vue'
+import { formatSize, type Upload } from '../forms/files.ts'
 import Form from '../forms/Form.vue'
 import FormField from '../forms/FormField.vue'
 import type { FormApi } from '../forms/form-state.ts'
@@ -28,6 +30,7 @@ import Textarea from '../forms/Textarea.vue'
 import { useControllable } from '../headless/useControllable.ts'
 import { useId } from '../headless/useId.ts'
 import Stack from '../layout/Stack.vue'
+import CloseButton from '../overlays/CloseButton.vue'
 import Dialog from '../overlays/Dialog.vue'
 import Select from '../selection/Select.vue'
 import {
@@ -36,6 +39,7 @@ import {
   ENTITY_DIALOG_LABELS,
   entityProblem,
   fieldChoices,
+  fileFieldsKey,
   humanLabel,
   inferControl,
   initialDraft,
@@ -47,38 +51,39 @@ import {
   type EntityFieldRule,
   type EntitySchema,
 } from './entity.ts'
+import { uploadFile, type FileRef } from './upload.ts'
 import { dateToWire, localToWire, wireToDate, wireToLocal } from './when.ts'
 import '../styles/base.css'
 
 const props = withDefaults(
   defineProps<{
-    /** Open or closed, bound with `v-model:open`. */
+    /** Open state (`v-model:open`). */
     open?: boolean
-    /** Whether it starts open when `v-model:open` is not bound. */
+    /** Starts open when `v-model:open` is not bound. */
     defaultOpen?: boolean
-    /** `null` or `undefined` for create mode; a record for edit mode. */
+    /** `null` for create; a record for edit. */
     record?: T | null
-    /** The generated `schema.<Name>Input` object. */
+    /** Generated `schema.<Name>Input`. */
     schema: EntitySchema
-    /** Called on create submit (`record == null`). */
+    /** Create handler (`record == null`). */
     create?: (body: TInput) => Promise<T>
-    /** Called on edit submit (`record != null`) with only changed fields. */
+    /** Edit handler (`record != null`), called with changed fields. */
     update?: (id: any, body: Partial<TInput>) => Promise<T>
-    /** Key used to read the record ID for `update`; default `'id'`. */
+    /** Record ID property; default `'id'`. */
     idKey?: string
-    /** Key used to read the record's display name for the edit title; default `'name'`, falling back to `'title'`, then `name`. */
+    /** Title property for edit; default `'name'`, then `'title'`. */
     labelKey?: string
-    /** Singular entity name (e.g. `'product'`), used for default titles (`"New product"`, `"Edit Kettle"`). */
+    /** Singular name (e.g. `'product'`). */
     name?: string
-    /** Explicit dialog title override. */
+    /** Dialog title override. */
     title?: string
-    /** Optional dialog description. */
+    /** Dialog description. */
     description?: string
-    /** Initial field values for create mode. */
+    /** Initial values for create. */
     defaults?: Partial<TInput> | (() => Partial<TInput>)
-    /** Ordered field configurations (`name`, `label`, `hint`, `description`, `placeholder`, `control`, `step`, `rows`, `items`, `hidden`). */
+    /** Ordered field configs. */
     fields?: EntityFieldConfig[]
-    /** The words it says; give some or all to translate them. */
+    /** Labels override. */
     labels?: Partial<EntityDialogLabels>
   }>(),
   {
@@ -113,6 +118,7 @@ defineSlots<{
 }>()
 
 const slots = useSlots()
+const locale = useLocale(() => undefined)
 const t = computed<EntityDialogLabels>(() => ({ ...ENTITY_DIALOG_LABELS, ...props.labels }))
 const open = useControllable<{ open?: boolean }, 'open'>(props, 'open', emit, () => props.defaultOpen)
 
@@ -120,13 +126,23 @@ const viewport = shallowRef<HTMLElement | null>(null)
 onMounted(() => (viewport.value = document.documentElement))
 const width = useWidth(viewport, { prepaint: false })
 
-// The date and time controls, when useDateFields gave them.
+// The date and time controls, when useDateFields gave them, and the file
+// upload control, when useFileFields gave it.
 const timeFields = inject(dateFieldsKey, null)
+const fileFields = inject(fileFieldsKey, null)
 
 const draft = reactive<Record<string, unknown>>({})
 // A datetime's date and time while only one of them is set, which the draft,
 // an instant or null, cannot hold.
 const halves = reactive<Record<string, { date: string | null; time: string | null }>>({})
+// The browser File currently selected in a FileUpload control, by field name.
+const pickedFiles = reactive<Record<string, File | null>>({})
+// Each file field's upload state ('uploading' | 'done' | 'error'), by field name.
+const uploadStates = reactive<Record<string, 'uploading' | 'done' | 'error'>>({})
+const said = ref('')
+function say(words: string) {
+  said.value = said.value === words ? `${words} ` : words
+}
 const uid = useId('entity')
 const getDraft = (): TInput => draft as TInput
 const problem = ref('')
@@ -140,6 +156,9 @@ function resetDraft() {
   }
   Object.assign(draft, next)
   for (const k of Object.keys(halves)) delete halves[k]
+  for (const k of Object.keys(pickedFiles)) delete pickedFiles[k]
+  for (const k of Object.keys(uploadStates)) delete uploadStates[k]
+  said.value = ''
   problem.value = ''
   formKey.value++
 }
@@ -193,6 +212,16 @@ const entries = computed<FieldEntry[]>(() => {
   }
   return out
 })
+
+watch(
+  entries,
+  (list) => {
+    if (import.meta.env.DEV && !fileFields && list.some((e) => e.control === 'image' || e.control === 'file')) {
+      warnMissingFileFields()
+    }
+  },
+  { immediate: true },
+)
 
 const renderedKeys = computed(() => new Set<string>(entries.value.map((e) => e.key)))
 
@@ -304,7 +333,124 @@ function setLocalText(key: string, v: unknown) {
   writeLocal(key, { date, time: time?.slice(0, 5) ?? null })
 }
 
+// An image or file field: uploads to the rule's (or field's) upload path,
+// stores `{ id }` in the draft once uploaded, and shows the record's current
+// file until a new one is picked or the current one is removed.
+function clearFieldError(key: string) {
+  const cur = form.value?.errors ?? {}
+  if (key in cur) {
+    const { [key]: _gone, ...rest } = cur
+    form.value?.setErrors(rest)
+  }
+}
+function setFieldError(key: string, msg: string) {
+  const cur = form.value?.errors ?? {}
+  form.value?.setErrors({ ...cur, [key]: msg })
+}
+function uploadHandlerFor(entry: FieldEntry): Upload | undefined {
+  const custom = entry.field.upload
+  const runner: Upload | undefined =
+    typeof custom === 'function'
+      ? custom
+      : (() => {
+          const url = custom ?? entry.rule.upload
+          return url ? (file, ctx) => uploadFile(url, file, ctx) : undefined
+        })()
+  if (!runner) return undefined
+  const key = entry.key
+  return async (file, ctx) => {
+    uploadStates[key] = 'uploading'
+    clearFieldError(key)
+    try {
+      const res = await runner(file, ctx)
+      if (!ctx.signal.aborted && toRaw(pickedFiles[key]) === toRaw(file)) {
+        uploadStates[key] = 'done'
+        clearFieldError(key)
+        if (typeof res === 'object' && res !== null && typeof (res as { id?: unknown }).id === 'number') {
+          draft[key] = { id: (res as FileRef).id }
+        }
+      }
+      return res
+    } catch (err) {
+      if (!ctx.signal.aborted && toRaw(pickedFiles[key]) === toRaw(file)) {
+        uploadStates[key] = 'error'
+        setFieldError(key, t.value.uploadFailed(file.name))
+      }
+      throw err
+    }
+  }
+}
+function getPickedFile(key: string): File | null {
+  return pickedFiles[key] ?? null
+}
+function setPickedFile(key: string, v: File[] | File | null) {
+  const next = Array.isArray(v) ? (v[0] ?? null) : (v ?? null)
+  pickedFiles[key] = next ? toRaw(next) : null
+  if (!next) {
+    delete uploadStates[key]
+    clearFieldError(key)
+    draft[key] = null
+  }
+}
+function onFileUploaded(key: string, result: unknown) {
+  uploadStates[key] = 'done'
+  clearFieldError(key)
+  if (typeof result === 'object' && result !== null && typeof (result as { id?: unknown }).id === 'number') {
+    draft[key] = { id: (result as FileRef).id }
+  }
+}
+function onFileUploadError(key: string, file: File) {
+  if (toRaw(pickedFiles[key]) !== toRaw(file)) return
+  uploadStates[key] = 'error'
+  setFieldError(key, t.value.uploadFailed(file.name))
+}
+function onFileRemoved(key: string) {
+  pickedFiles[key] = null
+  delete uploadStates[key]
+  clearFieldError(key)
+  draft[key] = null
+}
+const uploadingFile = computed<File | null>(() => {
+  for (const [k, st] of Object.entries(uploadStates)) {
+    if (st === 'uploading' && pickedFiles[k]) return pickedFiles[k]!
+  }
+  return null
+})
+function currentFile(key: string): FileRef | null {
+  if (pickedFiles[key]) return null
+  const val = draft[key]
+  if (typeof val === 'object' && val !== null && typeof (val as { name?: unknown }).name === 'string' && (val as { name: string }).name !== '') {
+    return val as FileRef
+  }
+  return null
+}
+
+function onFormError() {
+  if (uploadingFile.value) say(t.value.waitForUpload(uploadingFile.value.name))
+}
+
+function onSubmitClick(event: MouseEvent) {
+  if (!uploadingFile.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  say(t.value.waitForUpload(uploadingFile.value.name))
+}
+
 async function onSubmit(values: Record<string, unknown>) {
+  if (uploadingFile.value) {
+    say(t.value.waitForUpload(uploadingFile.value.name))
+    return
+  }
+  const failedFields: Record<string, string> = {}
+  for (const [k, st] of Object.entries(uploadStates)) {
+    if (st === 'error' && pickedFiles[k]) {
+      failedFields[k] = t.value.uploadFailed(pickedFiles[k]!.name)
+    }
+  }
+  if (Object.keys(failedFields).length > 0) {
+    form.value?.setErrors({ ...(form.value.errors ?? {}), ...failedFields })
+    return
+  }
   problem.value = ''
   try {
     let saved: T
@@ -340,10 +486,22 @@ defineExpose({
 })
 </script>
 
+<script lang="ts">
+let warnedFileFields = false
+function warnMissingFileFields() {
+  if (warnedFileFields) return
+  warnedFileFields = true
+  console.warn('EntityDialog: an image or file field needs useFileFields(); call useFileFields() in the setup of the island that draws the dialog or table.')
+}
+export function resetFileFieldsWarning() {
+  warnedFileFields = false
+}
+</script>
+
 <template>
   <Dialog v-model:open="open" :title="itemTitle" :description="description" :close-label="t.close">
     <template #body>
-      <Form :key="formKey" ref="form" :state="draft" :schema="formSchema" @submit="onSubmit">
+      <Form :key="formKey" ref="form" :state="draft" :schema="formSchema" @submit="onSubmit" @error="onFormError">
         <Stack :gap="4">
           <Alert v-if="problem" role="alert" tone="danger" :title="problem" />
           <slot v-if="$slots.default" :state="getDraft()" :record="record ?? null" :schema="schema" />
@@ -421,6 +579,44 @@ defineExpose({
                 :model-value="getLocalText(entry.key)"
                 @update:model-value="setLocalText(entry.key, $event)"
               />
+              <template v-else-if="fileFields && (entry.control === 'image' || entry.control === 'file')">
+                <component
+                  :is="fileFields.FileUpload"
+                  :model-value="getPickedFile(entry.key)"
+                  :accept="entry.field.accept ?? entry.rule.accept"
+                  :max-size="entry.field.maxSize ?? entry.rule.max"
+                  :upload="uploadHandlerFor(entry)"
+                  @update:model-value="setPickedFile(entry.key, $event)"
+                  @uploaded="(_f: File, res: unknown) => onFileUploaded(entry.key, res)"
+                  @error="(f: File) => onFileUploadError(entry.key, f)"
+                  @remove="onFileRemoved(entry.key)"
+                />
+                <div v-if="currentFile(entry.key)" class="weft-file-upload__file">
+                  <img
+                    v-if="entry.control === 'image' && currentFile(entry.key)!.url"
+                    class="weft-file-upload__thumb"
+                    :src="currentFile(entry.key)!.url"
+                    alt=""
+                  />
+                  <span v-else class="weft-file-upload__thumb" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /></svg>
+                  </span>
+                  <span class="weft-file-upload__meta">
+                    <span class="weft-file-upload__name">{{ currentFile(entry.key)!.name }}</span>
+                    <span class="weft-file-upload__size">{{ formatSize(currentFile(entry.key)!.size, locale) }}</span>
+                  </span>
+                  <CloseButton
+                    class="weft-file-upload__remove"
+                    :label="`${t.removeFile} ${currentFile(entry.key)!.name}`"
+                    @click="onFileRemoved(entry.key)"
+                  />
+                </div>
+              </template>
+              <Input
+                v-else-if="entry.control === 'image' || entry.control === 'file'"
+                :model-value="currentFile(entry.key)?.name ?? ''"
+                readonly
+              />
               <InputNumber
                 v-else-if="entry.control === 'number'"
                 :model-value="getNum(entry.key)"
@@ -448,8 +644,14 @@ defineExpose({
           </template>
           <Stack direction="row" :gap="2" justify="end">
             <Button :label="t.cancel" variant="ghost" @click="open = false" />
-            <Button type="submit" :label="record ? t.editSubmit : t.createSubmit" />
+            <Button
+              type="submit"
+              :label="record ? t.editSubmit : t.createSubmit"
+              :aria-disabled="uploadingFile ? 'true' : undefined"
+              @click="onSubmitClick"
+            />
           </Stack>
+          <span class="weft-visually-hidden" aria-live="polite">{{ said }}</span>
         </Stack>
       </Form>
     </template>

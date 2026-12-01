@@ -91,17 +91,18 @@ type description struct {
 }
 
 type routeInfo struct {
-	Module     string      `json:"module"`
-	Name       string      `json:"name"`
-	Method     string      `json:"method"`
-	Path       string      `json:"path"`
-	Permission string      `json:"permission"`
-	Typed      bool        `json:"typed"`
-	PathParams []paramInfo `json:"path_params"`
-	Query      []paramInfo `json:"query"`
-	Body       string      `json:"body"`
-	Partial    bool        `json:"partial"`
-	Output     *outputInfo `json:"output"`
+	Module     string            `json:"module"`
+	Name       string            `json:"name"`
+	Method     string            `json:"method"`
+	Path       string            `json:"path"`
+	Permission string            `json:"permission"`
+	Typed      bool              `json:"typed"`
+	PathParams []paramInfo       `json:"path_params"`
+	Query      []paramInfo       `json:"query"`
+	Body       string            `json:"body"`
+	Partial    bool              `json:"partial"`
+	Output     *outputInfo       `json:"output"`
+	Uploads    map[string]string `json:"uploads"`
 }
 
 type paramInfo struct {
@@ -127,7 +128,10 @@ type fieldInfo struct {
 	Optional bool       `json:"optional"`
 	Readonly bool       `json:"readonly"`
 	Rules    []ruleInfo `json:"rules"`
-	Format   string     `json:"format"` // "date", "datetime" or ""
+	Format   string     `json:"format"` // "date", "datetime", "image", "file" or ""
+	Accept   string     `json:"accept"`
+	Max      int64      `json:"max"`
+	Upload   string     `json:"upload"`
 }
 
 type ruleInfo struct {
@@ -700,8 +704,12 @@ export interface FieldRules {
   email?: boolean
   url?: boolean
   enum?: string[]
-  /** A time: 'date' is a date alone, midnight in UTC, shown and entered as written; 'datetime' an instant, shown and entered in the browser's time zone and sent in UTC. */
-  format?: 'date' | 'datetime'
+  /** A time ('date' is a date alone, midnight in UTC, shown and entered as written; 'datetime' an instant, shown and entered in the browser's time zone and sent in UTC) or an uploaded file ('image' or 'file'). */
+  format?: 'date' | 'datetime' | 'image' | 'file'
+  /** The allowed MIME types for an 'image' or 'file' field, comma-separated. */
+  accept?: string
+  /** The upload route (POST /api/files/<table>/<field>) for an 'image' or 'file' field. */
+  upload?: string
   /** null is the field's empty value: a pointer in Go, so an emptied control sends null, which clears it. */
   nullable?: boolean
 }
@@ -804,7 +812,8 @@ func generate(d description) ([]byte, error) {
 	seenGo := map[string]bool{}
 	for _, t := range d.Types {
 		b.WriteString("\n")
-		if seenGo[t.Go] {
+		isInput := seenGo[t.Go]
+		if isInput {
 			fmt.Fprintf(&b, "/** %s as a route takes it: without its readonly fields. */\n", comment(t.Go))
 		} else {
 			fmt.Fprintf(&b, "/** %s */\n", comment(t.Go))
@@ -820,7 +829,15 @@ func generate(d description) ([]byte, error) {
 			if f.Optional {
 				opt = "?"
 			}
-			fmt.Fprintf(&b, "  %s%s: %s\n", key(f.Name), opt, enumTS(f.TS, f.Rules, true))
+			ts := enumTS(f.TS, f.Rules, true)
+			if isInput && (f.Format == "image" || f.Format == "file") {
+				if strings.HasSuffix(ts, " | null") {
+					ts = "{ id: number } | null"
+				} else {
+					ts = "{ id: number }"
+				}
+			}
+			fmt.Fprintf(&b, "  %s%s: %s\n", key(f.Name), opt, ts)
 		}
 		b.WriteString("}\n")
 	}
@@ -835,6 +852,7 @@ func generate(d description) ([]byte, error) {
 			for i, r := range m.routes {
 				writeRoute(&b, m.keys[i], r)
 			}
+			writeModuleUploads(&b, m)
 			b.WriteString("  },\n")
 		}
 		b.WriteString("}\n")
@@ -1056,13 +1074,54 @@ func writeRoute(b *strings.Builder, name string, r routeInfo) {
 	b.WriteString("    },\n")
 }
 
+// writeModuleUploads writes an uploads map on api.<module> when any route in
+// the module has RouteInfo.Uploads and no route in the module is named
+// "uploads".
+func writeModuleUploads(b *strings.Builder, m *apiModule) {
+	if slices.Contains(m.keys, "uploads") {
+		return
+	}
+	uploads := map[string]string{}
+	for _, r := range m.routes {
+		for k, v := range r.Uploads {
+			uploads[k] = v
+		}
+	}
+	if len(uploads) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(uploads))
+	for k := range uploads {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, literalKey(k)+": "+quote(uploads[k]))
+	}
+	fmt.Fprintf(b, "    uploads: { %s },\n", strings.Join(parts, ", "))
+}
+
 // writeSchema writes the rules of each type some route takes as its body, in
 // the description's order of types.
 func writeSchema(b *strings.Builder, d description) {
 	bodies := map[string]bool{}
+	routeUploads := map[string]map[string]string{}
+	routeConflicts := map[string]map[string]bool{}
 	for _, r := range d.Routes {
 		if r.Typed && r.Body != "" {
 			bodies[r.Body] = true
+			for k, u := range r.Uploads {
+				if routeUploads[r.Body] == nil {
+					routeUploads[r.Body] = map[string]string{}
+					routeConflicts[r.Body] = map[string]bool{}
+				}
+				if prev, ok := routeUploads[r.Body][k]; ok && prev != u {
+					routeConflicts[r.Body][k] = true
+				} else {
+					routeUploads[r.Body][k] = u
+				}
+			}
 		}
 	}
 	var types []typeInfo
@@ -1088,6 +1147,9 @@ func writeSchema(b *strings.Builder, d description) {
 			if f.Readonly {
 				continue
 			}
+			if f.Upload == "" && !routeConflicts[t.Name][f.Name] {
+				f.Upload = routeUploads[t.Name][f.Name]
+			}
 			fmt.Fprintf(b, "    %s: { %s },\n", literalKey(f.Name), strings.Join(fieldRules(f), ", "))
 		}
 		b.WriteString("  },\n")
@@ -1095,15 +1157,25 @@ func writeSchema(b *strings.Builder, d description) {
 	b.WriteString("}\n")
 }
 
-// fieldRules is a field's entry in schema: its kind, its format for a date
-// or a datetime, then the rules Form checks, in the tag's order, then
-// nullable for a pointer, whose emptied control a Form sends as null.
-// unique, which only the database can check, date, which the format says,
-// and a rule weft does not know are left out.
+// fieldRules is a field's entry in schema: its kind, its format for a date,
+// datetime, image or file (with accept, max and upload for an image or file),
+// then the rules Form checks, in the tag's order, then nullable for a pointer,
+// whose emptied control a Form sends as null. unique, which only the database
+// can check, date, which the format says, and a rule weft does not know are
+// left out.
 func fieldRules(f fieldInfo) []string {
 	entries := []string{"kind: " + quote(kind(f.TS))}
-	if f.Format == "date" || f.Format == "datetime" {
+	if f.Format == "date" || f.Format == "datetime" || f.Format == "image" || f.Format == "file" {
 		entries = append(entries, "format: "+quote(f.Format))
+	}
+	if f.Accept != "" {
+		entries = append(entries, "accept: "+quote(f.Accept))
+	}
+	if f.Max > 0 {
+		entries = append(entries, "max: "+strconv.FormatInt(f.Max, 10))
+	}
+	if f.Upload != "" {
+		entries = append(entries, "upload: "+quote(f.Upload))
 	}
 	for _, r := range f.Rules {
 		switch r.Name {

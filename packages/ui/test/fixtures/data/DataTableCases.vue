@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import WeftProvider from '../../../src/adaptive/WeftProvider.vue'
 import type { Input } from '../../../src/adaptive/detect.ts'
 import DataTable from '../../../src/data/DataTable.vue'
+import { useFileFields } from '../../../src/data/fileFields.ts'
 import type {
   DataResource,
   DataTableFilter,
@@ -56,6 +57,7 @@ const props = withDefaults(
     input?: Input
     locale?: string
     perm?: string
+    live?: string | string[]
   }>(),
   {
     columns: undefined,
@@ -89,6 +91,7 @@ const props = withDefaults(
     input: undefined,
     locale: undefined,
     perm: undefined,
+    live: undefined,
   },
 )
 
@@ -97,6 +100,7 @@ const COLUMNS: TableColumn<Product>[] = [
   { key: 'price', label: 'Price', sortable: true, align: 'end' },
   { key: 'status', label: 'Status' },
 ]
+useFileFields()
 
 const searchText = ref(props.search ?? '')
 const filterValues = ref<Record<string, string>>(props.filters ?? {})
@@ -168,6 +172,7 @@ defineExpose({
       :empty-icon="emptyIcon"
       :labels="labels"
       :perm="perm"
+      :live="live"
       @saved="savedRecords.push($event)"
       @deleted="deletedRecords.push($event)"
       @error="errors.push($event)"

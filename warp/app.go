@@ -13,6 +13,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/flakerimi/weft/internal/datahook"
+	"github.com/flakerimi/weft/internal/eventhook"
 )
 
 // Module is one part of an app: it registers its routes on the app it is
@@ -66,8 +69,16 @@ type routeConfig struct {
 	name       string
 	nameSet    bool // Name was given
 	permission string
+	streaming  bool
 	wraps      []func(http.Handler) http.Handler
 	requires   []required
+	mistakes   []string
+}
+
+// MistakeOption returns a RouteOption that records a registration mistake on
+// the route when it is registered.
+func MistakeOption(message string) RouteOption {
+	return func(c *routeConfig) { c.mistakes = append(c.mistakes, message) }
 }
 
 // required is a module a route needs, and what makes it, for the sentence.
@@ -95,6 +106,63 @@ func Name(name string) RouteOption {
 // an option that does, built with Options.
 func Permission(permission string) RouteOption {
 	return func(c *routeConfig) { c.permission = permission }
+}
+
+// PermissionOf returns the permission Permission recorded among opts, or ""
+// when none was given.
+func PermissionOf(opts ...RouteOption) string {
+	var c routeConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&c)
+		}
+	}
+	return c.permission
+}
+
+// Streaming marks a route that streams or takes a large body, exempting it from
+// the middleware's and WrapAll's per-request timeout, and ending its requests
+// at once when the app begins to stop.
+func Streaming() RouteOption {
+	return func(c *routeConfig) { c.streaming = true }
+}
+
+type streamingKey struct{}
+
+// IsStreamingRequest reports whether r is on a route marked with Streaming.
+func IsStreamingRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	ok, _ := r.Context().Value(streamingKey{}).(bool)
+	return ok
+}
+
+// stopStreams cancels the context of a Streaming route when a.streamStop is
+// closed (including when the request begins after a stop has already started).
+func (a *App) stopStreams(h http.Handler) http.Handler {
+	stopCh := a.streamStop
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		select {
+		case <-stopCh:
+			cancel()
+			h.ServeHTTP(w, r.WithContext(ctx))
+			return
+		default:
+		}
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-stopCh:
+				cancel()
+			case <-done:
+			}
+		}()
+		h.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // Options makes one route option out of several, applied in the order given,
@@ -136,13 +204,55 @@ type App struct {
 	needs      []routeNeed          // the modules routes need, by Requires
 	routes     []Route
 	plans      []*plan                           // each route's binding plan, beside routes; nil for Handle
+	streaming  map[string]bool                   // exact method+path or path of routes marked with Streaming
 	wraps      []func(http.Handler) http.Handler // around the API, by Wrap
 	wrapsAll   []func(http.Handler) http.Handler // around everything, by WrapAll
 	provided   map[reflect.Type]any
 	badConfig  []error // the configuration's problems New found, beside cfg.Err
 	mistakes   []error // the registration mistakes
 	started    bool
-	running    []Module // the modules Start started, which Stop stops
+	running    []Module      // the modules Start started, which Stop stops
+	streamStop chan struct{} // closed when a stop begins, to end Streaming routes at once
+	streamOnce sync.Once
+	// Pending resource topic declarations (from data.Resource before events.Module
+	// is registered), drained by warp/events.
+	pendingTopics [][2]string
+}
+
+func init() {
+	eventhook.SetPendingTopicHooks(
+		func(app any, topic, permission string) {
+			if a, _ := app.(*App); a != nil {
+				a.mu.Lock()
+				a.pendingTopics = append(a.pendingTopics, [2]string{topic, permission})
+				a.mu.Unlock()
+			}
+		},
+		func(app any) [][2]string {
+			a, _ := app.(*App)
+			if a == nil {
+				return nil
+			}
+			a.mu.Lock()
+			out := a.pendingTopics
+			a.pendingTopics = nil
+			a.mu.Unlock()
+			return out
+		},
+	)
+	datahook.SetAppModuleHooks(
+		func(app any, module, sentence string) {
+			if a, _ := app.(*App); a != nil {
+				a.requireModule(module, sentence)
+			}
+		},
+		func(app any, name string) bool {
+			if a, _ := app.(*App); a != nil {
+				return a.hasModule(name)
+			}
+			return false
+		},
+	)
 }
 
 // New returns an app configured by cfg, with no modules. A mistake in cfg is
@@ -158,7 +268,9 @@ func New(cfg Config) *App {
 		xo:         xo,
 		names:      map[string]bool{},
 		routeNames: map[string]routeName{},
+		streaming:  map[string]bool{},
 		provided:   map[reflect.Type]any{},
+		streamStop: make(chan struct{}),
 	}
 	for _, o := range bad {
 		a.badConfig = append(a.badConfig, fmt.Errorf("warp: TrustedOrigins has %q; write each origin like https://admin.example.com.", o))
@@ -197,17 +309,39 @@ func (a *App) Use(modules ...Module) {
 
 // routeNeed is a module a route needs.
 type routeNeed struct {
-	route string
+	route    string
+	sentence string
 	required
 }
 
-// needsMissing returns a mistake for each module a route needs that the app
-// does not list. a.mu is held.
+// requireModule records that the app must list the module named module, or
+// else report sentence as a registration mistake when Err, Start or Serve is
+// called.
+func (a *App) requireModule(module, sentence string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, n := range a.needs {
+		if n.module == module && n.sentence == sentence {
+			return
+		}
+	}
+	a.needs = append(a.needs, routeNeed{sentence: sentence, required: required{module: module}})
+}
+
+// needsMissing returns a mistake for each module a route or model needs that
+// the app does not list. a.mu is held.
 func (a *App) needsMissing() []error {
 	var errs []error
 	for _, n := range a.needs {
 		if !a.names[n.module] {
-			errs = append(errs, fmt.Errorf("warp: route %q needs the %q module; list %s in app/modules.go.", n.route, n.module, n.constructor))
+			if n.sentence != "" {
+				errs = append(errs, fmt.Errorf("warp: %s", n.sentence))
+			} else {
+				errs = append(errs, fmt.Errorf("warp: route %q needs the %q module; list %s in app/modules.go.", n.route, n.module, n.constructor))
+			}
 		}
 	}
 	return errs
@@ -262,6 +396,25 @@ func Provide[T any](app *App, value T) {
 	case taken:
 		app.fail("two modules provide a %s; list only one of them.", t)
 	}
+}
+
+// Lookup returns the value of type T that a module provided with Provide, and
+// whether one was provided, without recording a mistake when none was.
+func Lookup[T any](app *App) (T, bool) {
+	if app == nil {
+		var zero T
+		return zero, false
+	}
+	t := reflect.TypeFor[T]()
+	app.mu.Lock()
+	v, ok := app.provided[t]
+	app.mu.Unlock()
+	if !ok {
+		var zero T
+		return zero, false
+	}
+	value, _ := v.(T)
+	return value, true
 }
 
 // Need returns the value of type T that the module named module provided.
@@ -337,6 +490,14 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 		a.fail(`Name("") is empty; give the route a name.`)
 		ok = false
 	}
+	if rc.streaming && (strings.Contains(path, "{") || strings.Contains(path, "}") || strings.HasSuffix(path, "/")) {
+		a.fail("route %q has Streaming() on a pattern with a wildcard or trailing slash; streaming routes are plain paths.", name)
+		ok = false
+	}
+	for _, m := range rc.mistakes {
+		a.fail("%s: %s", name, m)
+		ok = false
+	}
 	for _, m := range mistakes {
 		a.fail("%s: %s", name, m)
 		ok = false
@@ -369,6 +530,9 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 	for i := len(rc.wraps) - 1; i >= 0; i-- {
 		h = rc.wraps[i](h)
 	}
+	if rc.streaming {
+		h = a.stopStreams(h)
+	}
 	pattern := strings.TrimSpace(method + " /api" + path)
 	if err := register(a.mux, pattern, h); err != nil {
 		if m := conflictWith.FindStringSubmatch(err.Error()); m != nil {
@@ -379,11 +543,14 @@ func (a *App) route(method, path string, in, out reflect.Type, p *plan, status i
 		return
 	}
 	a.mu.Lock()
+	if rc.streaming {
+		a.streaming[pattern] = true
+	}
 	if module != "" {
 		a.routeNames[key] = routeName{name, rc.nameSet}
 	}
 	for _, req := range rc.requires {
-		a.needs = append(a.needs, routeNeed{name, req})
+		a.needs = append(a.needs, routeNeed{route: name, required: req})
 	}
 	if len(a.routes) == 0 {
 		appsWithRoutes.Add(1) // the package-level Serve cannot describe it
@@ -470,6 +637,16 @@ func (a *App) WrapAll(mw func(http.Handler) http.Handler) {
 	a.wrapsAll = append(a.wrapsAll, mw)
 }
 
+// hasModule reports whether app lists a module named name.
+func (a *App) hasModule(name string) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.names[name]
+}
+
 // Mistake records a registration mistake found by a package outside the core,
 // such as a module that checks its own types: one sentence that names the
 // thing and says what to do. It is reported with the others by Err, Start and
@@ -537,15 +714,42 @@ func (a *App) api() http.Handler {
 	return noStore(recoverPanics(refuseCrossSite(a.xo, h)))
 }
 
-// aroundAll puts every WrapAll around h, the first outermost.
+// aroundAll puts every WrapAll around h, the first outermost, and marks
+// requests matching a Streaming route before any WrapAll runs, using a fixed
+// read-only matcher built once from the registered Streaming patterns.
 func (a *App) aroundAll(h http.Handler) http.Handler {
 	a.mu.Lock()
 	wraps := slices.Clone(a.wrapsAll)
+	patterns := make([]string, 0, len(a.streaming))
+	for p := range a.streaming {
+		patterns = append(patterns, p)
+	}
+	explicitHead := make(map[string]bool)
+	for _, rt := range a.routes {
+		if rt.Method == http.MethodHead {
+			explicitHead[rt.Path] = true
+		}
+	}
 	a.mu.Unlock()
 	for i := len(wraps) - 1; i >= 0; i-- {
 		h = wraps[i](h)
 	}
-	return h
+	if len(patterns) == 0 {
+		return h
+	}
+	exact := make(map[string]bool, len(patterns)+1)
+	for _, p := range patterns {
+		exact[p] = true
+		if rest, ok := strings.CutPrefix(p, "GET "); ok && !explicitHead[rest] {
+			exact["HEAD "+rest] = true
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if exact[r.Method+" "+r.URL.Path] || exact[r.URL.Path] {
+			r = r.WithContext(context.WithValue(r.Context(), streamingKey{}, true))
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // noStore sets Cache-Control: no-store on the answer before h runs, which h

@@ -4,11 +4,11 @@ description: Records in SQLite, PostgreSQL and MySQL through warp/data - a model
 order: 25
 ---
 
-On this page you learn how an app keeps its records: the `data` module opens the database and makes the tables, a store keeps one model in one table, and `data.Resource` gives it its routes. The package is `github.com/flakerimi/weft/warp/data`, on `database/sql` with no ORM, over SQLite, PostgreSQL 18 and MySQL 8.4. The product examples are from `examples/shop`.
+On this page you learn how an app keeps its records: the `data` module opens the database and makes the tables, a store keeps one model in one table, and `data.Resource` gives it its routes. The package is `github.com/flakerimi/weft/warp/data`, on `database/sql` with no ORM, over SQLite, PostgreSQL 18 and MySQL 8.4.
 
 ## Setting it up
 
-An app `weft create` makes is set up with SQLite at `data/<name>.db`. The driver is the app's dependency, not Warp's: `main.go` imports the driver matching `DB_DRIVER`, and `go mod tidy` adds it to `go.mod` (after `weft unpack` on a development build).
+An app `weft create` makes is set up with SQLite at `data/<name>.db`. The driver is the app's dependency, not Warp's: `main.go` imports the driver matching `DB_DRIVER`, and `go mod tidy` adds it to `go.mod` (after `weft unpack` on a dev build).
 
 ```go
 	_ "modernc.org/sqlite"            // DB_DRIVER=sqlite
@@ -27,7 +27,7 @@ DB_URL=file:data/shop.db
 # DB_URL=mysql://user:pass@127.0.0.1:3306/shop
 ```
 
-The database is opened and migrated in `Migrate`, before any module starts, so `weft gen` never makes a database. On SQLite, a folder or file it makes is the app's user's alone (`0700` and `0600`), and `DB_URL=file:` with no path is refused. Any password in `DB_URL` is masked as `xxxxx` in errors and logs. A missing setting, an unimported driver, or a read-only or locked database stops startup with one sentence saying what to fix.
+The database is opened and migrated in `Migrate`, before any module starts, so `weft gen` never makes a database. On SQLite, a folder or file it makes is the app's user's alone (`0700` and `0600`), and `DB_URL=file:` with no path is refused. Any password in `DB_URL` is masked as `xxxxx` in errors and logs. A missing setting, an unimported driver, or a read-only or locked database stops startup with one sentence.
 
 ## A model and its store
 
@@ -158,7 +158,7 @@ A store's methods are called with the handler's context:
 | `DeleteBy(ctx, field, value)` | `Delete` for each record whose field equals `value`, or 409 for all |
 | `DeleteBefore(ctx, field, t)` | The same, for a time field before `t` |
 
-`db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. Cancelling the request stops the wait for the write lock, or the running statement, and rolls back. When a transaction meets a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`), which the caller may retry. While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. For a model `Good` whose `Validate` method compares `Price` and `Sale`, a custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
+`db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. Cancelling the request stops the wait for the write lock, or the running statement, and rolls back. On a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`). While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. For a model `Good` whose `Validate` method compares `Price` and `Sale`, a custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
 
 ```go
 type PriceIn struct {
@@ -247,13 +247,15 @@ type SoftRecord struct {
 	Record
 	DeletedAt *time.Time `json:"deleted_at,omitempty" warp:"readonly"`
 }
-type Ref struct {
+type Ref struct{ ID int64 `json:"id"`; Name string `json:"name"` }
+type File struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
+	Type string `json:"type"`
+	Size int64  `json:"size"`
+	URL  string `json:"url,omitempty"`
 }
-type AllQuery struct {
-	Q string `query:"q"`
-}
+type AllQuery struct{ Q string `query:"q"` }
 type ID struct{ ID int64 `path:"id"` }
 type Query struct {
 	Page    int               `query:"page" warp:"min=1"`
@@ -285,6 +287,7 @@ func (s *Store[T]) DeleteBefore(ctx context.Context, field string, t time.Time) 
 func Resource[T any](app *warp.App, path string, store *Store[T], opts ...ResourceOption)
 func Each(opts ...warp.RouteOption) ResourceOption
 func PerAction(fn func(action string) []warp.RouteOption) ResourceOption
+func ByAction() ResourceOption
 ```
 
 The sections above say what each does; the [Go package reference](../reference/go.md) has `warp`'s.

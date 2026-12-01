@@ -253,19 +253,31 @@ func (a *App) serve(ctx context.Context, ln net.Listener, dist fs.FS, opts ...Se
 	}
 	h = a.aroundAll(h)
 
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+
 	srv := newServer(h)
+	srv.BaseContext = func(net.Listener) context.Context { return reqCtx }
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	var errs []error
 	select {
 	case err := <-served:
 		errs = append(errs, fmt.Errorf("warp: the server stopped serving (%w); start the app again.", err))
-		errs = append(errs, drain(srv)...)
+		a.closeStreamStop()
+		errs = append(errs, drain(srv, cancelReq)...)
 	case <-ctx.Done():
-		errs = append(errs, drain(srv)...)
+		a.closeStreamStop()
+		errs = append(errs, drain(srv, cancelReq)...)
 		<-served
 	}
 	return errors.Join(append(errs, a.stop(context.WithoutCancel(ctx))...)...)
+}
+
+func (a *App) closeStreamStop() {
+	a.streamOnce.Do(func() {
+		close(a.streamStop)
+	})
 }
 
 // Start starts the app without listening: it migrates every Migrator, then
@@ -365,12 +377,18 @@ func (a *App) stop(ctx context.Context) []error {
 
 // drain shuts srv down, letting the requests in flight finish for up to 10
 // seconds before it cuts them off.
-func drain(srv *http.Server) []error {
+func drain(srv *http.Server, cancelReq context.CancelFunc) []error {
 	ctx, cancel := context.WithTimeout(context.Background(), stopLimit)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
+		if cancelReq != nil {
+			cancelReq()
+		}
 		srv.Close()
-		return []error{errors.New("warp: requests were still running 10 s after the app was told to stop, so they were cut off; make long handlers watch their request's context.")}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return []error{errors.New("warp: requests were still running 10 s after the app was told to stop, so they were cut off; make long handlers watch their request's context.")}
+		}
+		return []error{fmt.Errorf("warp: the server could not shut down (%w); check the listener and its open connections.", err)}
 	}
 	return nil
 }

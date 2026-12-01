@@ -38,6 +38,7 @@ Types (written, never guessed; none is string):
   bool                       sorted and filtered
   enum=a,b                   one of the choices, comma-separated; sorted and filtered
   date, datetime             time.Time, RFC 3339 in JSON, a pointer unless required; sorted
+  image, file                *data.File, uploaded to /api/files/<plural>/<field>; image takes PNG, JPEG, GIF and WebP
   belongs_to                 <name>_id (int64, or *int64 with :nullable) + *data.Ref, targeting <plural>;
                              sorted and filtered; required by default
   many_to_many               <singular>_ids ([]int64) + <plural> ([]data.Ref), targeting <plural>
@@ -45,8 +46,10 @@ Types (written, never guessed; none is string):
 Modifiers, after the type in any order:
   nullable    a pointer, which may be null (not on has_many or many_to_many)
   required    not on bool, has_many, many_to_many, or with nullable
-  unique      not on bool, text, date, datetime, or relations
-  min=N max=N characters for text, the value for int and float
+  unique      not on bool, text, date, datetime, image, file, or relations
+  min=N max=N characters for text, the value for int and float, max=5MB or 500KB for image and file
+  public      on image and file: served without signing in
+  accept=a|b  on file: allowed MIME types, separated by |
 Flags:
   --plural <word>  the plural, for the package app/<plural>, the table and /api/<plural>
   --api            write only the Go, not the pages
@@ -63,17 +66,17 @@ type scaffoldSpec struct {
 }
 
 // scaffoldField is one field: its snake_case name, its type (string, text,
-// email, url, int, float, bool, date, datetime or enum), whether it may be
-// null (the modifier nullable), the enum's choices, and its modifiers. Min and
-// Max are as written, "" when not given.
+// email, url, int, float, bool, date, datetime, image, file or enum), whether
+// it may be null (the modifier nullable), the enum's choices, and its
+// modifiers. Min, Max and Accept are as written, "" when not given.
 type scaffoldField struct {
-	Name, Type       string
-	Null             bool
-	Choices          []string
-	Required, Unique bool
-	Min, Max         string
-	TargetTable      string
-	HasManyFK        string
+	Name, Type               string
+	Null                     bool
+	Choices                  []string
+	Required, Unique, Public bool
+	Min, Max, Accept         string
+	TargetTable              string
+	HasManyFK                string
 }
 
 func (f scaffoldField) targetTable() string {
@@ -101,11 +104,14 @@ var (
 	snakeName     = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	choiceRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	textTypes     = map[string]bool{"string": true, "text": true, "email": true, "url": true}
-	scalarTypes   = []string{"string", "text", "email", "url", "int", "float", "bool", "date", "datetime"}
+	scalarTypes   = []string{"string", "text", "email", "url", "int", "float", "bool", "date", "datetime", "image", "file"}
 	relationTypes = map[string]bool{"belongs_to": true, "has_many": true, "many_to_many": true}
 	// scaffoldReserved are the names of Weft's own packages and folders in an
 	// app, which a resource's package or folder would collide with.
 	scaffoldReserved = []string{"data", "auth", "warp", "app", "web", "test", "main"}
+	// scaffoldPaths are the last segments of Warp's own routes under /api:
+	// the live stream's and the files'. (auth is refused as a name above.)
+	scaffoldPaths = []string{"live", "files"}
 	// takenTypes are type names Weft's modules or the generated client have,
 	// which a resource's type, or its Input twin, would collide with.
 	takenTypes = map[string]bool{
@@ -115,7 +121,7 @@ var (
 	// storyNames are the identifiers the story test uses, which the package's
 	// name would hide.
 	storyNames = []string{"http", "filepath", "slices", "strconv", "testing", "time", "authtest", "warptest", "sqlite",
-		"start", "idsOf", "idOf", "c", "t", "l", "tc", "first", "second", "changed", "shown", "left", "anon", "name", "r", "e", "got", "out", "v"}
+		"start", "idsOf", "idOf", "upload", "c", "t", "l", "tc", "first", "second", "changed", "shown", "left", "anon", "name", "r", "e", "got", "out", "v"}
 	// stdlibPackages are standard library packages a resource's package
 	// would hide or be mistaken for, in the files weft scaffold writes and
 	// in an author's own beside them.
@@ -126,8 +132,6 @@ var (
 		"http": true, "httptest": true, "filepath": true, "slices": true, "testing": true,
 	}
 	futureTypes = map[string]string{
-		"image":      "and file attachments land in Weft 0.4.0 (W6)",
-		"file":       "and file attachments land in Weft 0.4.0 (W6)",
 		"json":       "which lands in Weft 0.6.0 (W7)",
 		"translated": "which lands in Weft 0.6.0 (W7)",
 	}
@@ -328,6 +332,10 @@ func parseScaffold(args []string) (scaffoldSpec, *scaffoldError) {
 			return spec, refuse(2, "%q is a name Weft uses in an app (%s); choose another.", n, strings.Join(scaffoldReserved, ", "))
 		}
 	}
+	// A resource's routes are under /api/<plural>, where Warp's own are.
+	if slices.Contains(scaffoldPaths, spec.Plural) {
+		return spec, refuse(2, "a resource named %s would have its routes at /api/%s, which are Warp's own (%s); give another plural with --plural.", spec.Plural, spec.Plural, "/api/"+strings.Join(scaffoldPaths, ", /api/"))
+	}
 	if pascal(spec.Name) == "Module" {
 		return spec, refuse(2, "%q would make the type Module, the name of the func Module() the package has; choose another name, such as unit.", spec.Name)
 	}
@@ -385,7 +393,7 @@ func parseScaffold(args []string) (scaffoldSpec, *scaffoldError) {
 // parseField reads one name[:type[:modifier...]].
 func parseField(arg string) (scaffoldField, *scaffoldError) {
 	var f scaffoldField
-	if strings.ContainsAny(arg, "|(") {
+	if strings.Contains(arg, "(") {
 		return f, refuse(2, "write enum choices separated by commas after enum=, as in status:enum=draft,live.")
 	}
 	// A ? is a pattern to zsh, so it only arrives quoted: one form, the modifier.
@@ -394,6 +402,11 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 	}
 	parts := strings.Split(arg, ":")
 	f.Name, f.Type = parts[0], "string"
+	for i, part := range parts {
+		if strings.Contains(part, "|") && !(i >= 2 && strings.HasPrefix(part, "accept=")) {
+			return f, refuse(2, "write enum choices separated by commas after enum=, as in status:enum=draft,live.")
+		}
+	}
 	if !snakeName.MatchString(f.Name) {
 		return f, refuse(2, "%q is not a field name; use a lowercase letter, then lowercase letters, digits and _, such as published_at.", f.Name)
 	}
@@ -427,11 +440,11 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 		} else if why, ok := futureTypes[f.Type]; ok {
 			return f, refuse(1, "field %q has type %q, %s; use a scalar type for now.", f.Name, f.Type, why)
 		} else if f.Type == "enum" || (!slices.Contains(scalarTypes, f.Type) && !relationTypes[f.Type]) {
-			return f, refuse(2, "field %q has the type %q, which weft scaffold does not know; use string, text, email, url, int, float, bool, date, datetime, enum=a,b, belongs_to, has_many or many_to_many.", f.Name, f.Type)
+			return f, refuse(2, "field %q has the type %q, which weft scaffold does not know; use string, text, email, url, int, float, bool, date, datetime, image, file, enum=a,b, belongs_to, has_many or many_to_many.", f.Name, f.Type)
 		}
 	}
 	a := "a " + f.Type
-	if f.Type == "enum" || f.Type == "email" || f.Type == "int" {
+	if f.Type == "enum" || f.Type == "email" || f.Type == "int" || f.Type == "image" {
 		a = "an " + f.Type
 	}
 	given := map[string]bool{}
@@ -456,11 +469,43 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 			}
 			f.Null = true
 		case m == "unique":
-			if f.Type == "bool" || f.Type == "text" || f.Type == "date" || f.Type == "datetime" || relationTypes[f.Type] {
+			if f.Type == "bool" || f.Type == "text" || f.Type == "date" || f.Type == "datetime" || f.isFile() || relationTypes[f.Type] {
 				return f, refuse(2, "field %q is %s, and unique is for string, email, url, enum, int and float; remove :unique.", f.Name, a)
 			}
 			f.Unique = true
+		case m == "public":
+			if !f.isFile() {
+				return f, refuse(2, "field %q is %s, and public is for image and file; remove :public.", f.Name, a)
+			}
+			f.Public = true
+		case name == "accept" && hasValue:
+			if f.Type == "image" {
+				return f, refuse(2, "field %q is an image, which accepts PNG, JPEG, GIF and WebP; remove :%s or use file.", f.Name, m)
+			}
+			if f.Type != "file" {
+				return f, refuse(2, "field %q is %s, and accept= is for file; remove :%s.", f.Name, a, m)
+			}
+			if value == "" || strings.Contains(value, ",") {
+				return f, refuse(2, "field %q has %s; write MIME types separated by |, such as accept=application/pdf|text/plain.", f.Name, m)
+			}
+			for item := range strings.SplitSeq(value, "|") {
+				item = strings.TrimSpace(item)
+				if item == "" || (!strings.Contains(item, "/") && item != "*") {
+					return f, refuse(2, "field %q has %s; write a MIME type such as accept=application/pdf.", f.Name, m)
+				}
+			}
+			f.Accept = value
 		case (name == "min" || name == "max") && hasValue:
+			if f.isFile() {
+				if name == "min" {
+					return f, refuse(2, "field %q is %s, and min= is for string, text, email, url, int and float; remove :%s.", f.Name, a, m)
+				}
+				if n, ok := parseFileByteSize(value); !ok || n <= 0 {
+					return f, refuse(2, "field %q has %s; for %s, write a positive size in B, KB or MB, such as max=5MB.", f.Name, m, a)
+				}
+				f.Max = value
+				continue
+			}
 			if f.Type == "bool" || f.Type == "date" || f.Type == "datetime" || f.Type == "enum" || relationTypes[f.Type] {
 				return f, refuse(2, "field %q is %s, and %s= is for string, text, email, url, int and float; remove :%s.", f.Name, a, name, m)
 			}
@@ -496,18 +541,31 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 		f.Required = true
 	}
 	// A time that is not required is a pointer, so an emptied control
-	// clears it, rather than sending year 1.
-	if f.isTime() && !f.Required {
+	// clears it, rather than sending year 1. An image or file is always
+	// *data.File.
+	if (f.isTime() || f.isFile()) && !f.Required {
 		f.Null = true
 	}
 	if f.Type == "enum" && f.Unique && len(f.Choices) < 2 {
 		return f, refuse(2, "field %q is a unique enum with one choice, so only one record could have it; give two choices or more, or remove :unique.", f.Name)
 	}
-	if f.Min != "" && f.Max != "" {
+	if !f.isFile() && f.Min != "" && f.Max != "" {
 		lo, _ := strconv.ParseFloat(f.Min, 64)
 		hi, _ := strconv.ParseFloat(f.Max, 64)
 		if lo > hi {
 			return f, refuse(2, "field %q has min=%s above max=%s; make min the smaller.", f.Name, f.Min, f.Max)
+		}
+	}
+	// The story test uploads a file to the field: there must be one it takes.
+	if f.isFile() {
+		_, _, size, ok := f.fileSample()
+		if !ok {
+			return f, refuse(2, "field %q accepts %s, a type weft scaffold has no sample file of for the story test; scaffold it without accept= and add the tag in model.go, or write the model by hand.", f.Name, f.Accept)
+		}
+		if f.Max != "" {
+			if n, _ := parseFileByteSize(f.Max); n < int64(size) {
+				return f, refuse(2, "field %q has max=%s, below the %d B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.", f.Name, f.Max, size)
+			}
 		}
 	}
 	// The story test makes records of the field: there must be values to.
@@ -529,9 +587,35 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 // isTime reports whether the field is a date or a datetime.
 func (f scaffoldField) isTime() bool { return f.Type == "date" || f.Type == "datetime" }
 
+// isFile reports whether the field is an image or a file.
+func (f scaffoldField) isFile() bool { return f.Type == "image" || f.Type == "file" }
+
+func parseFileByteSize(s string) (int64, bool) {
+	s = strings.TrimSpace(s)
+	upper := strings.ToUpper(s)
+	mult := int64(1)
+	switch {
+	case strings.HasSuffix(upper, "MB"):
+		mult = 1 << 20
+		s = strings.TrimSpace(s[:len(s)-2])
+	case strings.HasSuffix(upper, "KB"):
+		mult = 1 << 10
+		s = strings.TrimSpace(s[:len(s)-2])
+	case strings.HasSuffix(upper, "B"):
+		s = strings.TrimSpace(s[:len(s)-1])
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 || n > (1<<62)/mult {
+		return 0, false
+	}
+	return n * mult, true
+}
+
 // goType is the field's Go type.
 func (f scaffoldField) goType() string {
 	switch f.Type {
+	case "image", "file":
+		return "*data.File"
 	case "belongs_to":
 		if f.Null {
 			return "*int64"
@@ -595,7 +679,8 @@ func (f scaffoldField) claimedJSONNames() []string {
 }
 
 // rules is the field's warp tag: required, date, email or url, enum, min,
-// max and unique, in that order (or readonly for has_many).
+// max and unique, in that order (or readonly for has_many). For image and
+// file fields, max= lives in the data tag rather than the warp tag.
 func (f scaffoldField) rules() []string {
 	if f.Type == "has_many" {
 		return []string{"readonly"}
@@ -613,11 +698,13 @@ func (f scaffoldField) rules() []string {
 	if f.Type == "enum" {
 		r = append(r, "enum="+strings.Join(f.Choices, "|"))
 	}
-	if f.Min != "" {
-		r = append(r, "min="+f.Min)
-	}
-	if f.Max != "" {
-		r = append(r, "max="+f.Max)
+	if !f.isFile() {
+		if f.Min != "" {
+			r = append(r, "min="+f.Min)
+		}
+		if f.Max != "" {
+			r = append(r, "max="+f.Max)
+		}
 	}
 	if f.Unique {
 		r = append(r, "unique")
@@ -625,10 +712,23 @@ func (f scaffoldField) rules() []string {
 	return r
 }
 
-// listTags is the field's data tag, from its type alone: every scalar but
-// text is sorted on, text is searched, enum and bool are filtered on.
+// listTags is the field's data tag: every scalar but text is sorted on, text
+// is searched, enum and bool are filtered on, and image and file carry their
+// accept=, max= and public options.
 func (f scaffoldField) listTags() string {
 	switch f.Type {
+	case "image", "file":
+		parts := []string{f.Type}
+		if f.Accept != "" {
+			parts = append(parts, "accept="+f.Accept)
+		}
+		if f.Max != "" {
+			parts = append(parts, "max="+f.Max)
+		}
+		if f.Public {
+			parts = append(parts, "public")
+		}
+		return strings.Join(parts, ",")
 	case "belongs_to":
 		return "sort,filter,belongs_to=" + f.targetTable()
 	case "many_to_many":
@@ -723,6 +823,15 @@ func (f scaffoldField) samples() ([3]sample, bool) {
 	case f.Type == "many_to_many" || f.Type == "has_many":
 		for i := range out {
 			out[i] = sample{lit: "[]int64{}", query: "", differs: func(expr string) string { return "len(" + expr + ") != 0" }}
+		}
+	case f.isFile():
+		for i := range out {
+			v := fmt.Sprintf("up%d_%s", i, f.Name)
+			out[i] = sample{
+				lit:     fmt.Sprintf("map[string]any{\"id\": %s.ID}", v),
+				query:   "",
+				differs: func(expr string) string { return expr + " == nil || " + expr + ".ID != " + v + ".ID" },
+			}
 		}
 	default:
 		nums := f.numbers()
@@ -849,10 +958,13 @@ func planScaffold(appDir string, s scaffoldSpec) (*scaffoldPlan, error) {
 	if err != nil {
 		return nil, errors.New("app/modules.go is missing; make it as weft create does, with a func Modules() []warp.Module, then run weft scaffold again.")
 	}
-	modules, hasAuth, err := addModule(src, module+"/"+pkg, s.Plural)
+	modules, hasAuth, used, err := addModule(src, module+"/"+pkg, s.Plural)
 	if err != nil {
 		return nil, err
 	}
+	r.ModuleName = used
+	r.TargetAPIs = namedModules(appDir)
+	r.API = camel(used) // weft gen names the client's group by the module
 	if err := checkRelationTargets(appDir, src, &s, r); err != nil {
 		return nil, err
 	}
@@ -873,7 +985,7 @@ func planScaffold(appDir string, s scaffoldSpec) (*scaffoldPlan, error) {
 		}
 		p.files = append(p.files, plannedFile{path: pkg + "/" + f.name, data: b})
 	}
-	p.files = append(p.files, plannedFile{path: "app/modules.go", data: modules, note: s.Plural + ".Module() added"})
+	p.files = append(p.files, plannedFile{path: "app/modules.go", data: modules, note: used + ".Module() added"})
 	if !s.API {
 		p.files = append(p.files,
 			plannedFile{path: "web/components/" + r.Table + ".vue", data: []byte(r.tableVue())},
@@ -940,34 +1052,44 @@ const (
 // as it was, and whether the list has auth.Module(). The edit is made in the
 // text, at the places the syntax tree gives, and formatted, so every comment
 // stays where it was.
-func addModule(src []byte, importPath, name string) ([]byte, bool, error) {
+func addModule(src []byte, importPath, name string) (out []byte, hasAuth bool, used string, err error) {
 	const noList = "app/modules.go has no func Modules() []warp.Module returning a []warp.Module{...} list; write the modules as weft create does, then run weft scaffold again."
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "app/modules.go", src, parser.ParseComments|parser.SkipObjectResolution)
-	if err != nil {
-		return nil, false, fmt.Errorf("app/modules.go does not parse (%v); fix it, then run weft scaffold again.", err)
+	f, perr := parser.ParseFile(fset, "app/modules.go", src, parser.ParseComments|parser.SkipObjectResolution)
+	if perr != nil {
+		return nil, false, "", fmt.Errorf("app/modules.go does not parse (%v); fix it, then run weft scaffold again.", perr)
 	}
 	local := map[string]string{} // import path to the name the file uses
+	taken := map[string]bool{}
 	for _, imp := range f.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
 		n := path.Base(p)
 		if imp.Name != nil {
 			n = imp.Name.Name
 		}
-		if n == name {
-			return nil, false, fmt.Errorf("app/modules.go imports a package named %s already; choose another resource name, or give another with --plural.", name)
-		}
+		taken[n] = true
 		local[p] = n
+	}
+	// A resource may share its name with a package the file imports already
+	// (events, live, mail and the other modules of Warp, for one): its own
+	// package is then imported as <name>app.
+	alias := ""
+	if taken[name] {
+		alias = name + "app"
+		if taken[alias] {
+			return nil, false, "", fmt.Errorf("app/modules.go imports packages named %s and %s already; choose another resource name, or give another with --plural.", name, alias)
+		}
+		name = alias
 	}
 	list := moduleList(f, local[warpPackage])
 	if list == nil {
-		return nil, false, errors.New(noList)
+		return nil, false, "", errors.New(noList)
 	}
 	lists := func(pkg string) bool {
 		return slices.ContainsFunc(list.Elts, func(e ast.Expr) bool { return isModuleCall(e, local[pkg]) })
 	}
 	if !lists(dataPackage) {
-		return nil, false, errors.New("app/modules.go does not list data.Module(), which keeps the records; add it first in Modules(), import a database driver in main.go as weft create's template does, then run weft scaffold again.")
+		return nil, false, "", errors.New("app/modules.go does not list data.Module(), which keeps the records; add it first in Modules(), import a database driver in main.go as weft create's template does, then run weft scaffold again.")
 	}
 
 	// The edits, by byte offset, made from the last to the first.
@@ -995,6 +1117,9 @@ func addModule(src []byte, importPath, name string) ([]byte, bool, error) {
 		edits = append(edits, edit{start, "\t\t" + call + ",\n"})
 	}
 	quoted := strconv.Quote(importPath)
+	if alias != "" {
+		quoted = alias + " " + quoted
+	}
 	var last *ast.GenDecl
 	for _, d := range f.Decls {
 		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
@@ -1021,15 +1146,15 @@ func addModule(src []byte, importPath, name string) ([]byte, bool, error) {
 		edits = append(edits, edit{end + eol, "\n\t" + quoted + "\n)"}, edit{off(last.Specs[0].Pos()), "(\n\t"})
 	}
 	slices.SortFunc(edits, func(a, b edit) int { return b.at - a.at })
-	out := slices.Clone(src)
+	out = slices.Clone(src)
 	for _, e := range edits {
 		out = slices.Insert(out, e.at, []byte(e.text)...)
 	}
 	formatted, err := format.Source(out)
 	if err != nil {
-		return nil, false, fmt.Errorf("app/modules.go could not take %s (%v); add it to the list by hand, then run weft gen.", call, err)
+		return nil, false, "", fmt.Errorf("app/modules.go could not take %s (%v); add it to the list by hand, then run weft gen.", call, err)
 	}
-	return formatted, lists(authPackage), nil
+	return formatted, lists(authPackage), name, nil
 }
 
 // isModuleList says whether lit is []warp.Module{...}, warp under the name
@@ -1486,4 +1611,36 @@ func (tag reflectStructTag) Lookup(key string) (value string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// moduleNameRe finds what a module's Name returns, as weft scaffold writes it.
+var moduleNameRe = regexp.MustCompile(`(?m)^func \([^)]*\) Name\(\) string \{\s*return "([^"]+)"\s*\}`)
+
+// namedModules gives, for each package folder under app/ whose module names
+// itself otherwise than its folder (events as eventsapp), the folder and the
+// client's group of that name. weft gen names a group by the module's own
+// Name, whatever app/modules.go imports the package as, so a relation to
+// such a resource reads api.eventsapp.
+func namedModules(appDir string) map[string]string {
+	out := map[string]string{}
+	folders, _ := os.ReadDir(filepath.Join(appDir, "app"))
+	for _, d := range folders {
+		if !d.IsDir() {
+			continue
+		}
+		files, _ := filepath.Glob(filepath.Join(appDir, "app", d.Name(), "*.go"))
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(file)
+			if err != nil {
+				continue
+			}
+			if m := moduleNameRe.FindSubmatch(src); m != nil && string(m[1]) != d.Name() {
+				out[d.Name()] = camel(string(m[1]))
+			}
+		}
+	}
+	return out
 }

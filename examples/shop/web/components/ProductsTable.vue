@@ -6,8 +6,10 @@
 // Guard shows the table only to an account with products:read, once the
 // session is known, so the table asks only then; perm="products" shows New,
 // Edit and Delete only to an account with products:create, :edit and :delete.
-import { sessionEnded, type TableColumn } from '@weft/ui'
+import { sessionEnded, useFileFields, type TableColumn } from '@weft/ui'
 import { api, ApiError, schema, type Product } from '../.weft-types/api.ts'
+
+useFileFields()
 
 // The session can end while the list is open (signed out in another tab):
 // the next page, sort or search is a 401, which no Retry can cure, so the
@@ -19,6 +21,7 @@ function listFailed(e: unknown) {
 
 const columns: TableColumn<Product>[] = [
   { key: 'name', label: 'Name', sortable: true, rowHeader: true },
+  { key: 'image', label: 'Image' },
   { key: 'price', label: 'Price', sortable: true, align: 'end', format: (v) => (v as number).toFixed(2) },
   { key: 'sale', label: 'Sale', align: 'end', format: (v) => (v == null ? '' : (v as number).toFixed(2)) },
   { key: 'status', label: 'Status' },
@@ -32,6 +35,7 @@ const rules = { ...schema.ProductInput, price: { ...schema.ProductInput.price, r
     <DataTable
       :resource="api.products"
       perm="products"
+      live="products"
       :schema="rules"
       :columns="columns"
       name="product"
@@ -47,6 +51,7 @@ const rules = { ...schema.ProductInput, price: { ...schema.ProductInput.price, r
         { name: 'price', step: 0.01 },
         { name: 'sale', step: 0.01, hint: 'Empty when it is not on sale.' },
         { name: 'status' },
+        { name: 'image' },
       ]"
       empty-title="No products"
       empty-description="Make one with New product, or change the search."

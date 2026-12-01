@@ -8,14 +8,25 @@ import (
 	"strings"
 
 	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/events"
 )
 
 // ResourceOption changes the routes Resource registers.
 type ResourceOption func(*resourceConfig)
 
 type resourceConfig struct {
-	each []warp.RouteOption
-	per  []func(action string) []warp.RouteOption
+	each     []warp.RouteOption
+	per      []func(action string) []warp.RouteOption
+	byAction bool
+}
+
+// ByAction names the six routes by the action alone (list, all, show,
+// create, update, remove), as a resource whose path ends in its module's
+// name is named without it. It is for a module that keeps one resource under
+// another name than its own: weft scaffold writes it for events in the
+// module eventsapp, so the client reads api.eventsapp.list.
+func ByAction() ResourceOption {
+	return func(c *resourceConfig) { c.byAction = true }
 }
 
 // Each gives all six routes of a resource the options opts.
@@ -121,7 +132,7 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 	}
 	segment := path[strings.LastIndex(path, "/")+1:]
 	name := func(action string) string {
-		if segment == app.Module() {
+		if segment == app.Module() || cfg.byAction {
 			return action
 		}
 		return segment + "_" + action
@@ -150,9 +161,11 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 		return append(out, warp.Name(name(action)))
 	}
 	one := path + "/{id}"
+	listOpts := options("list")
+	events.DeclareResourceTopic(app, store.name, warp.PermissionOf(listOpts...))
 	warp.Get(app, path, func(ctx context.Context, q Query) (List[T], error) {
 		return store.List(ctx, q)
-	}, options("list")...)
+	}, listOpts...)
 	warp.Get(app, path+"/all", func(ctx context.Context, q AllQuery) ([]Ref, error) {
 		return store.All(ctx, q)
 	}, options("all")...)
@@ -190,6 +203,7 @@ func Resource[T any](app *warp.App, path string, store *Store[T], opts ...Resour
 	warp.Delete(app, one, func(ctx context.Context, in ID) (warp.None, error) {
 		return warp.None{}, store.Delete(ctx, in.ID)
 	}, options("remove")...)
+	registerFileRoutes(app, store, path, segment, name, append(slices.Clone(cfg.each), perOpts["create"]...), append(slices.Clone(cfg.each), perOpts["show"]...))
 }
 
 // copyFields sets the fields of dst named by their json names to src's. A

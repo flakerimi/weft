@@ -30,7 +30,7 @@ The app has:
 | `web/pages/` | The pages. `index.vue` is `/`, `login.vue` signs in, `setup.vue` sets the owner's password, `register.vue`, `forgot.vue` and `password.vue` ask for and use a mailed link, `account.vue` and `users.vue` manage accounts, and `404.vue` is the page for an unknown path. |
 | `web/components/` | The app's own components: `Hello.vue`, an island that asks the API for a message, and the forms and panels of those pages. |
 | `web/answers.ts`, `web/session-check.ts` | What a form says when a call fails, and a check that the generated `Me` fits `@weft/ui`'s session. |
-| `app/modules.go` | The one list of the app's Go modules: `middleware`, `data`, `mail`, `auth` and `hello`. |
+| `app/modules.go` | The one list of the app's Go modules: `middleware`, `data`, `mail`, `events`, `storage`, `auth`, `live` and `hello`. |
 | `app/hello/` | The first module: `routes.go` has the route `GET /api/hello`, which answers anyone, and `hello_test.go` its test. |
 | `main.go`, `dist.go`, `dist_dev.go` | The Go server, a `warp.App` from `github.com/flakerimi/weft/warp`, with the SQLite driver. `dist.go` embeds the built pages. |
 | `.env`, `.env.sample` | The settings: the port, the database, `AUTH_SECRET` and `AUTH_OWNER_EMAIL`, and in `.env.sample` the others, commented with their defaults. Git ignores `.env` and `data/`, where the database is; `.env.sample` is committed and says what each one is. |

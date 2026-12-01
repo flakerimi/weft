@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/textproto"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -874,6 +876,161 @@ func TestReinviteByRank(t *testing.T) {
 		admin.Post("/api/auth/invitations", map[string]string{"email": "peer@example.com", "role": "member"}).Want(201)
 		if msg := mailtest.Last(t, c.App, "peer@example.com"); !strings.Contains(msg.Text, "as member") {
 			t.Fatalf("the peer's new invitation says %q", msg.Text)
+		}
+	})
+}
+
+// Mail call: under MAIL=smtp with a mail server held until after the race,
+// two concurrent invitations racing for the 100th queue slot inside their
+// transactions see one 201 and one 503 Unavailable, the refused invitation
+// leaves no row in invitations, and the SMTP server receives only the winner's
+// envelope recipient.
+func TestInviteFullSMTPQueueRollsBackInvitation(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		tcpLn := listenTCP(t)
+		releaseSMTP := make(chan struct{})
+		t.Cleanup(func() {
+			select {
+			case <-releaseSMTP:
+			default:
+				close(releaseSMTP)
+			}
+		})
+		var rcptMu sync.Mutex
+		var recipients []string
+		rcptGot := make(chan struct{}, 10)
+		go func() {
+			for {
+				conn, err := tcpLn.Accept()
+				if err != nil {
+					return
+				}
+				t.Cleanup(func() { conn.Close() })
+				go func() {
+					defer conn.Close()
+					<-releaseSMTP
+					tp := textproto.NewConn(conn)
+					_ = tp.PrintfLine("220 smtp.example.com ESMTP")
+					for {
+						line, err := tp.ReadLine()
+						if err != nil {
+							return
+						}
+						upper := strings.ToUpper(line)
+						switch {
+						case strings.HasPrefix(upper, "EHLO"), strings.HasPrefix(upper, "HELO"):
+							_ = tp.PrintfLine("250 smtp.example.com")
+						case strings.HasPrefix(upper, "MAIL FROM:"):
+							_ = tp.PrintfLine("250 ok")
+						case strings.HasPrefix(upper, "RCPT TO:"):
+							addr := strings.TrimSpace(line[len("RCPT TO:"):])
+							addr = strings.TrimSuffix(strings.TrimPrefix(addr, "<"), ">")
+							rcptMu.Lock()
+							recipients = append(recipients, addr)
+							rcptMu.Unlock()
+							_ = tp.PrintfLine("250 ok")
+						case strings.HasPrefix(upper, "DATA"):
+							_ = tp.PrintfLine("354 go ahead")
+							if _, err := tp.ReadDotBytes(); err != nil {
+								return
+							}
+							_ = tp.PrintfLine("250 queued")
+							select {
+							case rcptGot <- struct{}{}:
+							default:
+							}
+						case strings.HasPrefix(upper, "QUIT"):
+							_ = tp.PrintfLine("221 bye")
+							return
+						default:
+							_ = tp.PrintfLine("250 ok")
+						}
+					}
+				}()
+			}
+		}()
+		smtpVars := authEnv(t, vars)
+		smtpVars["MAIL"] = "smtp"
+		smtpVars["MAIL_HOST"] = "127.0.0.1"
+		_, port, _ := strings.Cut(tcpLn.Addr().String(), ":")
+		smtpVars["MAIL_PORT"] = port
+		smtpVars["MAIL_FROM"] = "Shop <noreply@shop.example.com>"
+		c, _ := startAuth(t, smtpVars)
+		authtest.Owner(t, c)
+		m := mail.For(c.App)
+		var rollbacks []func(bool)
+		for i := range 99 {
+			txCtx, finish := warp.WithCommitHooks(ctx, fmt.Sprintf("hold-%d", i))
+			rollbacks = append(rollbacks, finish)
+			if err := m.Send(txCtx, mail.Message{To: fmt.Sprintf("fill%d@example.com", i), Subject: "Fill", Text: "x"}); err != nil {
+				t.Fatalf("fill %d: %v", i, err)
+			}
+		}
+
+		// A real rolled-back DB transaction reserves and then frees the 100th slot.
+		_ = data.For(c.App).Tx(ctx, func(txCtx context.Context) error {
+			if err := m.Send(txCtx, mail.Message{To: "rolledback@example.com", Subject: "Rollback", Text: "x"}); err != nil {
+				t.Fatalf("Send in rolled-back tx: %v", err)
+			}
+			return fmt.Errorf("rollback")
+		})
+
+		emails := [2]string{"slot100a@example.com", "slot100b@example.com"}
+		var res [2]*warptest.Response
+		startBarrier := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range 2 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-startBarrier
+				res[idx] = c.Post("/api/auth/invitations", map[string]string{"email": emails[idx], "role": "viewer"})
+			}(i)
+		}
+		close(startBarrier)
+		wg.Wait()
+
+		winnerIdx := -1
+		if res[0].Status == 201 && res[1].Status == 503 {
+			winnerIdx = 0
+			wantError(t, res[1], 503, "unavailable", "The server is busy sending mail; try again in a moment.")
+		} else if res[1].Status == 201 && res[0].Status == 503 {
+			winnerIdx = 1
+			wantError(t, res[0], 503, "unavailable", "The server is busy sending mail; try again in a moment.")
+		} else {
+			t.Fatalf("concurrent invitations answered %d (%s) and %d (%s), want one 201 and one 503", res[0].Status, res[0].Body, res[1].Status, res[1].Body)
+		}
+		winnerEmail := emails[winnerIdx]
+
+		if n := rowsIn(t, c, "invitations"); n != 1 {
+			t.Fatalf("invitations rows after 503 = %d, want 1 (refused mail must roll back its invitation)", n)
+		}
+		var dbEmail string
+		if err := data.For(c.App).QueryRow(ctx, onEngine(c, `SELECT "email" FROM "invitations"`)).Scan(&dbEmail); err != nil {
+			t.Fatal(err)
+		}
+		if dbEmail != winnerEmail {
+			t.Fatalf("invitations row email = %q, want winner %q", dbEmail, winnerEmail)
+		}
+
+		for _, finish := range rollbacks {
+			finish(false)
+		}
+		close(releaseSMTP)
+		select {
+		case <-rcptGot:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for winner SMTP delivery")
+		}
+		stopCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_ = c.App.Stop(stopCtx)
+
+		rcptMu.Lock()
+		gotRcpts := slices.Clone(recipients)
+		rcptMu.Unlock()
+		if !slices.Equal(gotRcpts, []string{winnerEmail}) {
+			t.Fatalf("SMTP recipients = %v, want [%q]", gotRcpts, winnerEmail)
 		}
 	})
 }

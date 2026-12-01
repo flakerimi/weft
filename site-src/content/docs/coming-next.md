@@ -1,7 +1,7 @@
 ---
 title: Coming next
 description: What the design plans and the code does not have yet, by phase.
-order: 40
+order: 41
 ---
 
 Check here whether something you want is built yet: this is what Weft's design plans and the code does not have, so you know what not to look for. Each item names its phase: a number is a phase of the Weft design (`docs/superpowers/specs/2026-11-20-weft-design.md`), and W2 to W7 are phases of the Warp design (`docs/superpowers/specs/2026-11-23-warp-design.md`), which replaces the Weft design's phases 4b and 5. A first pass through W2 to W4, one slice end to end, is built (`docs/superpowers/specs/2026-11-25-warp-slice-design.md`); what it left out is listed under each. Nothing listed here works today.
@@ -36,12 +36,12 @@ A client-side router and `layouts/`, for an app whose pages the browser switches
 
 The login works today, with four roles, sessions, invitations, sign-up, password reset and API keys, and so do sending mail and, in Vue, who is signed in ([Login](guides/login.md), [Accounts](guides/accounts.md), [Mail](guides/mail.md)). Not yet:
 
-- an avatar on a user, which needs the `storage` module (W6, in 0.4.0);
+- an avatar on a user (W4);
 - changing a user's email (W4).
 
 ## Scaffolding and app blocks
 
-`weft scaffold`, the app template, `DataTable` (server-side paging, sorting, debounced search and filtering over the list shape) and `EntityDialog` (creating and editing records from a form schema, dates and times included) work today ([weft scaffold](reference/scaffold.md), [Components](/components)).
+`weft scaffold`, the app template, `DataTable` (server-side paging, sorting, debounced search and filtering over the list shape) and `EntityDialog` (creating and editing records from a form schema, dates, times and files included) work today ([weft scaffold](reference/scaffold.md), [Components](/components)).
 
 ## The browser's rules and Go's
 
@@ -49,11 +49,11 @@ The login works today, with four roles, sessions, invitations, sign-up, password
 
 ## Attachments and live data
 
-Phase W6:
+`storage` (local files on `*data.File` fields, served under `/api/files/`, with `FileUpload` bound in `EntityDialog`), `events` (`events.On` and `Emit`) and `live` (server-sent events at `/api/live`, read in Vue with `useLive`, `useLiveSeries` and `DataTable`'s `live` prop) work today ([Files](guides/files.md), [Live data](guides/live.md)). Not yet, phase W6 widened:
 
-- the `storage` module: attachments on a record's `image` and `file` fields, served under `/api/files/`, with `FileUpload` bound to the field;
-- the `events` module (`events.On` and `Emit`), and the `live` module: server-sent events at `/api/live`, read in Vue with `useLive` and `useLiveSeries`;
-- more charts that take live data: `BarChart` and `DonutChart`. The Weft design put the charts in phase 5 with `useLive`; the Warp design, which replaces that phase, gives them none, so they are listed here, inferred, with `useLive`. `LineChart`, `AreaChart` and `Sparkline` are built, and redraw in place as their data grows.
+- S3 storage (`STORAGE=s3`), signed URLs and image resizing;
+- a shared event bus across several server instances;
+- more charts that take live data: `BarChart` and `DonutChart` (`LineChart`, `AreaChart` and `Sparkline` are in the gallery).
 
 ## More modules
 

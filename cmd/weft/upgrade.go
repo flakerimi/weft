@@ -148,6 +148,9 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if login && !middleware {
 		fmt.Fprintln(stdout, `Next: list middleware.Module() in app/modules.go, first, so the lines the other modules log are in its format, with the import "github.com/flakerimi/weft/warp/middleware"; it adds security headers, a request log and a rate limit on /api.`)
 	}
+	if len(moduleList) > 0 && (!listsModule(moduleList, eventsPackage) || !listsModule(moduleList, storagePackage) || !listsModule(moduleList, livePackage)) {
+		fmt.Fprintln(stdout, "For files and live data (Weft 0.4.0), list events.Module(), storage.Module() and live.Module() in app/modules.go if you want them; see .weft/AGENTS.md.")
+	}
 	if _, err := os.Stat(filepath.Join(appDir, "web", "session.ts")); err == nil {
 		fmt.Fprintln(stdout, "web/session.ts is kept: pages may now import useSession, requireSession and nextPath from @weft/ui, and once none imports ../session.ts, the file can go.")
 	}

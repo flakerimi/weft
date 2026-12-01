@@ -123,8 +123,9 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 
 **Interfaces:**
 - Produces:
-  - `warp.AfterCommit(ctx context.Context, fn func())`: inside a transaction begun with `WithCommitHooks`, `fn` runs after it commits and never if it rolls back. With no transaction, `fn` runs at once.
-  - `warp.WithCommitHooks(ctx context.Context) (context.Context, func(committed bool))`. `data.Tx` calls it. The hooks run in the order they were added, after the transaction's connection is released. A panic in one is recovered and logged, and the rest still run. A nested `Tx` shares the outer one's hooks.
+  - `warp.AfterCommit(ctx context.Context, fn func(ctx context.Context))`: inside a transaction begun with `WithCommitHooks`, `fn` runs after it commits and never if it rolls back. With no transaction, `fn` runs at once. It attaches to the innermost transaction in `ctx`, and a finished, rolled-back transaction drops it. `fn`'s `ctx` is the context the outermost transaction was begun with: the request's values, no transaction, and not ended with it, so a hook may write in a transaction of its own. (Call, Fable, 2026-11-30, review I4.)
+  - `warp.WithCommitHooks(ctx context.Context, owner any) (context.Context, func(committed bool))`. `data.Tx` calls it with its `*DB`, and a store defers only to its own database's transaction (`warp.AfterCommitFor(ctx, owner, fn)`). The hooks run in the order they were added, after the transaction's connection is released. A panic in one is recovered and logged, and the rest still run. A nested `Tx` on the same owner shares the outer one's hooks. (Call, review I3.)
+  - At a stop, only requests to `Streaming` routes end at once. Every other request keeps its context through the drain, and is cancelled only when the 10 s run out. (Call, review C1.)
   - `warp.PermissionOf(opts ...warp.RouteOption) string`: the permission `warp.Permission` recorded among `opts`, or `""`.
   - `warp.Streaming() warp.RouteOption` marks a route that streams or takes a large body. `middleware`'s per-request timeout (and `WrapAll`'s) leaves it alone (Call 9).
   - `auth.Check(r *http.Request, permission string) (auth.User, error)`: exactly `Can`'s decision. It returns `nil` when allowed, or the same 401 or 403 errors (`warp.WriteError` writes them). Without the auth module, it returns the error sentence `Can` uses.
@@ -168,7 +169,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
     - Delivery goes through `warp.AfterCommit`.
   - `(*Bus).On(pattern string, fn func(ctx context.Context, e Event))`:
     - `pattern` is a name, `<topic>.*` or `*`;
-    - handlers run in the emitter's goroutine after commit, in emit order;
+    - handlers run in the emitter's goroutine after commit, in emit order, given the hook's `ctx` (no transaction; see Task 1);
     - a panic is recovered and logged.
   - `(*Bus).Topic(topic, permission string)` declares who may read a topic. Declaring it twice with different permissions is a registration mistake.
   - `(*Bus).Subscribe(topics []string) (<-chan Event, func())` is for `live`. Its channel holds 64 events, and is closed when the subscriber falls 64 behind. The func unsubscribes.
@@ -211,7 +212,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
     - 503 past the stream cap.
 
     Otherwise it streams `text/event-stream`:
-    - `retry: 3000` first;
+    - `retry: 3000`, `id: <boot>-<n>` and `event: ready` with `data: {}` first, so script reads the accepted cursor before any business event;
     - each event as `id: <ID>`, `event: <Name>` and `data: <json>`;
     - `: ping` every 25 s;
     - one `event: reset` with `data: {}` when `last` is outside the ring.
@@ -292,8 +293,9 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 - Consumes: the field's `format` (`image` or `file`), `accept`, `max` and `upload` (its POST path), as `Describe` gives them (Task 4).
 - Produces:
   - **`uploadFile(url: string, file: File, opts?: { signal?: AbortSignal; onProgress?: (fraction: number) => void }): Promise<FileRef>`**, where `FileRef = { id: number; name: string; type: string; size: number; url?: string }`. It uses `XMLHttpRequest`, which can report upload progress, as same-origin multipart. A non-2xx answer rejects with the `ApiError` shape `DataTable` already reads.
-  - **`EntityDialog`:**
-    - draws an `image` or `file` field as a single `FileUpload`, with its `accept` and `max-size`, and `upload` set to `uploadFile` on the rule's `upload` path;
+  - **`useFileFields()`:** a page whose table or dialog has `image` or `file` fields calls it once, as `useDateFields()` is called for dates, so a page without them carries none of `FileUpload`'s CSS. Without the call, a file field draws a read-only line with the file's name, and warns once in dev. (Call, Fable, 2026-12-01: `/components/data-table` would otherwise pass its budget.) `weft scaffold` writes the call (Task 9).
+  - **`EntityDialog`, once `useFileFields()` is called:**
+    - draws an `image` or `file` field as a single `FileUpload`, with its `accept` and `max-size`, and `upload` set to `uploadFile` on the resource's upload path (`RouteInfo.Uploads`);
     - the field's state becomes `{ id }` once uploaded;
     - the record's current file is shown and can be removed, which sends `null`;
     - an unchanged file field isn't sent in a PATCH.
@@ -325,7 +327,8 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
     - a topic added or removed reopens it with `last` set to the last id seen;
     - it's closed when the last user unmounts;
     - it does nothing on the server.
-    - On a 401 or 403 it calls `sessionEnded()` and stops.
+    - On a 401 or 403 it calls `sessionEnded()` and stops. On any other failure (`EventSource` never retries a non-200, such as a 503 past the stream cap) it reopens after a backoff of 1, 2, 4, then 8 s at most, with `last` set to the last id seen.
+    - It reopens with `last=` only when it opens a new `EventSource`; the stream itself prefers the browser's `Last-Event-ID` (Task 3's review, I2).
   - **`useLiveSeries(topic: string, pick: (e: LiveEvent) => number | null, opts?: { max?: number }): { points: Readonly<Ref<{ t: number; v: number }[]>> }`.** `max` defaults to 100, and `pick` returning `null` skips the event.
   - **`DataTable`'s `live?: string | string[]`:** on an event or a `reset`, it re-reads the current page, at most once per 300 ms, keeping the page, sort and selection.
 

@@ -1,10 +1,10 @@
 ---
 title: Middleware
-description: The middleware module - security headers on every answer, one log line per request, and a rate limit per client on the API.
+description: The middleware module - security headers on every answer, one log line per request, a per-request timeout on non-streaming routes, and a rate limit per client on the API.
 order: 29
 ---
 
-On this page you learn what the `middleware` module, `github.com/flakerimi/weft/warp/middleware`, adds to an app: security headers on every answer, one log line per request, and a rate limit on `/api`. An app `weft create` makes lists `middleware.Module()` first in `app/modules.go`, so the lines the other modules log at their start, the owner's setup link included, are in its format. It needs no other module.
+On this page you learn what the `middleware` module, `github.com/flakerimi/weft/warp/middleware`, adds to an app: security headers on every answer, one log line per request, a per-request timeout on non-streaming routes, and a rate limit on `/api`. An app `weft create` makes lists `middleware.Module()` first in `app/modules.go`, so the lines the other modules log at their start, the owner's setup link included, are in its format. It needs no other module.
 
 ## Security headers
 
@@ -34,8 +34,12 @@ The path has no query string, which can hold search text. `ip` is the client's a
 
 `RATE_LIMIT` is how many requests to `/api` each client may make, as `300/m` (the default), `20/s` or `5000/h`, from 1 to 1,000,000, or `off`. A client is [`ClientKey`](warp.md#behind-a-proxy): an IPv4 address, or the /64 an IPv6 one is in. Each has a bucket that holds n and fills again at n a period; a request it refuses is 429 `rate_limited`, `Too many requests; wait a moment and try again.`, with `Retry-After` in whole seconds until one is allowed. At most 50,000 clients are remembered, the one seen longest ago dropped first. Pages and files are never limited: they come from memory and cost nothing to answer.
 
-A mistake stops the app, with the `LOG` and `RATE_LIMIT` ones reported together: `RATE_LIMIT is "lots"; set it like 300/m (requests a minute), 20/s or 5000/h, or off.`, `LOG is "xml"; set it to text, json or off in .env.`
+A mistake stops the app, with the `LOG`, `RATE_LIMIT` and `REQUEST_TIMEOUT` ones reported together: `RATE_LIMIT is "lots"; set it like 300/m (requests a minute), 20/s or 5000/h, or off.`, `LOG is "xml"; set it to text, json or off in .env.`, `REQUEST_TIMEOUT is "5m"; set it in seconds from 1s to 3600s, such as 30s, or off in .env.`
+
+## The request timeout
+
+`REQUEST_TIMEOUT` is how long a request may run, as `30s` (the default), from `1s` to `3600s`, or `off`. A handler whose context ends when the time is up is answered 503 `unavailable`, `The request took longer than 30 s; try again, or ask for less at once.` Routes marked with [`warp.Streaming()`](../reference/go.md#routeoption), such as `/api/live` and file uploads, are exempt and manage their own deadlines.
 
 ## How it wraps the app
 
-The headers and the log go around every request with `app.WrapAll`, and the rate limit around the API alone with `app.Wrap`; [Warp](warp.md#plain-handlers-and-middleware) says how the two differ. Behind a proxy, set `TRUST_PROXY=on`, or every client is the proxy, which shares one bucket and is logged as one address.
+The headers, the log and the request timeout go around every request with `app.WrapAll`, and the rate limit around the API alone with `app.Wrap`; [Warp](warp.md#plain-handlers-and-middleware) says how the two differ. Behind a proxy, set `TRUST_PROXY=on`, or every client is the proxy, which shares one bucket and is logged as one address.

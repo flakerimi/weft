@@ -27,7 +27,9 @@
  * the parent does not take the move (it binds the page one-way and keeps
  * it), the page it keeps is not asked again with the same query: it is
  * shown empty. Any other page, query or `load()` asks.
- * `busy` is `loading()`, or a fetch under way, or no answer yet.
+ * `busy` is `loading()`, or a fetch under way, or no answer yet; a quiet
+ * `load({ quiet: true })` (a live table reading again) is not busy, so the
+ * rows shown stay as they are until the answer replaces them.
  */
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue'
 import { activeFilters, keyOf, sortRows, valueOf, type RowKey, type TableColumn, type TableFetch, type TableQuery } from './table.ts'
@@ -71,7 +73,7 @@ export interface TableData<T> {
   currentPage: ComputedRef<number>
   busy: ComputedRef<boolean>
   failed: ShallowRef<unknown>
-  load: () => Promise<void>
+  load: (opts?: { quiet?: boolean }) => Promise<void>
 }
 
 let warnedKeys = false
@@ -96,12 +98,12 @@ export function useTableData<T>(opts: TableDataOptions<T>): TableData<T> {
   // past the end, the total and the rest of the query, so that the same
   // question is not asked again.
   let moved: { from: number; total: number; rest: string } | null = null
-  function ask(): Promise<void> {
-    const p = runAsk()
+  function ask(quiet = false): Promise<void> {
+    const p = runAsk(quiet)
     inflight = p
     return p
   }
-  async function runAsk(): Promise<void> {
+  async function runAsk(quiet: boolean): Promise<void> {
     clearSearchTimer()
     const fetch = opts.fetch()
     if (!fetch) return
@@ -125,7 +127,8 @@ export function useTableData<T>(opts: TableDataOptions<T>): TableData<T> {
       fetching.value = false
       return
     }
-    fetching.value = true
+    // A question asked before this one may still be under way; a quiet one leaves its busy state as it is.
+    fetching.value = quiet ? fetching.value : true
     try {
       const answer = await fetch(query)
       if (mine !== asked) return
@@ -151,10 +154,10 @@ export function useTableData<T>(opts: TableDataOptions<T>): TableData<T> {
       if (mine === asked) fetching.value = false
     }
   }
-  /** Asks again, whatever was learned of the last page. */
-  function load() {
+  /** Asks again, whatever was learned of the last page; quietly, without the busy state, with `quiet`. */
+  function load(opts: { quiet?: boolean } = {}) {
     moved = null
-    return ask()
+    return ask(opts.quiet)
   }
   // Primitive sources: asking again only when a value of the query changes.
   watch(

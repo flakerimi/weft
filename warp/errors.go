@@ -155,6 +155,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
 		return // the client went away: there is no one to answer, and nothing went wrong
+	case errors.Is(err, context.DeadlineExceeded) && errors.As(context.Cause(r.Context()), &e):
 	case !errors.As(err, &e):
 		slog.Error("api error", "method", r.Method, "path", r.URL.Path, "error", err)
 		e = internal()

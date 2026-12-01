@@ -166,6 +166,7 @@ func TestUpgradeFrom0024(t *testing.T) {
 	}
 	want.WriteString("Moved myapp from Weft 0.0.24 to 0.2.0\n" + agentsKept("0.2.0"))
 	want.WriteString("Next: list middleware.Module() in app/modules.go, first, so the lines the other modules log are in its format, with the import \"github.com/flakerimi/weft/warp/middleware\"; it adds security headers, a request log and a rate limit on /api.\n")
+	want.WriteString("For files and live data (Weft 0.4.0), list events.Module(), storage.Module() and live.Module() in app/modules.go if you want them; see .weft/AGENTS.md.\n")
 	want.WriteString("web/session.ts is kept: pages may now import useSession, requireSession and nextPath from @weft/ui, and once none imports ../session.ts, the file can go.\n")
 	// The one line on stderr is about the test's own replace.
 	replaced := "weft upgrade: go.mod replaces github.com/flakerimi/weft with " + filepath.ToSlash(root) + ", so the app builds against that, not Weft 0.2.0 from GitHub; remove that replace line from go.mod to build against the release.\n"
@@ -297,5 +298,49 @@ func TestUpgradeAlreadyOnAddsMissingPages(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join("web", "pages", "users.vue")); got != "<template><p>mine</p></template>\n" {
 		t.Errorf("web/pages/users.vue was written over: %q", got)
+	}
+}
+
+// A 0.0.26 app has middleware, data, mail and auth, and no events, storage or
+// live: weft upgrade tells the author to list them if they want files and live
+// data, and never edits app/modules.go for them.
+func TestUpgradeFrom0026SaysOptionalModules(t *testing.T) {
+	otherVersionApp(t, "0.0.26")
+	modules026 := `package app
+
+import (
+	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/auth"
+	"github.com/flakerimi/weft/warp/data"
+	"github.com/flakerimi/weft/warp/mail"
+	"github.com/flakerimi/weft/warp/middleware"
+
+	"myapp/app/hello"
+)
+
+func Modules() []warp.Module {
+	return []warp.Module{
+		middleware.Module(),
+		data.Module(),
+		mail.Module(),
+		auth.Module(),
+		hello.Module(),
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join("app", "modules.go"), []byte(modules026), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setVersion(t, "0.4.0")
+	code, out, errs := runCmd("upgrade", "--no-install")
+	if code != 0 || errs != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	wantNote := "For files and live data (Weft 0.4.0), list events.Module(), storage.Module() and live.Module() in app/modules.go if you want them; see .weft/AGENTS.md.\n"
+	if !strings.Contains(out, "Moved myapp from Weft 0.0.26 to 0.4.0\n") || !strings.Contains(out, wantNote) {
+		t.Errorf("stdout %q lacks the 0.4.0 note %q", out, wantNote)
+	}
+	if got := readFile(t, filepath.Join("app", "modules.go")); got != modules026 {
+		t.Errorf("app/modules.go was edited by upgrade:\n%s", got)
 	}
 }
