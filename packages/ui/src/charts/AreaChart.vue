@@ -20,7 +20,7 @@ const props = defineProps<{
   series: ChartSeries[]
   /** What the chart shows, said as its name and the caption of its table: "Accounts by plan". */
   label: string
-  /** Each series on the ones before it, so the top line is the total; a series without a value at an x adds nothing there. */
+  /** Each series on the ones before it, so the top line is the total; a series without a value at an x adds nothing there, and has a gap. */
   stacked?: boolean
   /** An x as text, on the axis, in the tooltip and in the table; a Date defaults to its UTC day ("Nov 30"). */
   xFormat?: (x: ChartX) => string
@@ -37,9 +37,10 @@ const model = computed(() =>
 )
 // Every area first, then every line over them, so no fill hides a line.
 const marks = computed(() => {
-  const { at, tops, bottoms } = model.value
-  // Stacked, a missing value keeps its band shut (at the band below); overlapping, the area skips it.
-  const top = (s: number) => tops.map((row, k) => row[s] ?? bottoms[k]![s]!)
+  const { at, tops, bottoms, values } = model.value
+  // A series with no value at an x has a gap there, stacked or not: its
+  // area and its line stop, and never fall to zero or run along the band below.
+  const top = (s: number) => tops.map((row, k) => (values[k]![s] === undefined ? undefined : row[s]))
   const areas = props.series.map((_, s) => ({
     key: `a${s}`,
     kind: 'area' as const,
@@ -50,13 +51,13 @@ const marks = computed(() => {
     key: `l${s}`,
     kind: 'line' as const,
     series: seriesColor(s),
-    d: linePath(at, props.stacked ? top(s) : tops.map((row) => row[s])),
+    d: linePath(at, top(s)),
   }))
   const points = props.series.map((_, s) => ({
     key: `p${s}`,
     kind: 'point' as const,
     series: seriesColor(s),
-    d: pointPath(at, tops.map((row) => row[s])),
+    d: pointPath(at, top(s)),
   }))
   return [...areas, ...lines, ...points]
 })

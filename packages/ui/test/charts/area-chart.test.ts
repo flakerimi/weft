@@ -35,6 +35,23 @@ describe('AreaChart', () => {
     expect($('path.weft-chart__area').dataset.series).toBe('1')
   })
 
+  it('leaves a gap where a series has no value, stacked or not, never a fall to zero (M1)', async () => {
+    const series = [
+      { name: 'Paid', points: [{ x: 'Q1', y: 40 }, { x: 'Q2', y: 40 }, { x: 'Q3', y: 40 }, { x: 'Q4', y: 40 }] },
+      { name: 'Free', points: [{ x: 'Q1', y: 20 }, { x: 'Q2', y: 20 }, { x: 'Q4', y: 20 }] },
+    ]
+    await chart({ series })
+    // Free has Q1 and Q2, then Q4 alone: one area over Q1 to Q2, and nothing drawn down to zero at Q3.
+    const free = d('path.weft-chart__area')[1]!
+    expect(free).toBe('M0 50L33.33 50L33.33 100L0 100Z')
+    expect(d('path.weft-chart__line')[1]).toBe('M0 50L33.33 50M100 50')
+    unmount!()
+    await chart({ series, stacked: true })
+    // Stacked, Paid is whole and Free on top of it has the same gap at Q3.
+    expect(d('path.weft-chart__area')[1]).not.toContain('66.67')
+    expect(d('path.weft-chart__line')[1]).toMatch(/^M0 [\d.]+L33\.33 [\d.]+M100 [\d.]+$/)
+  })
+
   it('overlaps the series unless stacked: each from zero', async () => {
     await chart()
     // 0 to 60 in twenties.
