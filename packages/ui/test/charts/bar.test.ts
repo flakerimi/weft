@@ -130,6 +130,16 @@ describe('BarChart', () => {
     expect(said()).toBe('Jan: Orders 10')
   })
 
+  it('keeps its table in a clipped box, upright and lying, so a long name cannot widen the page', async () => {
+    for (const horizontal of [false, true]) {
+      await chart({ horizontal })
+      expect($('caption').closest('table')!.className).toBe('')
+      expect($('caption').closest('table')!.parentElement!.className).toBe('weft-chart__data weft-visually-hidden')
+      unmount!()
+      unmount = undefined
+    }
+  })
+
   it('stacks mixed signs from zero, upright and lying: a negative never inside a positive', async () => {
     const series = [
       { name: 'Revenue', points: [{ x: 'Jan', y: 8 }] },

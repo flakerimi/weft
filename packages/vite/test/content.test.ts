@@ -277,6 +277,24 @@ describe('images', () => {
 describe('code blocks', () => {
   const code = '```ts\nconst a: number = 1 // one\n```\n'
 
+  it('are highlighted whole however slow the machine: no line is given up on after half a second', async () => {
+    // The highlighter stops a line it has spent 500 ms on, by its default,
+    // and leaves the rest of it uncoloured. On a busy machine a build then
+    // ships code without its colours, and says nothing. Here every look at
+    // the clock is a second after the last.
+    const real = Date.now
+    let at = real()
+    Date.now = () => (at += 1000)
+    try {
+      const content = await loadContent(siteWith({ 'content/docs/slow.md': page('Slow', code) }), docs)
+      const { html } = content.page('docs', 'slow')
+      expect(html).toContain('style="color:var(--weft-code-token-keyword)">const</span>')
+      expect(html).toContain('var(--weft-code-token-comment)')
+    } finally {
+      Date.now = real
+    }
+  })
+
   it('are highlighted at build time with CSS variables, and carry no script', async () => {
     const content = await loadContent(siteWith({ 'content/docs/code.md': page('Code', code) }), docs)
     const { html, parts } = content.page('docs', 'code')

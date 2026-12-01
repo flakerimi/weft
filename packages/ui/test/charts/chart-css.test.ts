@@ -13,6 +13,11 @@ describe('chart.css', () => {
     expect(css).toMatch(/\.weft-donut__total \{[^}]*pointer-events: none/)
   })
 
+  it("gives a donut part's name the touch hit size on touch, where it is what is pressed", () => {
+    // --weft-hit-min is the theme's: 24 px with a pointer, 44 px on touch.
+    expect(css).toMatch(/\.weft-donut__legend li \{[^}]*min-block-size: var\(--weft-hit-min, 24px\)/)
+  })
+
   it('keeps room for horizontal bars beside a long category name', () => {
     // The names take at most two fifths of the chart, wrap to two lines, and are cut after.
     expect(css).toMatch(/\.weft-bars \.weft-chart__body \{[^}]*grid-template-columns: fit-content\(40%\) minmax\(0, 1fr\)/)

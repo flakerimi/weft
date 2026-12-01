@@ -675,7 +675,11 @@ async function highlighter(langs: string[]): Promise<Highlighter> {
 
 /** A code block as Shiki draws it; Shiki is started only when the content has a code block. */
 function highlight(shiki: Highlighter | null, code: string, lang: string): string {
-  return shiki!.codeToHtml(code.replace(/\n$/, ''), { lang: PLAIN.has(lang) ? 'text' : LANGS.get(lang)!, theme: 'weft' })
+  // tokenizeTimeLimit 0: no limit. By default the highlighter gives a line up
+  // after 500 ms and leaves the rest of it uncoloured, so a build on a busy
+  // machine shipped code without its colours, and said nothing. A build's
+  // output must not depend on how fast the machine was.
+  return shiki!.codeToHtml(code.replace(/\n$/, ''), { lang: PLAIN.has(lang) ? 'text' : LANGS.get(lang)!, theme: 'weft', tokenizeTimeLimit: 0 })
 }
 
 /**

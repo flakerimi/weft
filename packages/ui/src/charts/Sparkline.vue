@@ -75,12 +75,14 @@ const saying = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, pro
         <div class="weft-chart__tip" :data-side="tip.at > 50 ? 'start' : 'end'" :style="{ left: pct(tip.at) }" aria-hidden="true"><b>{{ texts[tip.k] }}</b></div>
       </template>
     </div>
-    <table v-if="drawn.length" class="weft-visually-hidden">
-      <caption>{{ label }}</caption>
-      <tbody>
-        <tr v-for="(text, k) in texts" :key="k"><th scope="row">{{ k + 1 }}</th><td>{{ text }}</td></tr>
-      </tbody>
-    </table>
+    <div v-if="drawn.length" class="weft-chart__data weft-visually-hidden">
+      <table>
+        <caption>{{ label }}</caption>
+        <tbody>
+          <tr v-for="(text, k) in texts" :key="k"><th scope="row">{{ k + 1 }}</th><td>{{ text }}</td></tr>
+        </tbody>
+      </table>
+    </div>
     <p v-if="drawn.length" :id="hintId" class="weft-visually-hidden">{{ t.keys }}</p>
     <p class="weft-chart__said weft-visually-hidden" aria-live="polite">{{ said }}</p>
   </div>
