@@ -93,11 +93,40 @@ describe('useLive', () => {
     await flush()
     const s = FakeSource.last
     expect(s.query.topics).toEqual(['products', 'sales'])
-    expect(s.types).toEqual(['products.changed', 'products.created', 'products.deleted', 'products.updated', 'reset', 'sales.recorded'])
-    s.accept()
+    expect(s.types).toEqual(['open', 'products.changed', 'products.created', 'products.deleted', 'products.updated', 'reset', 'sales.recorded'])
+    s.accept('b1-0')
     s.send('sales.recorded', 'b1-1', { value: 4 })
     s.send('sales.refunded', 'b1-2', { value: 1 })
     expect(got).toEqual(['sales.recorded'])
+  })
+
+  it('sets the cursor from event: open on the first frame so a topic change before any business event carries last=, and calls onReset if a replacement ever connects without a cursor', async () => {
+    const resets: number[] = []
+    const a = use({ topic: 'products', reset: () => resets.push(1) })
+    await flush()
+    FakeSource.last.accept('b1-0')
+
+    // Adding a topic before any business event carries last=b1-0 from the open frame.
+    const b = use({ topic: 'orders', reset: () => resets.push(2) })
+    await flush()
+    expect(FakeSource.made).toHaveLength(2)
+    expect(FakeSource.last.query).toEqual({ topics: ['orders', 'products'], last: 'b1-0' })
+    FakeSource.last.accept('b1-0')
+    expect(resets).toEqual([])
+
+    // Unmount all to reset module state, then test a replacement opened when no open frame gave a cursor.
+    a.unmount()
+    b.unmount()
+    await flush()
+
+    use({ topic: 'products', reset: () => resets.push(1) })
+    await flush()
+    FakeSource.last.accept() // no cursor on open
+    use({ topic: 'orders', reset: () => resets.push(2) })
+    await flush()
+    expect(FakeSource.last.query).toEqual({ topics: ['orders', 'products'], last: null })
+    FakeSource.last.accept()
+    expect(resets).toEqual([1, 2])
   })
 
   it('reopens with last= set to the last id seen when a topic is added or removed, and only then', async () => {

@@ -7,12 +7,15 @@
 // session, so every island shares it through one small chunk. DataTable
 // loads it through load.ts, only once one with `live` has mounted.
 //
-// The stream (warp/live): every frame has an id `<boot>-<n>`; an event is
-// `event: <topic>.<action>` with JSON data; `reset` says what was missed is
+// The stream (warp/live): every frame has an id `<boot>-<n>`, starting with
+// `event: open` (`data: {}`), which sets the initial cursor; a business event
+// is `event: <topic>.<action>` with JSON data; `reset` says what was missed is
 // gone (another boot, or older than the server keeps), so a user re-reads.
 // The browser reconnects a stream that drops by itself, sending
 // Last-Event-ID, which the server prefers; `last=` is set only on a source
-// this module opens anew, when the topics change or after a failure.
+// this module opens anew, when the topics change or after a failure. If a
+// replacement source must ever be opened with no cursor while subscribers
+// exist, every subscriber's onReset is called once it connects.
 //
 // EventSource never retries an answer that is not a 200 stream, and does
 // not say which it was: after one, a probe asks the same URL and reads the
@@ -59,6 +62,8 @@ let sourceTopics = ''
 let heard = new Set<string>()
 /** The newest `<boot>-<n>` id seen, sent as last= when a source is opened anew. */
 let lastId = ''
+/** True after the page's first source has been opened since users arrived (cleared when the last user goes). */
+let hadSource = false
 let failures = 0
 let waiting: ReturnType<typeof setTimeout> | undefined
 let probing: AbortController | undefined
@@ -90,6 +95,7 @@ const urlOf = (topics: string[]) => `/api/live?${topics.map((t) => `topic=${enco
 function onFrame(e: MessageEvent) {
   if (e.currentTarget && e.currentTarget !== source) return
   if (e.lastEventId) lastId = e.lastEventId
+  if (e.type === 'open') return
   if (e.type === 'reset') {
     for (const u of [...users]) u.onReset?.()
     return
@@ -110,7 +116,7 @@ function onFrame(e: MessageEvent) {
 }
 
 function listen(names: Iterable<string>) {
-  for (const n of ['reset', ...names]) {
+  for (const n of ['open', 'reset', ...names]) {
     if (heard.has(n)) continue
     heard.add(n)
     source!.addEventListener(n, onFrame as EventListener)
@@ -129,10 +135,13 @@ function closeSource() {
 function open() {
   waiting = undefined
   const { topics, names } = wanted()
+  const replacing = hadSource
+  const cursor = lastId
   closeSource()
   if (topics.length === 0 || stopped) return
+  hadSource = true
   const url = urlOf(topics)
-  const es = new EventSource(lastId ? `${url}&last=${encodeURIComponent(lastId)}` : url)
+  const es = new EventSource(cursor ? `${url}&last=${encodeURIComponent(cursor)}` : url)
   source = es
   sourceTopics = topics.join('&')
   listen(names)
@@ -140,6 +149,9 @@ function open() {
     if (es !== source) return
     connected.value = true
     failures = 0
+    if (replacing && !cursor) {
+      for (const u of [...users]) u.onReset?.()
+    }
   }
   es.onerror = () => {
     if (es !== source) return
@@ -190,6 +202,7 @@ function sync() {
     probing?.abort()
     probing = undefined
     lastId = ''
+    hadSource = false
     failures = 0
     stopped = false
     return

@@ -11,7 +11,7 @@
 //   new boot, and re-read the table so a product added across the restart
 //   appears automatically.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
@@ -203,6 +203,39 @@ describe('useLive and a live DataTable in a browser against warp/live', { timeou
     const bin = join(temp, process.platform === 'win32' ? 'liveapp.exe' : 'liveapp')
 
     cpSync(here('./fixtures/live-island'), web, { recursive: true, filter: (src) => !src.includes('.weft-types') })
+    writeFileSync(
+      join(web, 'components/Live.vue'),
+      `<script setup vapor lang="ts">
+import { ref } from 'vue'
+import { DataTable, useLive, useLiveSeries, type TableColumn, type TableFetch } from '@weft/ui'
+
+interface Product {
+  id: number
+  name: string
+}
+const columns: TableColumn<Product>[] = [{ key: 'name', label: 'Name', rowHeader: true }]
+const list: TableFetch<Product> = async () => {
+  const res = await fetch('/api/products')
+  return (await res.json()) as { items: Product[]; total: number }
+}
+const topics = ref<string[]>(['products'])
+if (typeof window !== 'undefined') {
+  ;(window as unknown as { __addExtraTopic?: () => void }).__addExtraTopic = () => {
+    topics.value = ['products', 'extra']
+  }
+}
+const { connected } = useLive('products', () => {})
+const { points } = useLiveSeries('sales.recorded', (e) => (e.data as { value: number }).value)
+</script>
+
+<template>
+  <div class="live">
+    <p class="state">{{ connected ? 'Live' : 'Waiting' }} {{ points.length }}</p>
+    <DataTable :columns="columns" :fetch="list" name="product" caption="Products" :searchable="false" :per-page="5" :live="topics" />
+  </div>
+</template>
+`,
+    )
     mkdirSync(join(web, 'public'), { recursive: true })
     symlinkSync(here('../node_modules'), join(web, 'node_modules'))
     await buildSite({ root: web, outDir: dist })
@@ -233,11 +266,30 @@ describe('useLive and a live DataTable in a browser against warp/live', { timeou
     await browser.until(`document.querySelector('.state')?.textContent?.trim() === 'Live 0'`)
     await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).join(',') === 'Kettle'`)
 
+    // First topic change before any business event on the stream: hold the replacement GET /api/live,
+    // commit a new product ('Mug') while the replacement GET is paused, then release the GET.
+    // Because the first frame of the initial stream sent `event: open` with `id: <boot>-<n>`,
+    // the replacement GET carries `last=<boot>-<n>` and replays `products.created` for 'Mug'.
+    await browser.call(browser.session, 'Fetch.enable', {
+      patterns: [{ urlPattern: '*/api/live*topic=extra*', requestStage: 'Request' }],
+    })
+    await browser.eval(`window.__addExtraTopic()`)
+    await browser.wait('Fetch.requestPaused')
+    const paused = browser.events.find((e) => e.method === 'Fetch.requestPaused' && e.sessionId === browser.session)!
+    const pausedUrl = (paused.params as { request: { url: string } }).request.url
+    expect(new URL(pausedUrl).searchParams.get('last')).toBeTruthy()
+    await createProduct('Mug')
+    await browser.call(browser.session, 'Fetch.continueRequest', {
+      requestId: (paused.params as { requestId: string }).requestId,
+    })
+    await browser.call(browser.session, 'Fetch.disable')
+    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Kettle,Mug'`)
+
     // Creating a product over the API streams `products.created` and the live DataTable re-reads within 2 s.
     await createProduct('Lamp')
-    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Kettle,Lamp'`)
+    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Kettle,Lamp,Mug'`)
 
-    // Restart the server on the same address and database, create a third product before the browser reconnects,
+    // Restart the server on the same address and database, create a fourth product before the browser reconnects,
     // and verify the new boot's `reset` event causes the table to re-read once reconnected.
     const addr = app.addr
     await app.stop()
@@ -245,7 +297,7 @@ describe('useLive and a live DataTable in a browser against warp/live', { timeou
     closers.push(() => app.stop())
     await createProduct('Teapot')
     await browser.until(`document.querySelector('.state')?.textContent?.trim() === 'Live 0'`)
-    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Kettle,Lamp,Teapot'`)
+    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Kettle,Lamp,Mug,Teapot'`)
 
     expect(browser.said(['error', 'warning', 'assert']).filter((m) => !m.endsWith('/favicon.ico') && !m.includes('ERR_CONNECTION_REFUSED') && !m.includes('ERR_INCOMPLETE_CHUNKED_ENCODING'))).toEqual([])
   })

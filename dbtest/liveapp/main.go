@@ -49,6 +49,7 @@ func (sales) Name() string { return "sales" }
 
 func (sales) Register(app *warp.App) error {
 	events.For(app).Topic("sales", events.Public)
+	events.For(app).Topic("extra", events.Public)
 	return nil
 }
 

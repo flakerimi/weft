@@ -212,7 +212,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
     - 503 past the stream cap.
 
     Otherwise it streams `text/event-stream`:
-    - `retry: 3000` first;
+    - `retry: 3000`, `id: <boot>-<n>` and `event: open` with `data: {}` first, so script reads the accepted cursor before any business event;
     - each event as `id: <ID>`, `event: <Name>` and `data: <json>`;
     - `: ping` every 25 s;
     - one `event: reset` with `data: {}` when `last` is outside the ring.

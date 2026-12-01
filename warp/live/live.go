@@ -227,7 +227,7 @@ func (m *module) serve(w http.ResponseWriter, r *http.Request) {
 	if firstWire != "" {
 		firstFrame += "id: " + firstWire + "\n"
 	}
-	firstFrame += "\n"
+	firstFrame += "event: open\ndata: {}\n\n"
 	if !writeChunk(firstFrame) {
 		return
 	}
