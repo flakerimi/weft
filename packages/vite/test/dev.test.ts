@@ -473,7 +473,10 @@ describe('devSite', { timeout: 30_000 }, () => {
         expect(reloads(messages), `${file}, round ${round}`).toHaveLength(1)
       }
     }
-  })
+    // Six rounds, and five more when the machine stretches a pause: each waits
+    // for a reload (20 s at most, and says which if none comes) and half a
+    // second after it, which a busy machine takes past the describe's 30 s.
+  }, 120_000)
 
   it('reloads for a file that changed, not for a change the watcher reports late or twice', async () => {
     const root = site('dev-site')

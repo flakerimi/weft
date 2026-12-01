@@ -185,6 +185,27 @@ describe('cartesian', () => {
     expect(m.rows[0]!.values).toEqual(['12', '4'])
   })
 
+  it('stacks values of mixed sign each from zero: positives up, negatives down, never one inside another', () => {
+    const m = cartesian(
+      [
+        { name: 'Revenue', points: [{ x: 'Jan', y: 8 }] },
+        { name: 'Returns', points: [{ x: 'Jan', y: -3 }] },
+        { name: 'Fees', points: [{ x: 'Jan', y: -1 }] },
+        { name: 'Tips', points: [{ x: 'Jan', y: 2 }] },
+      ],
+      { locale: 'en-US', stacked: true },
+    )
+    // The scale holds both totals: 10 above zero, 4 below.
+    expect(m.yTicks.map((t) => t.text)).toEqual(['-5', '0', '5', '10'])
+    const y = (v: number) => 100 - ((v + 5) / 15) * 100
+    const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(0.01)
+    // Revenue 0 to 8, Tips on it 8 to 10; Returns 0 to -3, Fees under it -3 to -4.
+    near(m.bottoms[0]![0]!, y(0)); near(m.tops[0]![0]!, y(8))
+    near(m.bottoms[0]![3]!, y(8)); near(m.tops[0]![3]!, y(10))
+    near(m.bottoms[0]![1]!, y(0)); near(m.tops[0]![1]!, y(-3))
+    near(m.bottoms[0]![2]!, y(-3)); near(m.tops[0]![2]!, y(-4))
+  })
+
   it('starts at zero when asked, as an area does', () => {
     const m = cartesian([{ name: 'a', points: [{ x: 1, y: 40 }, { x: 2, y: 87 }] }], { locale: 'en-US', zero: true })
     expect(m.yTicks[0]!.text).toBe('0')

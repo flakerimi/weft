@@ -32,4 +32,4 @@ redraws without remounting. In an app, `useLiveSeries(topic, pick)` gives
 the points from `/api/live`; the gallery has no server, so the live example
 adds a point on a timer, in the same `{ t, v }` shape.
 Nothing is animated but the tooltip's move, which stands still under
-reduced motion. With no points it says "No data" (`labels.empty`). A series with no value at an x has a gap there, stacked or not, and each line is drawn on a halo in the ground's colour, so it reads over another series' fill.
+reduced motion. With no points it says "No data" (`labels.empty`). Stacked, positive values rise from zero and negative ones fall from it. A series with no value at an x has a gap there, stacked or not, and each line is drawn on a halo in the ground's colour, so it reads over another series' fill.

@@ -273,13 +273,19 @@ export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartes
   const values = keys.map(() => series.map((): number | undefined => undefined))
   series.forEach((s, j) => s.points.forEach((p) => (values[slot.get(id(p.x))!]![j] = Number.isFinite(p.y) ? p.y : undefined)))
 
-  // Stacked, each band runs from the running total before it to the total with it.
+  // Stacked, each band runs from the running total before it to the total
+  // with it, the positive values up from zero and the negative ones down from
+  // it, each with a total of its own: a negative is never drawn inside a
+  // positive.
   const heights = values.map((row) => {
-    let sum = 0
+    let [up, down] = [0, 0]
     return row.map((v) => {
-      const from = sum
-      if (opts.stacked) sum += v ?? 0
-      return { from: opts.stacked ? from : 0, to: opts.stacked ? sum : v }
+      if (!opts.stacked) return { from: 0, to: v }
+      const add = v ?? 0
+      const from = add < 0 ? down : up
+      if (add < 0) down += add
+      else up += add
+      return { from, to: from + add }
     })
   })
   const seen = heights.flat().flatMap((h) => (h.to === undefined ? [] : [h.to, h.from]))

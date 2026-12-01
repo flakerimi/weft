@@ -130,6 +130,20 @@ describe('BarChart', () => {
     expect(said()).toBe('Jan: Orders 10')
   })
 
+  it('stacks mixed signs from zero, upright and lying: a negative never inside a positive', async () => {
+    const series = [
+      { name: 'Revenue', points: [{ x: 'Jan', y: 8 }] },
+      { name: 'Returns', points: [{ x: 'Jan', y: -2 }] },
+    ]
+    await chart({ series, stacked: true })
+    // -2 to 8 in twos: zero is 80% down. Revenue stands on it, Returns hangs from it.
+    expect(bars()).toEqual(['M15 0H85V80H15Z', 'M15 100H85V80H15Z'])
+    unmount!()
+    await chart({ series, stacked: true, horizontal: true })
+    // Zero is 20% across: Revenue to its right, Returns to its left.
+    expect(bars()).toEqual(['M20 15H100V85H20Z', 'M0 15H20V85H0Z'])
+  })
+
   it('stacks along the row when horizontal and stacked, and draws negatives to the left of zero', async () => {
     await chart({
       horizontal: true,

@@ -33,12 +33,13 @@ describe('DonutChart', () => {
   it('draws a slice per part, from the top, clockwise, summing to the circle', async () => {
     await chart()
     // Three quarters, from the top round to the left; then the last quarter back to the top.
-    expect(slices()).toEqual(['M50 8A42 42 0 1 1 8 50', 'M8 50A42 42 0 0 1 50 8'])
+    // Past half the ring a slice is two arcs through its middle, so its ends can never meet.
+    expect(slices()).toEqual(['M50 8A42 42 0 0 1 79.7 79.7A42 42 0 0 1 8 50', 'M8 50A42 42 0 0 1 50 8'])
     expect($$('path.weft-donut__slice').map((p) => p.dataset.series)).toEqual(['1', '2'])
     // One part alone is the whole ring: two half circles, since an arc to its own start draws nothing.
     unmount!()
     await chart({ items: [{ label: 'All', value: 5 }] })
-    expect(slices()).toEqual(['M50 8A42 42 0 1 1 50 92A42 42 0 1 1 50 8'])
+    expect(slices()).toEqual(['M50 8A42 42 0 0 1 50 92A42 42 0 0 1 50 8'])
   })
 
   it('names each part with its value and its share, and the total in the middle', async () => {
@@ -56,6 +57,24 @@ describe('DonutChart', () => {
     expect($$('tbody tr').map((tr) => tr.textContent)).toEqual(['Most99999.9%', 'Rare10.1%'])
   })
 
+  it('keeps both slices of a ring one part all but fills, whatever the ratio, and words the shares as such', async () => {
+    for (const big of [999_999, 99_999_999]) {
+      await chart({ items: [{ label: 'Most', value: big }, { label: 'Rare', value: 1 }] })
+      const ds = slices()
+      expect(ds.length).toBe(2)
+      for (const d of ds) {
+        // No arc starts and ends on one point: each move is to somewhere else.
+        const points = [...d!.matchAll(/(-?[\d.]+) (-?[\d.]+)(?=A|$)/g)].map((m) => `${m[1]} ${m[2]}`)
+        for (let i = 1; i < points.length; i++) expect(points[i], d!).not.toBe(points[i - 1])
+      }
+      // Over half the ring is two arcs through its middle.
+      expect(ds[0]!.match(/A/g)!.length).toBe(2)
+      expect($$('tbody tr').map((tr) => $$('td', tr)[1]!.textContent)).toEqual(['>99.9%', '<0.1%'])
+      unmount!()
+      unmount = undefined
+    }
+  })
+
   it('says "No data" for no parts, a zero total, or nothing finite, and draws nothing', async () => {
     for (const items of [[], [{ label: 'A', value: 0 }], [{ label: 'A', value: NaN }, { label: 'B', value: -3 }]]) {
       await chart({ items })
@@ -69,7 +88,7 @@ describe('DonutChart', () => {
 
   it('leaves a part that is not a positive finite number out of the ring, and keeps it in the table', async () => {
     await chart({ items: [{ label: 'Online', value: 3 }, { label: 'Lost', value: NaN }, { label: 'Store', value: 1 }] })
-    expect(slices()).toEqual(['M50 8A42 42 0 1 1 8 50', 'M8 50A42 42 0 0 1 50 8'])
+    expect(slices()).toEqual(['M50 8A42 42 0 0 1 79.7 79.7A42 42 0 0 1 8 50', 'M8 50A42 42 0 0 1 50 8'])
     // Each part keeps its place's colour, so a part that comes back takes its own again.
     expect($$('path.weft-donut__slice').map((p) => p.dataset.series)).toEqual(['1', '3'])
     expect($$('tbody tr').map((tr) => tr.textContent)).toEqual(['Online375%', 'Lost', 'Store125%'])

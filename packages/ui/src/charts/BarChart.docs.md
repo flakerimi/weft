@@ -13,7 +13,9 @@ band of its own, in the order it first comes across the series (numbers
 and dates by their value); a bar fills 70% of its band, from zero up to
 its value, or down when it is negative. With two series or more the bars
 of a category sit side by side and a legend names them; `stacked` sets
-each series on the one before it, so a bar's whole length is the total.
+each series on the one before it, so a bar's whole length is the total;
+positive values stack up from zero and negative ones down from it, never
+one inside the other.
 A series with no value at a category has no bar there. The value axis has
 at most six round ticks and always holds zero. Each series has its
 colour, `--weft-chart-1` to `-6` from the theme, in order; a seventh takes
@@ -21,7 +23,9 @@ the first again, so fold the rest into "Other".
 
 `horizontal` lays the bars on their side: a row per category with its
 name beside it, the values along the x axis, and the plot as tall as its
-rows. Use it for long names, or more categories than fit side by side.
+rows. Use it for long names, or more categories than fit side by side: a
+name takes at most two fifths of the chart, on two lines, and is cut after
+them (the table keeps it whole).
 
 `label` names the chart: it is the svg's accessible name (`role="img"`)
 and the caption of the table of its data, a visually hidden `<table>` with

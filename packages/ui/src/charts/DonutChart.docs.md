@@ -10,7 +10,9 @@ adapts:
 ---
 `items` is `{ label, value }[]`. Each part is a slice of the ring, from
 the top, clockwise, in the order given, sized by its share of the sum; a
-part under one percent is still drawn and named. Each has its colour by
+part under one percent is still drawn (at least half a degree wide) and
+named, its share read as "<0.1%" when it rounds to nothing, and the rest
+as ">99.9%". Each has its colour by
 its place, `--weft-chart-1` to `-6` from the theme; a seventh takes the
 first again, so fold the rest into "Other". A value that is not a positive
 finite number has no slice and keeps its row. Beside the ring each part is

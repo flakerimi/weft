@@ -38,6 +38,8 @@ const hintId = useId()
 
 // The ring: its middle, its radius, and a point on it at a share of the way round from the top.
 const [C, R] = [50, 42]
+/** The least share a slice is drawn as: half a degree. */
+const MIN = 1 / 720
 const round = (n: number) => Math.round(n * 100) / 100
 const on = (share: number) => {
   const a = (share * 360 - 90) * (Math.PI / 180)
@@ -55,11 +57,19 @@ const parts = computed(() => {
   return props.items.map((item, i) => {
     if (!drawn(item.value) || !sum) return { label: item.label, series: seriesColor(i), value: '', share: '', d: '' }
     const part = item.value / sum
-    const to = from + part
-    // An arc to its own start draws nothing: the whole ring is two halves.
-    const d = part >= 1 ? `M${on(0)}A${R} ${R} 0 1 1 ${on(0.5)}A${R} ${R} 0 1 1 ${on(0)}` : `M${on(from)}A${R} ${R} 0 ${part > 0.5 ? 1 : 0} 1 ${on(to)}`
-    from = to
-    return { label: item.label, series: seriesColor(i), value: yText(item.value, locale, props.format), share: share.format(part), d }
+    // Drawn at least half a degree wide, so the smallest part has a length.
+    const to = from + Math.max(part, MIN)
+    // An arc that starts and ends on one point draws nothing, and one that
+    // all but closes the ring rounds to that: past half the ring a slice is
+    // two arcs through its middle, each under a half circle.
+    const arc = (end: number) => `A${R} ${R} 0 0 1 ${on(end)}`
+    const d = part > 0.5 ? `M${on(from)}${arc(from + (to - from) / 2)}${arc(to)}` : `M${on(from)}${arc(to)}`
+    from += part
+    // A share the percent rounds to none or to all is not that: it says so.
+    let text = share.format(part)
+    if (text === share.format(0)) text = `<${share.format(0.001)}`
+    else if (part < 1 && text === share.format(1)) text = `>${share.format(0.999)}`
+    return { label: item.label, series: seriesColor(i), value: yText(item.value, locale, props.format), share: text, d }
   })
 })
 /** The parts with a slice, by their place among all the parts. */
