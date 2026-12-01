@@ -54,18 +54,38 @@ func (r *resource) usesFile() bool {
 	return false
 }
 
-func (f scaffoldField) sampleUploadBytes() (name, dataExpr string) {
-	if f.Type == "file" && f.Accept != "" {
-		first, _, _ := strings.Cut(f.Accept, "|")
-		first = strings.ToLower(strings.TrimSpace(first))
-		switch {
-		case first == "application/pdf":
-			return "sample.pdf", `[]byte("%PDF-1.4\n%%EOF\n")`
-		case strings.HasPrefix(first, "text/"):
-			return "sample.txt", `[]byte("hello\n")`
+// fileSample is the smallest file the story uploads to an image or file
+// field: one of the field's first accepted type, as the server will sniff it.
+// ok is false when weft scaffold has no sample of that type.
+func (f scaffoldField) fileSample() (name, dataExpr string, size int, ok bool) {
+	kind := "image/png"
+	if f.Type == "file" {
+		kind = "text/plain" // a file field without accept= takes any type
+		if f.Accept != "" {
+			first, _, _ := strings.Cut(f.Accept, "|")
+			kind = strings.ToLower(strings.TrimSpace(first))
 		}
 	}
-	return "sample.png", "samplePNG"
+	switch {
+	case kind == "image/png":
+		return "sample.png", "samplePNG", 67, true
+	case kind == "image/jpeg":
+		return "sample.jpg", `[]byte("\xff\xd8\xff\xd9")`, 4, true
+	case kind == "image/gif":
+		return "sample.gif", `[]byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")`, 14, true
+	case kind == "image/webp":
+		return "sample.webp", `[]byte("RIFF\x04\x00\x00\x00WEBPVP8 ")`, 16, true
+	case kind == "application/pdf":
+		return "sample.pdf", `[]byte("%PDF-1.4\n%%EOF\n")`, 15, true
+	case strings.HasPrefix(kind, "text/"):
+		return "sample.txt", `[]byte("a")`, 1, true
+	}
+	return "", "", 0, false
+}
+
+func (f scaffoldField) sampleUploadBytes() (name, dataExpr string) {
+	name, dataExpr, _, _ = f.fileSample()
+	return name, dataExpr
 }
 
 func (r *resource) model() ([]byte, error) {
@@ -193,7 +213,7 @@ func (r *resource) story() ([]byte, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "package %s_test\n\nimport (\n", pkg)
 	if usesFile {
-		b.WriteString("\t\"bytes\"\n\t\"mime/multipart\"\n")
+		b.WriteString("\t\"bytes\"\n\tmp \"mime/multipart\"\n")
 	}
 	b.WriteString("\t\"net/http\"\n")
 	if usesFile {
@@ -210,7 +230,7 @@ func (r *resource) story() ([]byte, error) {
 	fmt.Fprintf(&b, "\t\"github.com/flakerimi/weft/warp/data\"\n\t\"github.com/flakerimi/weft/warp/warptest\"\n\n\t%q\n\t%q\n\n\t_ \"modernc.org/sqlite\"\n)\n\n", r.Module+"/app", r.Module+"/app/"+pkg)
 	if usesFile {
 		b.WriteString("// samplePNG is a 1x1 PNG for testing image and file fields.\nvar samplePNG = []byte{\n\t0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,\n\t0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',\n\t0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,\n\t0x00, 0x00, 0x00, 0x0a, 'I', 'D', 'A', 'T', 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4,\n\t0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,\n}\n\n")
-		b.WriteString("// upload sends one file to path as multipart/form-data and returns the pending data.File.\nfunc upload(t *testing.T, c *warptest.Client, path, name string, content []byte) data.File {\n\tt.Helper()\n\tvar buf bytes.Buffer\n\tmw := multipart.NewWriter(&buf)\n\tpart, err := mw.CreateFormFile(\"file\", name)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := part.Write(content); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif err := mw.Close(); err != nil {\n\t\tt.Fatal(err)\n\t}\n\treq := httptest.NewRequest(http.MethodPost, \"http://warptest.local\"+path, &buf)\n\treq.Header.Set(\"Origin\", \"http://warptest.local\")\n\treq.Header.Set(\"Content-Type\", mw.FormDataContentType())\n\tvar out data.File\n\tc.Do(req).Want(http.StatusCreated).JSON(&out)\n\treturn out\n}\n\n")
+		b.WriteString("// upload sends one file to path as multipart/form-data and returns the pending data.File.\nfunc upload(t *testing.T, c *warptest.Client, path, name string, content []byte) data.File {\n\tt.Helper()\n\tvar buf bytes.Buffer\n\tmw := mp.NewWriter(&buf)\n\tpart, err := mw.CreateFormFile(\"file\", name)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := part.Write(content); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif err := mw.Close(); err != nil {\n\t\tt.Fatal(err)\n\t}\n\treq := httptest.NewRequest(http.MethodPost, \"http://warptest.local\"+path, &buf)\n\treq.Header.Set(\"Origin\", \"http://warptest.local\")\n\treq.Header.Set(\"Content-Type\", mw.FormDataContentType())\n\tvar out data.File\n\tc.Do(req).Want(http.StatusCreated).JSON(&out)\n\treturn out\n}\n\n")
 	}
 	b.WriteString("// start starts the app's modules over a database file of the test's own.\nfunc start(t *testing.T) *warptest.Client {\n\tt.Helper()\n\treturn warptest.New(t, map[string]string{\n")
 	b.WriteString("\t\t\"DB_DRIVER\": \"sqlite\",\n\t\t\"DB_URL\": \"file:\" + filepath.Join(t.TempDir(), \"data\", \"test.db\"),\n")

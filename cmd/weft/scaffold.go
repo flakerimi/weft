@@ -556,6 +556,18 @@ func parseField(arg string) (scaffoldField, *scaffoldError) {
 			return f, refuse(2, "field %q has min=%s above max=%s; make min the smaller.", f.Name, f.Min, f.Max)
 		}
 	}
+	// The story test uploads a file to the field: there must be one it takes.
+	if f.isFile() {
+		_, _, size, ok := f.fileSample()
+		if !ok {
+			return f, refuse(2, "field %q accepts %s, a type weft scaffold has no sample file of for the story test; scaffold it without accept= and add the tag in model.go, or write the model by hand.", f.Name, f.Accept)
+		}
+		if f.Max != "" {
+			if n, _ := parseFileByteSize(f.Max); n < int64(size) {
+				return f, refuse(2, "field %q has max=%s, below the %d B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.", f.Name, f.Max, size)
+			}
+		}
+	}
 	// The story test makes records of the field: there must be values to.
 	if _, ok := f.samples(); !ok {
 		switch {

@@ -398,11 +398,38 @@ func TestScaffoldImageAndFileFields(t *testing.T) {
 	if code, out, errs := scaffold(t, "product", "name:string:required", "cover:image:max=5MB", "cv:file:public"); code != 0 {
 		t.Fatalf("weft scaffold: exit %d: %s%s", code, out, errs)
 	}
-	if test := goIn(t, app, "test", "-count=1", "-tags", "dev", "./..."); !strings.Contains(test, "ok  \tmyapp/app/products") {
-		t.Errorf("go test did not run the story:\n%s", test)
+	// Each sample is of its field's own first type and within its size, and
+	// a resource named multipart does not collide with the story's import.
+	if code, out, errs := scaffold(t, "part", "title", "photo:file:accept=image/jpeg", "anim:file:accept=image/gif", "pic:file:accept=image/webp|image/png", "note:file:accept=text/plain:max=1B", "--plural", "multipart", "--api"); code != 0 {
+		t.Fatalf("weft scaffold part --plural multipart: exit %d: %s%s", code, out, errs)
+	}
+	test := goIn(t, app, "test", "-count=1", "-tags", "dev", "./...")
+	for _, want := range []string{"ok  \tmyapp/app/products", "ok  \tmyapp/app/multipart"} {
+		if !strings.Contains(test, want) {
+			t.Errorf("go test did not run the story (%s):\n%s", want, test)
+		}
 	}
 	if out, err := exec.Command("pnpm", "typecheck").CombinedOutput(); err != nil {
 		t.Fatalf("pnpm typecheck: %v\n%s", err, out)
+	}
+}
+
+// A file field the story test has no sample for, or whose limit is below the
+// smallest sample, is refused before anything is written.
+func TestScaffoldFileFieldsNeedASample(t *testing.T) {
+	for arg, want := range map[string]string{
+		"doc:file:accept=application/zip":         `field "doc" accepts application/zip, a type weft scaffold has no sample file of for the story test; scaffold it without accept= and add the tag in model.go, or write the model by hand.`,
+		"cover:image:max=10B":                     `field "cover" has max=10B, below the 67 B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.`,
+		"doc:file:accept=application/pdf:max=14B": `field "doc" has max=14B, below the 15 B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.`,
+	} {
+		if _, err := parseField(arg); err == nil || err.msg != want {
+			t.Errorf("parseField(%q) = %v, want %s", arg, err, want)
+		}
+	}
+	for _, arg := range []string{"note:file:accept=text/plain:max=1B", "photo:file:accept=image/jpeg:max=4B", "doc:file", "cover:image:max=67B"} {
+		if _, err := parseField(arg); err != nil {
+			t.Errorf("parseField(%q) is refused: %s", arg, err.msg)
+		}
 	}
 }
 
