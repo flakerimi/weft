@@ -7,6 +7,7 @@ import { resetFileFieldsWarning } from '../../src/data/EntityDialog.vue'
 import { changes, entityProblem, humanLabel, inferControl, initialDraft, type EntityFieldConfig, type EntityFieldRule, type EntitySchema } from '../../src/data/entity.ts'
 import { localToWire, wireToLocal } from '../../src/data/when.ts'
 import { type as typeInto } from '../forms/helpers.ts'
+import { press as pressKey } from '../keyboard.ts'
 import { mount } from '../mount.ts'
 import { installResizeObserver } from '../resize-observer.ts'
 import { $, $$, key, overlays, reset, settle } from '../overlays/helpers.ts'
@@ -656,7 +657,7 @@ describe('EntityDialog', () => {
       await settle()
 
       expect(xhrs).toHaveLength(1)
-      expect(xhrs[0]!.url).toBe('/api/files/products/cover')
+      expect(xhrs[0]!.url).toBe(new URL('/api/files/products/cover', location.href).href)
       xhrs[0]!.status = 201
       xhrs[0]!.responseText = JSON.stringify({ id: 77, name: 'lamp.png', type: 'image/png', size: 512 })
       xhrs[0]!.onload?.()
@@ -776,30 +777,32 @@ describe('EntityDialog', () => {
       fileInput().dispatchEvent(new Event('change', { bubbles: true }))
       await settle()
 
-      // 1. While uploading (create mode): Create button is disabled, and Enter in the form does not submit and announces waiting.
+      // 1. While uploading (create mode): Create button stays enabled with aria-disabled="true", pressing Enter in the text input reaches the handler and announces waiting, and clicking Create is refused.
       expect(xhrs).toHaveLength(1)
-      expect(submitBtn('Create').disabled).toBe(true)
-      submitBtn('Create').click()
-      await settle()
-      expect(create).not.toHaveBeenCalled()
-      expect(m.exposed.isOpen).toBe(true)
-
-      // Submit by Enter on the form while uploading:
-      dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      expect(submitBtn('Create').disabled).toBe(false)
+      expect(submitBtn('Create').getAttribute('aria-disabled')).toBe('true')
+      expect(dialog().textContent).not.toContain('Wait for lamp.png to finish uploading.')
+      expect(pressKey(nameInput(), 'Enter')).toBe(true)
       await settle()
       expect(create).not.toHaveBeenCalled()
       expect(m.exposed.isOpen).toBe(true)
       expect(dialog().textContent).toContain('Wait for lamp.png to finish uploading.')
 
+      submitBtn('Create').click()
+      await settle()
+      expect(create).not.toHaveBeenCalled()
+      expect(m.exposed.isOpen).toBe(true)
+
       // 2. Upload fails (network error): field error is set and blocks submit by button and Enter.
       xhrs[0]!.onerror?.()
       await settle()
       expect(submitBtn('Create').disabled).toBe(false)
+      expect(submitBtn('Create').hasAttribute('aria-disabled')).toBe(false)
       expect(dialog().textContent).toContain('lamp.png did not upload; try again or remove it.')
       submitBtn('Create').click()
       await settle()
       expect(create).not.toHaveBeenCalled()
-      dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      expect(pressKey(nameInput(), 'Enter')).toBe(true)
       await settle()
       expect(create).not.toHaveBeenCalled()
       expect(m.exposed.isOpen).toBe(true)
@@ -808,12 +811,14 @@ describe('EntityDialog', () => {
       $<HTMLButtonElement>('[aria-label="Retry lamp.png"]', dialog()).click()
       await settle()
       expect(xhrs).toHaveLength(2)
-      expect(submitBtn('Create').disabled).toBe(true)
+      expect(submitBtn('Create').disabled).toBe(false)
+      expect(submitBtn('Create').getAttribute('aria-disabled')).toBe('true')
       xhrs[1]!.status = 201
       xhrs[1]!.responseText = JSON.stringify({ id: 88, name: 'lamp.png', type: 'image/png', size: 512 })
       xhrs[1]!.onload?.()
       await settle()
       expect(submitBtn('Create').disabled).toBe(false)
+      expect(submitBtn('Create').hasAttribute('aria-disabled')).toBe(false)
       expect(dialog().textContent).not.toContain('lamp.png did not upload; try again or remove it.')
 
       // Remove the selection in create mode (non-nullable cover) -> omits cover on create!
@@ -849,10 +854,11 @@ describe('EntityDialog', () => {
       fileInput().dispatchEvent(new Event('change', { bubbles: true }))
       await settle()
 
-      // Pending upload in edit mode: Save disabled, Enter announces waiting.
+      // Pending upload in edit mode: Save enabled with aria-disabled="true", Enter in the text input announces waiting.
       expect(xhrs).toHaveLength(1)
-      expect(submitBtn('Save').disabled).toBe(true)
-      dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      expect(submitBtn('Save').disabled).toBe(false)
+      expect(submitBtn('Save').getAttribute('aria-disabled')).toBe('true')
+      expect(pressKey(nameInput(), 'Enter')).toBe(true)
       await settle()
       expect(update).not.toHaveBeenCalled()
       expect(dialog().textContent).toContain('Wait for new.png to finish uploading.')
@@ -862,11 +868,12 @@ describe('EntityDialog', () => {
       xhrs[0]!.responseText = 'error'
       xhrs[0]!.onload?.()
       await settle()
+      expect(submitBtn('Save').hasAttribute('aria-disabled')).toBe(false)
       expect(dialog().textContent).toContain('new.png did not upload; try again or remove it.')
       submitBtn('Save').click()
       await settle()
       expect(update).not.toHaveBeenCalled()
-      dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      expect(pressKey(nameInput(), 'Enter')).toBe(true)
       await settle()
       expect(update).not.toHaveBeenCalled()
 

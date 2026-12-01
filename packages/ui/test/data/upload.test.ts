@@ -75,7 +75,7 @@ describe('uploadFile', () => {
     expect(instances).toHaveLength(1)
     const xhr = instances[0]!
     expect(xhr.method).toBe('POST')
-    expect(xhr.url).toBe('/api/files/products/cover')
+    expect(xhr.url).toBe(new URL('/api/files/products/cover', location.href).href)
     expect(xhr.body).toBeInstanceOf(FormData)
     expect(xhr.body?.get('file')).toBe(file)
 
@@ -168,7 +168,7 @@ describe('uploadFile', () => {
     })
   })
 
-  it('refuses cross-origin absolute and protocol-relative URLs before opening an XMLHttpRequest', async () => {
+  it('refuses cross-origin absolute and protocol-relative URLs before opening an XMLHttpRequest, and opens the checked same-origin URL even when <base href> points elsewhere', async () => {
     await expect(uploadFile('https://evil.example.com/api/files/products/cover', png())).rejects.toMatchObject({
       status: 0,
       code: 'origin',
@@ -182,5 +182,17 @@ describe('uploadFile', () => {
       fields: {},
     })
     expect(instances).toHaveLength(0)
+
+    const base = document.createElement('base')
+    base.href = 'https://evil.example.com/sub/'
+    document.head.appendChild(base)
+    try {
+      void uploadFile('api/files/products/cover', png())
+      expect(instances).toHaveLength(1)
+      expect(instances[0]!.url).toBe(new URL('api/files/products/cover', location.href).href)
+      expect(new URL(instances[0]!.url, base.href).origin).toBe(new URL(location.href).origin)
+    } finally {
+      base.remove()
+    }
   })
 })

@@ -425,6 +425,17 @@ function currentFile(key: string): FileRef | null {
   return null
 }
 
+function onFormError() {
+  if (uploadingFile.value) say(t.value.waitForUpload(uploadingFile.value.name))
+}
+
+function onSubmitClick(event: MouseEvent) {
+  if (!uploadingFile.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  say(t.value.waitForUpload(uploadingFile.value.name))
+}
+
 async function onSubmit(values: Record<string, unknown>) {
   if (uploadingFile.value) {
     say(t.value.waitForUpload(uploadingFile.value.name))
@@ -490,7 +501,7 @@ export function resetFileFieldsWarning() {
 <template>
   <Dialog v-model:open="open" :title="itemTitle" :description="description" :close-label="t.close">
     <template #body>
-      <Form :key="formKey" ref="form" :state="draft" :schema="formSchema" @submit="onSubmit">
+      <Form :key="formKey" ref="form" :state="draft" :schema="formSchema" @submit="onSubmit" @error="onFormError">
         <Stack :gap="4">
           <Alert v-if="problem" role="alert" tone="danger" :title="problem" />
           <slot v-if="$slots.default" :state="getDraft()" :record="record ?? null" :schema="schema" />
@@ -633,7 +644,12 @@ export function resetFileFieldsWarning() {
           </template>
           <Stack direction="row" :gap="2" justify="end">
             <Button :label="t.cancel" variant="ghost" @click="open = false" />
-            <Button type="submit" :label="record ? t.editSubmit : t.createSubmit" :disabled="Boolean(uploadingFile)" />
+            <Button
+              type="submit"
+              :label="record ? t.editSubmit : t.createSubmit"
+              :aria-disabled="uploadingFile ? 'true' : undefined"
+              @click="onSubmitClick"
+            />
           </Stack>
           <span class="weft-visually-hidden" aria-live="polite">{{ said }}</span>
         </Stack>

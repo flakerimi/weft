@@ -70,7 +70,7 @@ export function uploadFile(
       return
     }
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', url, true)
+    xhr.open('POST', target.href, true)
     xhr.withCredentials = true
 
     const onAbort = () => {
