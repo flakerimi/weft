@@ -90,6 +90,33 @@ describe('cartesian', () => {
     expect(m.values).toEqual([[12, 4], [18, undefined], [9, 7]])
   })
 
+  it('keeps categories in each series\' own order when one series lacks some (I2)', () => {
+    const c = cartesian(
+      [
+        { name: 'A', points: [{ x: 'Tue', y: 1 }, { x: 'Wed', y: 2 }] },
+        { name: 'B', points: [{ x: 'Mon', y: 3 }, { x: 'Tue', y: 4 }, { x: 'Thu', y: 5 }] },
+      ],
+      { locale: 'en' },
+    )
+    expect(c.keys).toEqual(['Mon', 'Tue', 'Wed', 'Thu'])
+    expect(c.rows.map((r) => r.x)).toEqual(['Mon', 'Tue', 'Wed', 'Thu'])
+    // A category no other series places goes after the one before it in its own series.
+    const d = cartesian(
+      [
+        { name: 'A', points: [{ x: 'a', y: 1 }, { x: 'c', y: 1 }] },
+        { name: 'B', points: [{ x: 'a', y: 1 }, { x: 'b', y: 1 }, { x: 'c', y: 1 }] },
+      ],
+      { locale: 'en' },
+    )
+    expect(d.keys).toEqual(['a', 'b', 'c'])
+  })
+
+  it('keeps the number 1 and the text "1" as two categories (M6)', () => {
+    const c = cartesian([{ name: 'A', points: [{ x: 1, y: 10 }, { x: '1', y: 20 }, { x: 'x', y: 30 }] }], { locale: 'en' })
+    expect(c.keys).toEqual([1, '1', 'x'])
+    expect(c.values.map((r) => r[0])).toEqual([10, 20, 30])
+  })
+
   it('puts numbers and dates by their value, in order', () => {
     const m = cartesian([{ name: 'a', points: [{ x: 10, y: 1 }, { x: 0, y: 2 }, { x: 30, y: 3 }] }], { locale: 'en-US' })
     expect(m.keys).toEqual([0, 10, 30])

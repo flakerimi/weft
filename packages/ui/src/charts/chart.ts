@@ -181,6 +181,32 @@ export const yText = (y: number, locale: string, format?: (y: number) => string)
 const placeable = (x: ChartX) => (x instanceof Date ? !Number.isNaN(x.getTime()) : typeof x === 'number' ? Number.isFinite(x) : typeof x === 'string')
 
 /**
+ * One order of the categories of several series, each series' own order kept:
+ * a category a later series brings goes just before the next one of that
+ * series already placed, and at the end when none follows. So a series that
+ * started later (Tue, Wed) and one that started earlier (Mon, Tue, Thu) read
+ * Mon, Tue, Wed, Thu.
+ */
+function mergeOrders(lists: ChartX[][], id: (x: ChartX) => string): ChartX[] {
+  const order: ChartX[] = []
+  const placed = new Set<string>()
+  for (const list of lists) {
+    let run: ChartX[] = [] // this series' categories waiting for its next placed one
+    const put = (at: number) => {
+      order.splice(at, 0, ...run)
+      for (const x of run) placed.add(id(x))
+      run = []
+    }
+    for (const x of list) {
+      if (placed.has(id(x))) put(order.findIndex((o) => id(o) === id(x)))
+      else if (!run.some((r) => id(r) === id(x))) run.push(x)
+    }
+    put(order.length)
+  }
+  return order
+}
+
+/**
  * A chart's model. A point whose x cannot be placed (an invalid Date, NaN,
  * ±Infinity) is left out; a y that is not a finite number is a gap at its x:
  * no value, the line broken there, an empty cell in the table.
@@ -189,11 +215,15 @@ export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartes
   series = series.map((s) => ({ ...s, points: s.points.filter((p) => placeable(p.x)) }))
   const all = series.flatMap((s) => s.points)
   const kind = all.length && all.every((p) => p.x instanceof Date) ? 'time' : all.every((p) => typeof p.x === 'number') ? 'number' : 'category'
-  const id = (x: ChartX) => (kind === 'category' ? String(x) : x instanceof Date ? x.getTime() : (x as number))
-  const index = new Map<string | number, ChartX>()
-  for (const p of all) if (!index.has(id(p.x))) index.set(id(p.x), p.x)
-  const keys = [...index.values()]
-  if (kind !== 'category') keys.sort((a, b) => (id(a) as number) - (id(b) as number))
+  // A category is its type and its text, so the number 1 and the text "1" are two.
+  const id = (x: ChartX) => (kind === 'category' ? `${typeof x}:${String(x)}` : x instanceof Date ? x.getTime() : (x as number))
+  let keys: ChartX[]
+  if (kind === 'category') keys = mergeOrders(series.map((s) => s.points.map((p) => p.x)), id as (x: ChartX) => string)
+  else {
+    const index = new Map<string | number, ChartX>()
+    for (const p of all) if (!index.has(id(p.x))) index.set(id(p.x), p.x)
+    keys = [...index.values()].sort((a, b) => (id(a) as number) - (id(b) as number))
+  }
   const ids = keys.map(id)
   const n = keys.length
   let at: number[]
