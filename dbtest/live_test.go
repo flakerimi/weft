@@ -212,8 +212,8 @@ func TestLiveStreamsCommittedEvents(t *testing.T) {
 		headWire := rl.bus.HeadWireID()
 		frames := readFrames(resp.Body)
 		first := <-frames
-		if first.retry != "3000" || first.id != headWire || first.event != "open" || first.data != "{}" {
-			t.Fatalf("first frame = %+v, want retry: 3000, id: %s, event: open, data: {}", first, headWire)
+		if first.retry != "3000" || first.id != headWire || first.event != "ready" || first.data != "{}" {
+			t.Fatalf("first frame = %+v, want retry: 3000, id: %s, event: ready, data: {}", first, headWire)
 		}
 
 		p := Product{Name: "Lamp", Price: 15, Status: "live"}
@@ -254,8 +254,8 @@ func TestLiveStreamsCommittedEvents(t *testing.T) {
 		freshFrames := readFrames(freshResp.Body)
 		freshFirst := <-freshFrames
 		freshResp.Body.Close()
-		if freshFirst.id == "" || freshFirst.event != "open" || freshFirst.data != "{}" {
-			t.Fatalf("fresh stream first frame = %+v, want non-empty id, event: open, data: {}", freshFirst)
+		if freshFirst.id == "" || freshFirst.event != "ready" || freshFirst.data != "{}" {
+			t.Fatalf("fresh stream first frame = %+v, want non-empty id, event: ready, data: {}", freshFirst)
 		}
 		// While disconnected, commit a new product.
 		pGap := Product{Name: "DuringReconnect", Price: 30, Status: "live"}
@@ -440,8 +440,8 @@ func TestLiveReplaysOrResets(t *testing.T) {
 		cutFrames := readFrames(cutResp.Body)
 		cutFirst := <-cutFrames
 		cutResp.Body.Close()
-		if cutFirst.retry != "3000" || cutFirst.id != firstWireID || cutFirst.event != "open" || cutFirst.data != "{}" {
-			t.Fatalf("first frame when replaying from %s = %+v, want retry: 3000, id: %s, event: open, data: {}", firstWireID, cutFirst, firstWireID)
+		if cutFirst.retry != "3000" || cutFirst.id != firstWireID || cutFirst.event != "ready" || cutFirst.data != "{}" {
+			t.Fatalf("first frame when replaying from %s = %+v, want retry: 3000, id: %s, event: ready, data: {}", firstWireID, cutFirst, firstWireID)
 		}
 
 		// Reconnect using the id from that cut first frame (cutFirst.id == firstWireID):
@@ -456,8 +456,8 @@ func TestLiveReplaysOrResets(t *testing.T) {
 			t.Fatal(err)
 		}
 		frames := readFrames(resp.Body)
-		if f := <-frames; f.retry != "3000" || f.id != firstWireID || f.event != "open" || f.data != "{}" {
-			t.Fatalf("first frame = %+v, want retry: 3000, id: %s, event: open, data: {}", f, firstWireID)
+		if f := <-frames; f.retry != "3000" || f.id != firstWireID || f.event != "ready" || f.data != "{}" {
+			t.Fatalf("first frame = %+v, want retry: 3000, id: %s, event: ready, data: {}", f, firstWireID)
 		}
 		f1 := <-frames
 		f2 := <-frames

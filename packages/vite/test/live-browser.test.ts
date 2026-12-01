@@ -219,12 +219,26 @@ const list: TableFetch<Product> = async () => {
   return (await res.json()) as { items: Product[]; total: number }
 }
 const topics = ref<string[]>(['products'])
+const resets = ref(0)
 if (typeof window !== 'undefined') {
-  ;(window as unknown as { __addExtraTopic?: () => void }).__addExtraTopic = () => {
+  const win = window as unknown as {
+    __addExtraTopic?: () => void
+    __addMoreTopic?: () => void
+    __getResets?: () => number
+  }
+  win.__addExtraTopic = () => {
     topics.value = ['products', 'extra']
   }
+  win.__addMoreTopic = () => {
+    topics.value = ['products', 'extra', 'more']
+  }
+  win.__getResets = () => resets.value
 }
-const { connected } = useLive('products', () => {})
+const { connected } = useLive('products', () => {}, {
+  onReset: () => {
+    resets.value++
+  },
+})
 const { points } = useLiveSeries('sales.recorded', (e) => (e.data as { value: number }).value)
 </script>
 
@@ -260,20 +274,59 @@ const { points } = useLiveSeries('sales.recorded', (e) => (e.data as { value: nu
 
     const browser = await Browser.start(join(temp, 'chrome'))
     closers.push(() => browser.close())
+
+    // Codex's no-cursor replacement regression: pause the very first GET /api/live before any
+    // response or cursor arrives, mount the 'extra' topic so the replacement stream supersedes
+    // that initial request while `lastId` is still empty, then release the replacement stream
+    // and assert `onReset` is called exactly once (not twice) when the replacement connects.
+    await browser.call(browser.session, 'Fetch.enable', {
+      patterns: [{ urlPattern: '*/api/live*', requestStage: 'Request' }],
+    })
     await browser.call(browser.session, 'Page.navigate', { url: `${app.url}/` })
-    await browser.wait('Page.loadEventFired')
+    await browser.wait('Fetch.requestPaused')
     await browser.until(`document.readyState === 'complete' && !document.querySelector('weft-island script')`)
-    await browser.until(`document.querySelector('.state')?.textContent?.trim() === 'Live 0'`)
     await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).join(',') === 'Kettle'`)
 
-    // First topic change before any business event on the stream: hold the replacement GET /api/live,
-    // commit a new product ('Mug') while the replacement GET is paused, then release the GET.
-    // Because the first frame of the initial stream sent `event: open` with `id: <boot>-<n>`,
-    // the replacement GET carries `last=<boot>-<n>` and replays `products.created` for 'Mug'.
-    await browser.call(browser.session, 'Fetch.enable', {
-      patterns: [{ urlPattern: '*/api/live*topic=extra*', requestStage: 'Request' }],
-    })
+    // Supersede the paused first stream before it ever responds by mounting 'extra'.
     await browser.eval(`window.__addExtraTopic()`)
+    const waitExtraPaused = async () => {
+      const end = Date.now() + 10_000
+      while (Date.now() < end) {
+        const hit = browser.events.find(
+          (e) =>
+            e.method === 'Fetch.requestPaused' &&
+            e.sessionId === browser.session &&
+            ((e.params as { request: { url: string } }).request.url.includes('topic=extra')),
+        )
+        if (hit) return hit
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      throw new Error('replacement GET /api/live with topic=extra was not paused within 10 s')
+    }
+    const extraPaused = await waitExtraPaused()
+    const extraUrl = (extraPaused.params as { request: { url: string } }).request.url
+    expect(new URL(extraUrl).searchParams.get('last')).toBeNull()
+    await createProduct('Bowl')
+    await browser.call(browser.session, 'Fetch.continueRequest', {
+      requestId: (extraPaused.params as { requestId: string }).requestId,
+    })
+    await browser.call(browser.session, 'Fetch.disable')
+    browser.events.length = 0
+
+    await browser.until(`document.querySelector('.state')?.textContent?.trim() === 'Live 0'`)
+    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Bowl,Kettle'`)
+    expect(await browser.eval<number>(`window.__getResets()`)).toBe(1)
+
+    // Subsequent topic change after the stream has received `event: ready` (and still before any
+    // business event has arrived on the open stream): hold the replacement GET /api/live with
+    // 'more', commit a new product ('Mug') while the replacement GET is paused, then release it.
+    // Because the first frame of the open stream sent `event: ready` with `id: <boot>-<n>`,
+    // the replacement GET carries `last=<boot>-<n>`, calls `onReset` zero more times, and
+    // replays `products.created` for 'Mug'.
+    await browser.call(browser.session, 'Fetch.enable', {
+      patterns: [{ urlPattern: '*/api/live*topic=more*', requestStage: 'Request' }],
+    })
+    await browser.eval(`window.__addMoreTopic()`)
     await browser.wait('Fetch.requestPaused')
     const paused = browser.events.find((e) => e.method === 'Fetch.requestPaused' && e.sessionId === browser.session)!
     const pausedUrl = (paused.params as { request: { url: string } }).request.url
@@ -283,13 +336,14 @@ const { points } = useLiveSeries('sales.recorded', (e) => (e.data as { value: nu
       requestId: (paused.params as { requestId: string }).requestId,
     })
     await browser.call(browser.session, 'Fetch.disable')
-    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Kettle,Mug'`)
+    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Bowl,Kettle,Mug'`)
+    expect(await browser.eval<number>(`window.__getResets()`)).toBe(1)
 
     // Creating a product over the API streams `products.created` and the live DataTable re-reads within 2 s.
     await createProduct('Lamp')
-    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Kettle,Lamp,Mug'`)
+    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Bowl,Kettle,Lamp,Mug'`)
 
-    // Restart the server on the same address and database, create a fourth product before the browser reconnects,
+    // Restart the server on the same address and database, create a fifth product before the browser reconnects,
     // and verify the new boot's `reset` event causes the table to re-read once reconnected.
     const addr = app.addr
     await app.stop()
@@ -297,7 +351,8 @@ const { points } = useLiveSeries('sales.recorded', (e) => (e.data as { value: nu
     closers.push(() => app.stop())
     await createProduct('Teapot')
     await browser.until(`document.querySelector('.state')?.textContent?.trim() === 'Live 0'`)
-    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Kettle,Lamp,Mug,Teapot'`)
+    await browser.until(`[...document.querySelectorAll('tbody th')].map((e) => e.textContent.trim()).sort().join(',') === 'Bowl,Kettle,Lamp,Mug,Teapot'`)
+    expect(await browser.eval<number>(`window.__getResets()`)).toBe(2)
 
     expect(browser.said(['error', 'warning', 'assert']).filter((m) => !m.endsWith('/favicon.ico') && !m.includes('ERR_CONNECTION_REFUSED') && !m.includes('ERR_INCOMPLETE_CHUNKED_ENCODING'))).toEqual([])
   })

@@ -93,20 +93,20 @@ describe('useLive', () => {
     await flush()
     const s = FakeSource.last
     expect(s.query.topics).toEqual(['products', 'sales'])
-    expect(s.types).toEqual(['open', 'products.changed', 'products.created', 'products.deleted', 'products.updated', 'reset', 'sales.recorded'])
+    expect(s.types).toEqual(['products.changed', 'products.created', 'products.deleted', 'products.updated', 'ready', 'reset', 'sales.recorded'])
     s.accept('b1-0')
     s.send('sales.recorded', 'b1-1', { value: 4 })
     s.send('sales.refunded', 'b1-2', { value: 1 })
     expect(got).toEqual(['sales.recorded'])
   })
 
-  it('sets the cursor from event: open on the first frame so a topic change before any business event carries last=, and calls onReset if a replacement ever connects without a cursor', async () => {
+  it('sets the cursor from event: ready on the first frame so a topic change before any business event carries last=, and calls onReset once if a replacement ever connects without a cursor', async () => {
     const resets: number[] = []
     const a = use({ topic: 'products', reset: () => resets.push(1) })
     await flush()
     FakeSource.last.accept('b1-0')
 
-    // Adding a topic before any business event carries last=b1-0 from the open frame.
+    // Adding a topic before any business event carries last=b1-0 from the ready frame.
     const b = use({ topic: 'orders', reset: () => resets.push(2) })
     await flush()
     expect(FakeSource.made).toHaveLength(2)
@@ -114,18 +114,21 @@ describe('useLive', () => {
     FakeSource.last.accept('b1-0')
     expect(resets).toEqual([])
 
-    // Unmount all to reset module state, then test a replacement opened when no open frame gave a cursor.
+    // Unmount all to reset module state, then test the first stream superseded before any response or cursor.
     a.unmount()
     b.unmount()
     await flush()
 
     use({ topic: 'products', reset: () => resets.push(1) })
     await flush()
-    FakeSource.last.accept() // no cursor on open
+    // Superseded before the first stream receives its response or ready frame:
     use({ topic: 'orders', reset: () => resets.push(2) })
     await flush()
     expect(FakeSource.last.query).toEqual({ topics: ['orders', 'products'], last: null })
-    FakeSource.last.accept()
+    FakeSource.last.accept('b1-0')
+    // Even if the browser reconnects that replacement source later, onReset was called once per subscriber.
+    FakeSource.last.drop()
+    FakeSource.last.accept('b1-0')
     expect(resets).toEqual([1, 2])
   })
 

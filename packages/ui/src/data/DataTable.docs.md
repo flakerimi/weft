@@ -81,7 +81,7 @@ each saves.
 **Live data.** `live` takes one or more topics of the app's event stream (such
 as `live="products"`, or `:live="['products', 'orders']"`, as `useLive` takes
 them). Once mounted in the browser, the table subscribes to the page's shared
-`EventSource` at `GET /api/live` (whose first frame is `event: open` with the
+`EventSource` at `GET /api/live` (whose first frame is `event: ready` with the
 stream's initial cursor `id: <boot>-<n>`) and re-reads its current page quietly
 (`refresh({ quiet: true })`) on each event or `reset`, at most once per
 300 ms, keeping the current page, sort, search, filters and selection without

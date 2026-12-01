@@ -8,7 +8,7 @@
 // loads it through load.ts, only once one with `live` has mounted.
 //
 // The stream (warp/live): every frame has an id `<boot>-<n>`, starting with
-// `event: open` (`data: {}`), which sets the initial cursor; a business event
+// `event: ready` (`data: {}`), which sets the initial cursor; a business event
 // is `event: <topic>.<action>` with JSON data; `reset` says what was missed is
 // gone (another boot, or older than the server keeps), so a user re-reads.
 // The browser reconnects a stream that drops by itself, sending
@@ -95,7 +95,7 @@ const urlOf = (topics: string[]) => `/api/live?${topics.map((t) => `topic=${enco
 function onFrame(e: MessageEvent) {
   if (e.currentTarget && e.currentTarget !== source) return
   if (e.lastEventId) lastId = e.lastEventId
-  if (e.type === 'open') return
+  if (e.type === 'ready') return
   if (e.type === 'reset') {
     for (const u of [...users]) u.onReset?.()
     return
@@ -116,7 +116,7 @@ function onFrame(e: MessageEvent) {
 }
 
 function listen(names: Iterable<string>) {
-  for (const n of ['open', 'reset', ...names]) {
+  for (const n of ['ready', 'reset', ...names]) {
     if (heard.has(n)) continue
     heard.add(n)
     source!.addEventListener(n, onFrame as EventListener)
@@ -135,8 +135,8 @@ function closeSource() {
 function open() {
   waiting = undefined
   const { topics, names } = wanted()
-  const replacing = hadSource
   const cursor = lastId
+  let needFallbackReset = hadSource && !cursor
   closeSource()
   if (topics.length === 0 || stopped) return
   hadSource = true
@@ -149,7 +149,8 @@ function open() {
     if (es !== source) return
     connected.value = true
     failures = 0
-    if (replacing && !cursor) {
+    if (needFallbackReset) {
+      needFallbackReset = false
       for (const u of [...users]) u.onReset?.()
     }
   }

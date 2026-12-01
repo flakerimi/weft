@@ -58,11 +58,11 @@ export class FakeSource {
     this.readyState = 2
   }
 
-  /** The stream's answer came: 200, text/event-stream, with `event: open` when `id` is given. */
+  /** The stream's answer came: 200, text/event-stream, with `event: ready` when `id` is given. */
   accept(id?: string): void {
     this.readyState = 1
     this.onopen?.(new Event('open'))
-    if (id !== undefined) this.send('open', id)
+    if (id !== undefined) this.send('ready', id)
   }
 
   /** One frame: `event: <type>`, `id: <id>`, `data: <json>`. */
