@@ -18,6 +18,7 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 - `warp/auth`: inviting an address retries on a transient database busy or deadlock error (`data.Busy`) across concurrent invitations on MySQL.
 - `weft scaffold`: a resource may be named as a module the app lists (`event`, whose module is then `eventsapp`, with `data.ByAction()`: `api.eventsapp.list()`), and not `live` or `files`, whose routes are Warp's; an `image` or `file` field's story uploads a smallest file of the field's first type, and a field scaffold has no sample for is refused before anything is written. A `public` file is served `Cache-Control: public, no-cache`, any other `private, no-cache`.
 - Charts in `@weft/ui`: `LineChart`, `AreaChart` (stacked or overlapping), `BarChart` (grouped or stacked, upright or `horizontal`), `DonutChart` and `Sparkline`. Each is an svg image named by its `label`, with a hidden table of its data, a tooltip under a pointer, a press or the arrow keys, and "No data"; each redraws in place as its data changes, so `useLiveSeries` feeds one. Their six colours, `--weft-chart-1` to `-6`, are in every theme and come with a chart (`@weft/themes/chart.css`), so a page without one does not carry them. The shop draws the changes to its products live.
+- `WEFT_DEV_POLL=1`: `weft dev`'s page server watches by looking at the files every 100 ms, for a folder whose changes the system reports late or never (a network drive, a container's mount, a watcher behind a busy machine).
 
 
 ## 0.0.27

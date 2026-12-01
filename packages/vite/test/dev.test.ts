@@ -158,6 +158,12 @@ export default {
  */
 const LOCKING_CONFIG = `import { chmodSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+
+// The dev servers these tests start watch by polling: a change is seen within
+// 100 ms whatever else the machine does, where the system's watcher, behind
+// other tests' builds, reports one seconds late. What a late or doubled
+// report does is tested with a watcher these tests drive themselves.
+process.env.WEFT_DEV_POLL = '1'
 let after = false
 const mine = (env, file) => env.name === 'client' && file.endsWith('locked/x.json')
 export default {

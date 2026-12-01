@@ -151,6 +151,11 @@ export async function devSite(opts: DevOptions): Promise<DevServer> {
       port,
       host: opts.host ?? 'localhost',
       strictPort: true,
+      // WEFT_DEV_POLL=1: look at the files every 100 ms rather than wait for
+      // the system to report a change, for a folder whose changes it reports
+      // late or not at all (a network drive, a container's mount, a machine
+      // whose watcher is swamped).
+      ...(process.env.WEFT_DEV_POLL === '1' ? { watch: { usePolling: true, interval: 100 } } : {}),
       ...(opts.api ? { proxy: { '^/api(?:/|\\?|$)': { target: opts.api, ws: true } } } : {}),
     },
     ssr: { noExternal: ['@weft/ui'] },

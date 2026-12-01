@@ -18,6 +18,12 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { devSite } from '../src/dev.ts'
 
+// The dev servers these tests start watch by polling: a change is seen within
+// 100 ms whatever else the machine does, where the system's watcher, behind
+// other tests' builds, reports one seconds late. What a late or doubled
+// report does is tested with a watcher these tests drive themselves.
+process.env.WEFT_DEV_POLL = '1'
+
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url))
 
 function chromePath(): string {
