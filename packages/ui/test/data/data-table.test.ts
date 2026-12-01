@@ -438,4 +438,54 @@ describe('DataTable', () => {
       expect(fetchMock).not.toHaveBeenCalled()
     })
   })
+
+  it('draws a 40 px lazy thumbnail for an image column and a link with the file name for a file column', async () => {
+    const fileSchema: EntitySchema = {
+      name: { kind: 'string', required: true },
+      cover: { kind: 'object', format: 'image', nullable: true, upload: '/api/files/products/cover' },
+      manual: { kind: 'object', format: 'file', nullable: true, upload: '/api/files/products/manual' },
+    }
+    const rows = [
+      {
+        id: 1,
+        name: 'Brass Lamp',
+        price: 48,
+        sale: null,
+        status: 'live',
+        cover: { id: 11, name: 'lamp.png', type: 'image/png', size: 1200, url: '/api/files/11/lamp.png' },
+        manual: { id: 12, name: 'lamp-manual.pdf', type: 'application/pdf', size: 3400, url: '/api/files/12/lamp-manual.pdf' },
+      },
+      {
+        id: 2,
+        name: 'Cast Kettle',
+        price: 32,
+        sale: null,
+        status: 'draft',
+        cover: null,
+        manual: null,
+      },
+    ] as unknown as Product[]
+    const { resource } = makeResource(rows)
+    await cases({
+      resource,
+      schema: fileSchema,
+      columns: [
+        { key: 'cover', label: 'Cover' },
+        { key: 'name', label: 'Name', rowHeader: true },
+        { key: 'manual', label: 'Manual' },
+      ],
+    })
+    const img = $<HTMLImageElement>('tbody img')
+    expect(img).not.toBeNull()
+    expect(img.getAttribute('src')).toBe('/api/files/11/lamp.png')
+    expect(img.getAttribute('alt')).toBe('lamp.png')
+    expect(img.getAttribute('loading')).toBe('lazy')
+    expect(img.getAttribute('width')).toBe('40')
+    expect(img.getAttribute('height')).toBe('40')
+
+    const link = $<HTMLAnchorElement>('tbody a')
+    expect(link).not.toBeNull()
+    expect(link.getAttribute('href')).toBe('/api/files/12/lamp-manual.pdf')
+    expect(link.textContent!.trim()).toBe('lamp-manual.pdf')
+  })
 })

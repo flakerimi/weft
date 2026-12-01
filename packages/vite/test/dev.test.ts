@@ -4,14 +4,14 @@
 // package.json of its own, and `node_modules` one folder up. The folder's
 // name has a space and a non-ASCII letter (Review Focus 1).
 import { spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { chmodSync, closeSync, cpSync, mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { createServer as createHTTPServer, request, type Server } from 'node:http'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { devSite } from '../src/dev.ts'
+import { devSite, reloadTimer, watchedFiles, type Look } from '../src/dev.ts'
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url))
 
@@ -60,18 +60,122 @@ function getRaw(base: string, path: string): Promise<{ status: number; body: str
   })
 }
 
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
+
 /**
- * Waits until `messages` has had no new entry for 600 ms (at most about 5 s). The
- * file watcher can report the fixture's own files, copied just before the
- * server started, some time later (macOS's FSEvents does): a test that counts
- * reloads waits for those to pass first.
+ * Whether `ok` became true within `ms`, checked every 25 ms. A file watcher on
+ * a busy machine (macOS's FSEvents, behind fseventsd) can take seconds to
+ * report a write, so a test waits on what it expects, never a fixed time.
  */
-async function quiet(messages: unknown[]) {
-  for (let seen = -1, i = 0; i < 8 && seen !== messages.length; i++) {
-    seen = messages.length
-    await new Promise((r) => setTimeout(r, 600))
-  }
+async function until(ok: () => boolean, ms = 20_000): Promise<boolean> {
+  for (const end = Date.now() + ms; !ok() && Date.now() < end; ) await pause(25)
+  return ok()
 }
+
+interface HMRMessage {
+  type: string
+  event?: string
+  data?: { file?: string }
+  /** When it came, by Date.now(). */
+  at: number
+}
+
+/** The messages of the dev server's HMR socket, opened as the browser's client opens it, once it has said it is connected. */
+async function hmr(url: string): Promise<HMRMessage[]> {
+  const client = await get(url + '@vite/client')
+  const token = /const wsToken = "([^"]+)"/.exec(client.body)![1]!
+  const socket = new WebSocket(`${url.replace('http', 'ws')}?token=${token}`, 'vite-hmr')
+  closers.push(() => socket.close())
+  const messages: HMRMessage[] = []
+  socket.addEventListener('message', (e) => messages.push({ ...JSON.parse(String(e.data)), at: Date.now() }))
+  expect(await until(() => messages.some((m) => m.type === 'connected'))).toBe(true)
+  return messages
+}
+
+const reloads = (messages: HMRMessage[]) => messages.filter((m) => m.type === 'full-reload')
+/** The changes to `file` the server took, as WATCH_CONFIG and LATE_CONFIG say them. */
+const taken = (messages: HMRMessage[], file: string) => messages.filter((m) => m.type === 'custom' && m.event === 'test:taken' && m.data?.file?.endsWith(file))
+
+/**
+ * A site config whose plugin has Vite's watcher report a change to a file that
+ * did not change, at /__stale?file=, as macOS's FSEvents reports a write made
+ * just before the watcher started, or a write it has reported already; and
+ * says, with the custom event test:taken, that the server has taken a change.
+ */
+const WATCH_CONFIG = `export default {
+  plugins: [{
+    name: 'stale',
+    configureServer(server) {
+      server.middlewares.use('/__stale', (req, res) => {
+        server.watcher.emit('change', new URL(req.url, 'http://x').searchParams.get('file'))
+        res.end()
+      })
+    },
+    hotUpdate: { order: 'post', handler({ file }) {
+      if (this.environment.name === 'client') this.environment.hot.send({ type: 'custom', event: 'test:taken', data: { file } })
+    } },
+  }],
+}
+`
+
+/**
+ * A site config whose watcher reports content/posts.json at once while it is
+ * empty, and a second late once it has content: a save in two steps whose
+ * second the watcher reports after the reload's quiet period, as FSEvents can
+ * on a busy machine. Its second step is written once the server has taken
+ * the first, which it says with test:taken.
+ */
+const LATE_CONFIG = `import { statSync, writeFileSync } from 'node:fs'
+let written = false
+export default {
+  plugins: [{
+    name: 'late',
+    configureServer(server) {
+      const emit = server.watcher.emit.bind(server.watcher)
+      server.watcher.emit = (event, file, ...rest) => {
+        if (event !== 'change' || !String(file).endsWith('posts.json') || !statSync(file).size) return emit(event, file, ...rest)
+        setTimeout(() => emit(event, file, ...rest), 1000)
+        return true
+      }
+    },
+    hotUpdate: { order: 'post', handler({ file }) {
+      if (this.environment.name !== 'client') return
+      this.environment.hot.send({ type: 'custom', event: 'test:taken', data: { file } })
+      if (!written && file.endsWith('posts.json') && !statSync(file).size) {
+        written = true
+        writeFileSync(file, '["first", "late"]\\n')
+      }
+    } },
+  }],
+}
+`
+
+/**
+ * A site config that makes content/locked unreadable when the server is
+ * told of a change to the x.json in it: before the server looks at the file,
+ * when it says "lock before"; after, before the reload is due, when it says
+ * "lock after".
+ */
+const LOCKING_CONFIG = `import { chmodSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+let after = false
+const mine = (env, file) => env.name === 'client' && file.endsWith('locked/x.json')
+export default {
+  plugins: [
+    { name: 'lock-before', hotUpdate: { order: 'pre', handler({ file }) {
+      if (!mine(this.environment, file)) return
+      const text = readFileSync(file, 'utf8')
+      if (text.includes('lock before')) chmodSync(dirname(file), 0o000)
+      after = text.includes('lock after')
+    } } },
+    { name: 'lock-after', hotUpdate: { order: 'post', handler({ file }) {
+      if (!mine(this.environment, file) || !after) return
+      after = false
+      chmodSync(dirname(file), 0o000)
+    } } },
+  ],
+}
+`
 
 /** The body's text, without its tags. */
 const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, '')
@@ -317,30 +421,18 @@ describe('devSite', { timeout: 30_000 }, () => {
   it('sends a full reload when a file under the root changes', async () => {
     const root = site('dev-site')
     const dev = await start(root)
-    // The HMR socket's token, as the browser's client gets it.
-    const client = await get(dev.url + '@vite/client')
-    const token = /const wsToken = "([^"]+)"/.exec(client.body)![1]!
-    const socket = new WebSocket(`${dev.url.replace('http', 'ws')}?token=${token}`, 'vite-hmr')
-    closers.push(() => socket.close())
-    const messages: { type: string; path?: string }[] = []
-    socket.addEventListener('message', (e) => messages.push(JSON.parse(String(e.data))))
-    const until = async (ok: () => boolean) => {
-      for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 25))
-      return ok()
-    }
-    expect(await until(() => messages.some((m) => m.type === 'connected'))).toBe(true)
+    const messages = await hmr(dev.url)
     // The island's module, loaded as the browser loads it, which Vite would otherwise replace in place.
     const page = await get(dev.url + 'counter')
     const entry = await get(new URL(/src="(\/@id\/[^"]+)"/.exec(page.body)![1]!, dev.url).href)
     const island = /import\("([^"]+Counter\.vue[^"]*)"\)/.exec(entry.body)![1]!
     expect((await get(new URL(island, dev.url).href)).status).toBe(200)
-    await quiet(messages)
     for (const file of ['components/Counter.vue', 'content/posts.json']) {
       messages.length = 0
       writeFileSync(join(root, file), file.endsWith('.json') ? '["first", "third"]\n' : '<template><b>reloaded</b></template>\n')
-      expect(await until(() => messages.some((m) => m.type === 'full-reload')), file).toBe(true)
+      expect(await until(() => reloads(messages).length > 0), file).toBe(true)
       // And no update in place, before or after it (a custom event, such as plugin-vue's file-changed, does nothing).
-      await new Promise((r) => setTimeout(r, 300))
+      await pause(300)
       expect(messages.filter((m) => m.type !== 'custom').map((m) => m.type), file).toEqual(['full-reload'])
     }
   })
@@ -348,53 +440,138 @@ describe('devSite', { timeout: 30_000 }, () => {
   it('sends one full reload for a save written in two steps, as an editor or a busy machine writes one', async () => {
     const root = site('dev-site')
     const dev = await start(root)
-    const client = await get(dev.url + '@vite/client')
-    const token = /const wsToken = "([^"]+)"/.exec(client.body)![1]!
-    const socket = new WebSocket(`${dev.url.replace('http', 'ws')}?token=${token}`, 'vite-hmr')
-    closers.push(() => socket.close())
-    const messages: { type: string }[] = []
-    socket.addEventListener('message', (e) => messages.push(JSON.parse(String(e.data))))
-    for (let i = 0; i < 200 && !messages.some((m) => m.type === 'connected'); i++) await new Promise((r) => setTimeout(r, 25))
+    const messages = await hmr(dev.url)
     expect((await get(dev.url + 'counter')).status).toBe(200)
-    await quiet(messages)
+    let retries = 0
     for (const file of ['components/Counter.vue', 'content/posts.json']) {
       for (let round = 0; round < 3; round++) {
         messages.length = 0
         // Emptied first, written a moment later: the watcher sees two changes.
+        const emptied = Date.now()
         const fd = openSync(join(root, file), 'w')
-        await new Promise((r) => setTimeout(r, 30))
+        await pause(30)
         writeSync(fd, file.endsWith('.json') ? `["first", "round ${round}"]\n` : `<template><b>round ${round}</b></template>\n`)
         closeSync(fd)
-        await new Promise((r) => setTimeout(r, 500))
-        expect(messages.filter((m) => m.type === 'full-reload'), `${file}, round ${round}`).toHaveLength(1)
+        const apart = Date.now() - emptied
+        expect(await until(() => reloads(messages).length > 0), `${file}, round ${round}`).toBe(true)
+        // A second would come a quiet period after a second change.
+        await pause(500)
+        // Two steps further apart than the quiet period (150 ms), as a busy
+        // machine can make a 30 ms pause, are two saves: the round is run
+        // again, five times at most in the whole test.
+        if (apart >= 150) {
+          if (++retries > 5) throw new Error(`six rounds had their two steps 150 ms or more apart (${file}, round ${round}: ${apart} ms); the machine is too busy to test a save in two steps`)
+          round--
+          continue
+        }
+        expect(reloads(messages), `${file}, round ${round}`).toHaveLength(1)
       }
     }
   })
 
+  it('reloads for a file that changed, not for a change the watcher reports late or twice', async () => {
+    const root = site('dev-site')
+    writeFileSync(join(root, 'vite.config.mjs'), WATCH_CONFIG)
+    const dev = await start(root)
+    const messages = await hmr(dev.url)
+    /** Has the watcher report `file` changed, waits for the server to take it, then for longer than a reload waits. */
+    const stale = async (file: string) => {
+      const from = messages.length
+      expect((await get(`${dev.url}__stale?file=${encodeURIComponent(join(root, file))}`)).status).toBe(200)
+      expect(await until(() => taken(messages.slice(from), file).length > 0), file).toBe(true)
+      await pause(1000)
+    }
+    // Written before the server started: the fixture's copy.
+    await stale('pages/index.vue')
+    await stale('content/posts.json')
+    expect(reloads(messages)).toEqual([])
+    // Written after: one reload, and none for the same write reported again.
+    writeFileSync(join(root, 'content/posts.json'), '["first", "second"]\n')
+    expect(await until(() => reloads(messages).length > 0)).toBe(true)
+    await stale('content/posts.json')
+    expect(reloads(messages)).toHaveLength(1)
+    // The next write is a change again.
+    writeFileSync(join(root, 'content/posts.json'), '["first", "third"]\n')
+    expect(await until(() => reloads(messages).length > 1)).toBe(true)
+  })
+
+  it('waits for a file written again before the watcher reports it, so a save reported late reloads once', async () => {
+    const root = site('dev-site')
+    writeFileSync(join(root, 'vite.config.mjs'), LATE_CONFIG)
+    const dev = await start(root)
+    const messages = await hmr(dev.url)
+    // Emptied; the config writes it again once the server has taken that, and reports the write a second late.
+    writeFileSync(join(root, 'content/posts.json'), '')
+    expect(await until(() => reloads(messages).length > 0)).toBe(true)
+    const at = reloads(messages)[0]?.at ?? 0
+    expect(await until(() => taken(messages, 'content/posts.json').some((m) => m.at > at)), 'the late report').toBe(true)
+    // A second reload would come a quiet period after it.
+    await pause(500)
+    expect(reloads(messages)).toHaveLength(1)
+  })
+
+  /**
+   * Writes content/posts.json every 60 ms, never pausing for the quiet
+   * period, until a reload comes (for at most about 10 s) and three times
+   * after it; then expects the first reload within about a second of the
+   * first change the server took, and one after the writes stop.
+   */
+  async function writeOn(root: string, messages: HMRMessage[]) {
+    const start0 = Date.now()
+    for (let i = 0, after = 0; i < 160 && after < 3; i++) {
+      writeFileSync(join(root, 'content/posts.json'), `["first", "write ${i}"]\n`)
+      if (reloads(messages).length > 0) after++
+      await pause(60)
+    }
+    const [first] = reloads(messages)
+    // From the first change the server took: the watcher adds its own
+    // latency to each write, seconds on a busy machine.
+    const change = taken(messages, 'content/posts.json').find((m) => m.at >= start0)
+    expect(change, 'the first change taken').toBeDefined()
+    expect(first, 'a reload while the writes go on').toBeDefined()
+    const after = first && change ? first.at - change.at : Infinity
+    expect(after, 'the first reload, after the first change').toBeLessThan(1500)
+    expect(await until(() => reloads(messages).length > 1), 'and one after the writes stop').toBe(true)
+  }
+
   it('reloads at most about a second after the first change, however long files keep changing', async () => {
     const root = site('dev-site')
+    writeFileSync(join(root, 'vite.config.mjs'), WATCH_CONFIG)
     const dev = await start(root)
-    const client = await get(dev.url + '@vite/client')
-    const token = /const wsToken = "([^"]+)"/.exec(client.body)![1]!
-    const socket = new WebSocket(`${dev.url.replace('http', 'ws')}?token=${token}`, 'vite-hmr')
-    closers.push(() => socket.close())
-    const reloads: number[] = []
-    socket.addEventListener('message', (e) => JSON.parse(String(e.data)).type === 'full-reload' && reloads.push(Date.now()))
-    const opened = await new Promise<boolean>((done) => socket.addEventListener('open', () => done(true)))
-    expect(opened).toBe(true)
+    const messages = await hmr(dev.url)
     expect((await get(dev.url + 'counter')).status).toBe(200)
-    await quiet(reloads)
-    reloads.length = 0
-    // A writer that never pauses for the quiet period: every 60 ms for 2.4 s.
-    const start0 = Date.now()
-    for (let i = 0; i < 40; i++) {
-      writeFileSync(join(root, 'content/posts.json'), `["first", "write ${i}"]\n`)
-      await new Promise((r) => setTimeout(r, 60))
+    await writeOn(root, messages)
+  })
+
+  it('reloads, and keeps serving, when a file it holds cannot be read', async () => {
+    const root = site('dev-site')
+    const locked = join(root, 'content/locked')
+    mkdirSync(locked)
+    writeFileSync(join(locked, 'x.json'), '[]\n')
+    writeFileSync(join(root, 'vite.config.mjs'), LOCKING_CONFIG)
+    const dev = await start(root)
+    const messages = await hmr(dev.url)
+    closers.push(() => chmodSync(locked, 0o755))
+    for (const [n, when] of [[1, 'after'], [2, 'before']] as const) {
+      // Written, and its folder made unreadable just after, as the config says.
+      writeFileSync(join(locked, 'x.json'), `["lock ${when}"]\n`)
+      expect(await until(() => reloads(messages).length >= n), `unreadable ${when} the server looked`).toBe(true)
+      expect((await get(dev.url)).status).toBe(200)
+      chmodSync(locked, 0o755)
     }
-    await new Promise((r) => setTimeout(r, 600))
-    expect(reloads.length, 'a reload while the writes go on, and one after').toBeGreaterThanOrEqual(2)
-    // The watcher adds its own latency (up to about 120 ms) to the second.
-    expect(reloads[0]! - start0, 'the first reload').toBeLessThan(1500)
+  })
+
+  it('reloads when a link is pointed at another file', async () => {
+    const root = site('dev-site')
+    for (const name of ['a', 'b']) writeFileSync(join(root, `content/${name}.json`), `["${name}"]\n`)
+    const link = join(root, 'content/current.json')
+    symlinkSync('a.json', link)
+    const dev = await start(root)
+    const messages = await hmr(dev.url)
+    // As ln -sfn b.json current.json: b.json, as the server saw it when it started.
+    unlinkSync(link)
+    symlinkSync('b.json', link)
+    expect(await until(() => reloads(messages).length > 0)).toBe(true)
   })
 
   it('says when the port is taken', async () => {
@@ -418,6 +595,88 @@ describe('devSite', { timeout: 30_000 }, () => {
     await expect(devSite({ root, port: 0, api: 'localhost:8080' })).rejects.toThrow(
       'weft dev: --api "localhost:8080" is not an http:// or https:// address; give one like http://127.0.0.1:8081.',
     )
+  })
+})
+
+describe('watchedFiles', () => {
+  /** Stats as node:fs gives them with bigint: a file, or a link to one. */
+  const stats = (s: { dev?: bigint; ino: bigint; ctimeNs: bigint; size: bigint; link?: boolean }) =>
+    ({ dev: s.dev ?? 1n, ino: s.ino, ctimeNs: s.ctimeNs, size: s.size, isFile: () => !s.link, isSymbolicLink: () => !!s.link }) as never
+
+  it('takes a write with the same change time as a change when the size differs, as on a coarse clock', () => {
+    let now = stats({ ino: 7n, ctimeNs: 1_700_000_000_123_000_000n, size: 0n })
+    const files = watchedFiles({ lstat: () => now, stat: () => now })
+    expect(files.look('/site/content/posts.json').state).toBe('written')
+    expect(files.look('/site/content/posts.json').state).toBe('same')
+    // Emptied, then written in the same tick of the clock.
+    now = stats({ ino: 7n, ctimeNs: 1_700_000_000_123_000_000n, size: 20n })
+    expect(files.look('/site/content/posts.json').state).toBe('written')
+  })
+
+  it('is unsure of a file it cannot read, and of one on a clock that keeps whole seconds', () => {
+    const files = watchedFiles({
+      lstat: () => {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      },
+      stat: () => undefined,
+    })
+    expect(files.look('/site/content/locked/x.json').state).toBe('unsure')
+    const whole = stats({ ino: 8n, ctimeNs: 1_700_000_000_000_000_000n, size: 3n })
+    const coarse = watchedFiles({ lstat: () => whole, stat: () => whole })
+    expect(coarse.look('/site/a.json').state).toBe('written')
+    expect(coarse.look('/site/a.json').state).toBe('unsure')
+  })
+})
+
+describe('reloadTimer', () => {
+  afterEach(() => void vi.useRealTimers())
+
+  /** A timer whose files look as `look` says, and the times it sent a reload at, from 0. */
+  function timer(look: () => Look) {
+    vi.useFakeTimers({ now: 0 })
+    const sent: number[] = []
+    const forgotten: string[] = []
+    const t = reloadTimer({ look, forget: (key) => void forgotten.push(key) }, () => void sent.push(Date.now()))
+    return { t, sent, forgotten }
+  }
+
+  it('reloads once changes stop for the quiet period', () => {
+    const { t, sent } = timer(() => ({ state: 'same', key: 'k' }))
+    t.change('/site/a.json')
+    vi.advanceTimersByTime(100)
+    t.change('/site/a.json')
+    vi.advanceTimersByTime(149)
+    expect(sent).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(sent).toEqual([250])
+  })
+
+  it('reloads at the longest wait however long changes keep coming', () => {
+    const { t, sent } = timer(() => ({ state: 'same', key: 'k' }))
+    for (let at = 0; at < 3000; at += 60) {
+      t.change('/site/a.json')
+      vi.advanceTimersByTime(60)
+    }
+    expect(sent[0]).toBe(1000)
+  })
+
+  it('waits for a file written since its report, but no longer than the longest wait, and then forgets it', () => {
+    // Written again at every look: its report is always still to come.
+    const { t, sent, forgotten } = timer(() => ({ state: 'written', key: 'k' }))
+    t.change('/site/a.json')
+    vi.advanceTimersByTime(999)
+    expect(sent).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(sent).toEqual([1000])
+    expect(forgotten).toEqual(['k'])
+  })
+
+  it('reloads at the quiet period for a file gone or unreadable', () => {
+    const { t, sent, forgotten } = timer(() => ({ state: 'unsure' }))
+    t.change('/site/a.json')
+    vi.advanceTimersByTime(150)
+    expect(sent).toEqual([150])
+    expect(forgotten).toEqual([])
   })
 })
 
@@ -477,8 +736,6 @@ describe('weft-dev', { timeout: 30_000 }, () => {
       expect(dev.out().stdout).toBe('')
     }, 30_000)
   }
-
-  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
   // `weft dev` holds the other end of the pipe for its whole life, so the
   // pipe ends when it dies, however it dies.

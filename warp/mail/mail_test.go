@@ -406,8 +406,8 @@ func TestSendWaitsForTransactionCommit(t *testing.T) {
 		t.Fatalf("log driver after commit: Printed=%d Kept=%v, want 1", logMailer.Printed(), logMailer.Kept())
 	}
 
-	// Under smtp: rolled-back transaction sends nothing; committed transaction
-	// queues and sends after commit.
+	// Under smtp: rolled-back transaction sends nothing and frees its reserved slot;
+	// committed transaction queues and sends after commit.
 	srv := newFakeSMTP(t)
 	app, smtpMailer := started(t, srv.vars())
 	rbCtx, rbFinish := warp.WithCommitHooks(context.Background(), "db")
@@ -434,5 +434,57 @@ func TestSendWaitsForTransactionCommit(t *testing.T) {
 	}
 	if got := len(srv.received()); got != 1 {
 		t.Fatalf("smtp sent %d messages after commit, want 1", got)
+	}
+
+	// Slot reservation race & rollback frees slot:
+	// Fill 99 of 100 slots on a stalled server. Two concurrent transactions
+	// race for the 100th slot: one gets nil, the other gets 503 Unavailable.
+	// When the winner rolls back, the 100th slot is freed so a subsequent
+	// transaction can take it and commit.
+	stalledSrv := newFakeSMTP(t, func(s *fakeSMTP) { s.stall = true })
+	stalledApp, stalledMailer := started(t, stalledSrv.vars())
+	for i := range 99 {
+		if err := stalledMailer.Send(context.Background(), Message{To: fmt.Sprintf("fill%d@example.com", i), Subject: "Fill", Text: "x"}); err != nil {
+			t.Fatalf("fill %d: %v", i, err)
+		}
+	}
+	txA, finishA := warp.WithCommitHooks(context.Background(), "db")
+	txB, finishB := warp.WithCommitHooks(context.Background(), "db")
+	errA := stalledMailer.Send(txA, Message{To: "raceA@example.com", Subject: "Race A", Text: "x"})
+	errB := stalledMailer.Send(txB, Message{To: "raceB@example.com", Subject: "Race B", Text: "x"})
+	if errA != nil {
+		t.Fatalf("first racer for 100th slot got %v, want nil", errA)
+	}
+	var we *warp.Error
+	if !errors.As(errB, &we) || we.Status != http.StatusServiceUnavailable {
+		t.Fatalf("second racer for 100th slot got %v, want 503 Unavailable", errB)
+	}
+	finishB(false)
+	// Rolling back txA frees the 100th slot.
+	finishA(false)
+	txC, finishC := warp.WithCommitHooks(context.Background(), "db")
+	if err := stalledMailer.Send(txC, Message{To: "afterRB@example.com", Subject: "After RB", Text: "x"}); err != nil {
+		t.Fatalf("Send after rollback freed 100th slot = %v, want nil", err)
+	}
+	finishC(false)
+	stopCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	stalledApp.Stop(stopCtx)
+
+	// A transaction that commits after the app has stopped logs a warning naming
+	// the recipient (both under smtp and under log).
+	logs := captureLog(t)
+	stopSrv := newFakeSMTP(t)
+	stopApp, stopMailer := started(t, stopSrv.vars())
+	lateCtx, lateFinish := warp.WithCommitHooks(context.Background(), "db")
+	if err := stopMailer.Send(lateCtx, Message{To: "late@example.com", Subject: "Late commit", Text: "x"}); err != nil {
+		t.Fatalf("Send before Stop: %v", err)
+	}
+	if err := stopApp.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lateFinish(true)
+	if !strings.Contains(logs.String(), "mail to late@example.com") || !strings.Contains(logs.String(), "committed after the app stopped") {
+		t.Fatalf("commit after Stop did not log recipient warning; logs:\n%s", logs.String())
 	}
 }

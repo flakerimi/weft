@@ -15,16 +15,17 @@ type commitHooks struct {
 	parent     *commitHooks
 	outerCtx   context.Context
 	mu         sync.Mutex
-	list       []func(context.Context)
+	list       []func(context.Context, bool)
 	done       bool
 	committed  bool
 	loggedDrop bool
 }
 
 // WithCommitHooks returns a context that collects functions given to
-// AfterCommit and AfterCommitFor(ctx, owner, ...), and a function that runs
-// them in the order they were added when committed is true, or discards them
-// when committed is false. Each hook receives the context the outermost
+// AfterCommit, AfterCommitFor, AfterTx and AfterTxFor, and a function that
+// runs them in the order they were added when committed is true, or runs only
+// AfterTx / AfterTxFor hooks (with committed=false) and discards AfterCommit
+// hooks when committed is false. Each hook receives the context the outermost
 // transaction was begun with (with its values and without any transaction or
 // transaction cancellation). A panic in one is recovered and logged, and the
 // rest still run. A nested call with the same non-nil owner shares that
@@ -63,11 +64,8 @@ func WithCommitHooks(ctx context.Context, owner any) (context.Context, func(comm
 		list := h.list
 		h.list = nil
 		h.mu.Unlock()
-		if !committed {
-			return
-		}
 		for _, fn := range list {
-			runCommitHook(h.outerCtx, fn)
+			runTxHook(h.outerCtx, committed, fn)
 		}
 	}
 }
@@ -80,9 +78,40 @@ func AfterCommit(ctx context.Context, fn func(ctx context.Context)) {
 	if fn == nil {
 		return
 	}
+	AfterTx(ctx, func(c context.Context, committed bool) {
+		if committed {
+			fn(c)
+		}
+	})
+}
+
+// AfterCommitFor runs fn after the active transaction for owner on ctx commits,
+// and never if it rolls back. When ctx carries no transaction for owner, fn
+// runs at once. When the transaction for owner on ctx has already rolled back,
+// fn is dropped and logged once.
+func AfterCommitFor(ctx context.Context, owner any, fn func(ctx context.Context)) {
+	if fn == nil {
+		return
+	}
+	AfterTxFor(ctx, owner, func(c context.Context, committed bool) {
+		if committed {
+			fn(c)
+		}
+	})
+}
+
+// AfterTx runs fn after the innermost active transaction on ctx ends, with
+// committed true when it committed and false when it rolled back. When ctx
+// carries no transaction begun with WithCommitHooks, fn runs at once with
+// committed=true. When ctx carries only a finished, rolled-back transaction,
+// fn runs at once with committed=false and logs once.
+func AfterTx(ctx context.Context, fn func(ctx context.Context, committed bool)) {
+	if fn == nil {
+		return
+	}
 	top, _ := ctx.Value(commitHooksKey{}).(*commitHooks)
 	if top == nil {
-		runCommitHook(ctx, fn)
+		runTxHook(ctx, true, fn)
 		return
 	}
 	var rolledBack *commitHooks
@@ -100,21 +129,23 @@ func AfterCommit(ctx context.Context, fn func(ctx context.Context)) {
 	}
 	if rolledBack != nil {
 		logDroppedHook(rolledBack)
+		runTxHook(top.outerCtx, false, fn)
 		return
 	}
-	runCommitHook(top.outerCtx, fn)
+	runTxHook(top.outerCtx, true, fn)
 }
 
-// AfterCommitFor runs fn after the active transaction for owner on ctx commits,
-// and never if it rolls back. When ctx carries no transaction for owner, fn
-// runs at once. When the transaction for owner on ctx has already rolled back,
-// fn is dropped and logged once.
-func AfterCommitFor(ctx context.Context, owner any, fn func(ctx context.Context)) {
+// AfterTxFor runs fn after the active transaction for owner on ctx ends, with
+// committed true when it committed and false when it rolled back. When ctx
+// carries no transaction for owner, fn runs at once with committed=true. When
+// the transaction for owner on ctx has already rolled back, fn runs at once
+// with committed=false and logs once.
+func AfterTxFor(ctx context.Context, owner any, fn func(ctx context.Context, committed bool)) {
 	if fn == nil {
 		return
 	}
 	if owner == nil {
-		AfterCommit(ctx, fn)
+		AfterTx(ctx, fn)
 		return
 	}
 	top, _ := ctx.Value(commitHooksKey{}).(*commitHooks)
@@ -134,15 +165,16 @@ func AfterCommitFor(ctx context.Context, owner any, fn func(ctx context.Context)
 		}
 		cur.mu.Unlock()
 	}
+	outCtx := ctx
+	if top != nil && top.outerCtx != nil {
+		outCtx = top.outerCtx
+	}
 	if rolledBack != nil {
 		logDroppedHook(rolledBack)
+		runTxHook(outCtx, false, fn)
 		return
 	}
-	if top != nil && top.outerCtx != nil {
-		runCommitHook(top.outerCtx, fn)
-		return
-	}
-	runCommitHook(ctx, fn)
+	runTxHook(outCtx, true, fn)
 }
 
 func logDroppedHook(h *commitHooks) {
@@ -155,11 +187,11 @@ func logDroppedHook(h *commitHooks) {
 	}
 }
 
-func runCommitHook(ctx context.Context, fn func(context.Context)) {
+func runTxHook(ctx context.Context, committed bool, fn func(context.Context, bool)) {
 	defer func() {
 		if v := recover(); v != nil {
 			slog.Error(fmt.Sprintf("warp: AfterCommit panic: %v\n%s", v, debug.Stack()))
 		}
 	}()
-	fn(ctx)
+	fn(ctx, committed)
 }

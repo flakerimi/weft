@@ -198,6 +198,50 @@ func TestTxRunsHooksAfterCommitAllEngines(t *testing.T) {
 		if !reflect.DeepEqual(crossLog, []string{"db1-committed"}) {
 			t.Fatalf("cross-DB Case B hooks = %v, want [db1-committed]", crossLog)
 		}
+
+		// 4. warp.AfterTx and warp.AfterTxFor run on both commit (committed=true)
+		// and rollback (committed=false) on all three engines.
+		var txLog []string
+		if err := db.Tx(ctx, func(txCtx context.Context) error {
+			warp.AfterTx(txCtx, func(_ context.Context, committed bool) {
+				if committed {
+					txLog = append(txLog, "afterTx:commit")
+				} else {
+					txLog = append(txLog, "afterTx:rollback")
+				}
+			})
+			warp.AfterTxFor(txCtx, db, func(_ context.Context, committed bool) {
+				if committed {
+					txLog = append(txLog, "afterTxFor:commit")
+				} else {
+					txLog = append(txLog, "afterTxFor:rollback")
+				}
+			})
+			return nil
+		}); err != nil {
+			t.Fatalf("AfterTx commit Tx = %v", err)
+		}
+		_ = db.Tx(ctx, func(txCtx context.Context) error {
+			warp.AfterTx(txCtx, func(_ context.Context, committed bool) {
+				if committed {
+					txLog = append(txLog, "afterTx:commit")
+				} else {
+					txLog = append(txLog, "afterTx:rollback")
+				}
+			})
+			warp.AfterTxFor(txCtx, db, func(_ context.Context, committed bool) {
+				if committed {
+					txLog = append(txLog, "afterTxFor:commit")
+				} else {
+					txLog = append(txLog, "afterTxFor:rollback")
+				}
+			})
+			return boom
+		})
+		wantTxLog := []string{"afterTx:commit", "afterTxFor:commit", "afterTx:rollback", "afterTxFor:rollback"}
+		if !reflect.DeepEqual(txLog, wantTxLog) {
+			t.Fatalf("AfterTx hooks across commit and rollback = %v, want %v", txLog, wantTxLog)
+		}
 	})
 }
 

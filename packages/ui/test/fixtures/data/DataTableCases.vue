@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import WeftProvider from '../../../src/adaptive/WeftProvider.vue'
 import type { Input } from '../../../src/adaptive/detect.ts'
 import DataTable from '../../../src/data/DataTable.vue'
+import { useFileFields } from '../../../src/data/fileFields.ts'
 import type {
   DataResource,
   DataTableFilter,
@@ -99,6 +100,7 @@ const COLUMNS: TableColumn<Product>[] = [
   { key: 'price', label: 'Price', sortable: true, align: 'end' },
   { key: 'status', label: 'Status' },
 ]
+useFileFields()
 
 const searchText = ref(props.search ?? '')
 const filterValues = ref<Record<string, string>>(props.filters ?? {})

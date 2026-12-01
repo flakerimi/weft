@@ -144,6 +144,50 @@ func TestStoreEventsAllEngines(t *testing.T) {
 			t.Fatalf("events after rollback = %v, want none", got)
 		}
 
+		// 4b. warp.AfterTx and warp.AfterTxFor run on both commit (committed=true)
+		// and rollback (committed=false) of db.Tx on all three engines.
+		var txHooks []string
+		if err := db.Tx(ctx, func(txCtx context.Context) error {
+			warp.AfterTx(txCtx, func(_ context.Context, committed bool) {
+				if committed {
+					txHooks = append(txHooks, "afterTx:commit")
+				} else {
+					txHooks = append(txHooks, "afterTx:rollback")
+				}
+			})
+			warp.AfterTxFor(txCtx, db, func(_ context.Context, committed bool) {
+				if committed {
+					txHooks = append(txHooks, "afterTxFor:commit")
+				} else {
+					txHooks = append(txHooks, "afterTxFor:rollback")
+				}
+			})
+			return nil
+		}); err != nil {
+			t.Fatalf("AfterTx commit Tx = %v", err)
+		}
+		_ = db.Tx(ctx, func(txCtx context.Context) error {
+			warp.AfterTx(txCtx, func(_ context.Context, committed bool) {
+				if committed {
+					txHooks = append(txHooks, "afterTx:commit")
+				} else {
+					txHooks = append(txHooks, "afterTx:rollback")
+				}
+			})
+			warp.AfterTxFor(txCtx, db, func(_ context.Context, committed bool) {
+				if committed {
+					txHooks = append(txHooks, "afterTxFor:commit")
+				} else {
+					txHooks = append(txHooks, "afterTxFor:rollback")
+				}
+			})
+			return boom
+		})
+		wantHooks := []string{"afterTx:commit", "afterTxFor:commit", "afterTx:rollback", "afterTxFor:rollback"}
+		if !reflect.DeepEqual(txHooks, wantHooks) {
+			t.Fatalf("AfterTx hooks across commit and rollback = %v, want %v", txHooks, wantHooks)
+		}
+
 		// 5. Module order: events.Module() listed last (after data.Resource), or not at all.
 		// Listed last:
 		var lastStore *data.Store[Product]

@@ -877,3 +877,51 @@ func TestReinviteByRank(t *testing.T) {
 		}
 	})
 }
+
+// Mail call: under MAIL=smtp with a stalled mail server, two invitations racing
+// for the 100th queue slot inside their transactions see one 201 and one 503
+// Unavailable, and the refused invitation leaves no row in invitations.
+func TestInviteFullSMTPQueueRollsBackInvitation(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		tcpLn := listenTCP(t)
+		go func() {
+			for {
+				conn, err := tcpLn.Accept()
+				if err != nil {
+					return
+				}
+				t.Cleanup(func() { conn.Close() })
+			}
+		}()
+		smtpVars := authEnv(t, vars)
+		smtpVars["MAIL"] = "smtp"
+		smtpVars["MAIL_HOST"] = "127.0.0.1"
+		_, port, _ := strings.Cut(tcpLn.Addr().String(), ":")
+		smtpVars["MAIL_PORT"] = port
+		smtpVars["MAIL_FROM"] = "Shop <noreply@shop.example.com>"
+		c, _ := startAuth(t, smtpVars)
+		authtest.Owner(t, c)
+		m := mail.For(c.App)
+		var rollbacks []func(bool)
+		for i := range 99 {
+			txCtx, finish := warp.WithCommitHooks(ctx, fmt.Sprintf("hold-%d", i))
+			rollbacks = append(rollbacks, finish)
+			if err := m.Send(txCtx, mail.Message{To: fmt.Sprintf("fill%d@example.com", i), Subject: "Fill", Text: "x"}); err != nil {
+				t.Fatalf("fill %d: %v", i, err)
+			}
+		}
+		res1 := c.Post("/api/auth/invitations", map[string]string{"email": "slot100@example.com", "role": "viewer"})
+		res2 := c.Post("/api/auth/invitations", map[string]string{"email": "slot101@example.com", "role": "viewer"})
+		res1.Want(201)
+		wantError(t, res2, 503, "unavailable", "The server is busy sending mail; try again in a moment.")
+		if n := rowsIn(t, c, "invitations"); n != 1 {
+			t.Fatalf("invitations rows after 503 = %d, want 1 (refused mail must roll back its invitation)", n)
+		}
+		for _, finish := range rollbacks {
+			finish(false)
+		}
+		stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		_ = c.App.Stop(stopCtx)
+	})
+}

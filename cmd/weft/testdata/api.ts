@@ -292,8 +292,12 @@ export interface FieldRules {
   email?: boolean
   url?: boolean
   enum?: string[]
-  /** A time: 'date' is a date alone, midnight in UTC, shown and entered as written; 'datetime' an instant, shown and entered in the browser's time zone and sent in UTC. */
-  format?: 'date' | 'datetime'
+  /** A time ('date' is a date alone, midnight in UTC, shown and entered as written; 'datetime' an instant, shown and entered in the browser's time zone and sent in UTC) or an uploaded file ('image' or 'file'). */
+  format?: 'date' | 'datetime' | 'image' | 'file'
+  /** The allowed MIME types for an 'image' or 'file' field, comma-separated. */
+  accept?: string
+  /** The upload route (POST /api/files/<table>/<field>) for an 'image' or 'file' field. */
+  upload?: string
   /** null is the field's empty value: a pointer in Go, so an emptied control sends null, which clears it. */
   nullable?: boolean
 }

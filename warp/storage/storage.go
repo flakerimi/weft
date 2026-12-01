@@ -200,30 +200,39 @@ func (m *module) rootDir() (string, error) {
 
 // Save writes r to <dir>/<key[0:2]>/<key>.tmp, computing its SHA-256 and byte
 // size, and renames it to <dir>/<key[0:2]>/<key>. If r fails or ctx ends, the
-// temporary file is removed.
+// temporary file is removed. All operations are confined to STORAGE_DIR through
+// os.OpenRoot.
 func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, size int64, err error) {
 	dir, err := m.rootDir()
 	if err != nil {
 		return "", "", 0, err
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("storage: cannot open STORAGE_DIR %s (%w); check that STORAGE_DIR is writable and has free space.", dir, err)
+	}
+	defer root.Close()
 	var rawKey [16]byte
 	if _, err := rand.Read(rawKey[:]); err != nil {
 		return "", "", 0, fmt.Errorf("storage: cannot generate random key (%w); check the system random source.", err)
 	}
 	key = hex.EncodeToString(rawKey[:])
-	subDir := filepath.Join(dir, key[:2])
-	if err := os.MkdirAll(subDir, 0o700); err != nil {
+	sub := key[:2]
+	subDir := filepath.Join(dir, sub)
+	if err := root.Mkdir(sub, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return "", "", 0, fmt.Errorf("storage: cannot create directory %s (%w); check that STORAGE_DIR is writable and has free space.", subDir, err)
 	}
+	tmpRel := sub + "/" + key + ".tmp"
+	finalRel := sub + "/" + key
 	tmpPath := filepath.Join(subDir, key+".tmp")
 	finalPath := filepath.Join(subDir, key)
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("storage: cannot create temporary file %s (%w); check that STORAGE_DIR is writable and has free space.", tmpPath, err)
 	}
 	cleanupTmp := func() {
 		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		_ = root.Remove(tmpRel)
 	}
 	h := sha256.New()
 	buf := make([]byte, 32*1024)
@@ -250,11 +259,11 @@ func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, siz
 		}
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = root.Remove(tmpRel)
 		return "", "", 0, fmt.Errorf("storage: cannot close file %s (%w); check that STORAGE_DIR is writable and has free space.", tmpPath, err)
 	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := root.Rename(tmpRel, finalRel); err != nil {
+		_ = root.Remove(tmpRel)
 		return "", "", 0, fmt.Errorf("storage: cannot move file %s into place (%w); check that STORAGE_DIR is writable and has free space.", finalPath, err)
 	}
 	sumHex = hex.EncodeToString(h.Sum(nil))
@@ -262,32 +271,58 @@ func (m *module) Save(ctx context.Context, r io.Reader) (key, sumHex string, siz
 }
 
 // ListOldKeys returns the keys of stored files in STORAGE_DIR whose modification
-// time is before cutoff, and removes any *.tmp files whose modification time is
-// before cutoff.
+// time is before cutoff, and removes any <2 hex>/<32 hex>.tmp files whose
+// modification time is before cutoff. It looks only inside real (non-symlink)
+// two-hex directories confined to STORAGE_DIR through os.OpenRoot, and never
+// touches files or folders that do not match warp's own <2 hex>/<32 hex> or
+// <2 hex>/<32 hex>.tmp shape.
 func (m *module) ListOldKeys(cutoff time.Time) ([]string, error) {
 	dir, err := m.rootDir()
 	if err != nil {
 		return nil, err
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	var keys []string
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
-			return nil
+	for b := range 256 {
+		sub := fmt.Sprintf("%02x", b)
+		subInfo, err := root.Lstat(sub)
+		if err != nil || subInfo.Mode()&os.ModeSymlink != 0 || !subInfo.IsDir() {
+			continue
 		}
-		info, err := d.Info()
-		if err != nil || !info.ModTime().Before(cutoff) {
-			return nil
+		subFile, err := root.Open(sub)
+		if err != nil {
+			continue
 		}
-		base := d.Name()
-		if strings.HasSuffix(base, ".tmp") {
-			_ = os.Remove(path)
-			return nil
+		entries, readErr := subFile.ReadDir(-1)
+		_ = subFile.Close()
+		if readErr != nil {
+			continue
 		}
-		if validKey.MatchString(base) {
-			keys = append(keys, base)
+		for _, d := range entries {
+			if !d.Type().IsRegular() {
+				continue
+			}
+			base := d.Name()
+			isTmp := strings.HasSuffix(base, ".tmp")
+			key := strings.TrimSuffix(base, ".tmp")
+			if !validKey.MatchString(key) || key[:2] != sub {
+				continue
+			}
+			info, err := d.Info()
+			if err != nil || !info.ModTime().Before(cutoff) {
+				continue
+			}
+			if isTmp {
+				_ = root.Remove(sub + "/" + base)
+				continue
+			}
+			keys = append(keys, key)
 		}
-		return nil
-	})
+	}
 	return keys, nil
 }
 
@@ -300,7 +335,12 @@ func (m *module) Open(key string) (io.ReadSeekCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return os.Open(filepath.Join(dir, key[:2], key))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(key[:2] + "/" + key)
 }
 
 // Remove deletes the file stored at <dir>/<key[0:2]>/<key>. A missing file is
@@ -313,7 +353,15 @@ func (m *module) Remove(key string) error {
 	if err != nil {
 		return err
 	}
-	err = os.Remove(filepath.Join(dir, key[:2], key))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer root.Close()
+	err = root.Remove(key[:2] + "/" + key)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

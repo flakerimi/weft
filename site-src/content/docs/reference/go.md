@@ -43,18 +43,19 @@ type Description struct {
 	Types  []TypeInfo  `json:"types"`
 }
 type RouteInfo struct {
-	Module     string      `json:"module"`
-	Name       string      `json:"name"`
-	Method     string      `json:"method"`
-	Path       string      `json:"path"` // with /api in front, as registered: /api/products/{id}
-	Status     int         `json:"status"`
-	Permission string      `json:"permission"`
-	Typed      bool        `json:"typed"`
-	PathParams []ParamInfo `json:"path_params"`
-	Query      []ParamInfo `json:"query"`
-	Body       string      `json:"body"`
-	Partial    bool        `json:"partial"`
-	Output     *OutputInfo `json:"output"`
+	Module     string            `json:"module"`
+	Name       string            `json:"name"`
+	Method     string            `json:"method"`
+	Path       string            `json:"path"` // with /api in front, as registered: /api/products/{id}
+	Status     int               `json:"status"`
+	Permission string            `json:"permission"`
+	Typed      bool              `json:"typed"`
+	PathParams []ParamInfo       `json:"path_params"`
+	Query      []ParamInfo       `json:"query"`
+	Body       string            `json:"body"`
+	Partial    bool              `json:"partial"`
+	Output     *OutputInfo       `json:"output"`
+	Uploads    map[string]string `json:"uploads,omitempty"`
 }
 type ParamInfo struct {
 	Name     string     `json:"name"`
@@ -172,10 +173,12 @@ func MistakeOption(message string) RouteOption
 func WithCommitHooks(ctx context.Context, owner any) (context.Context, func(committed bool))
 func AfterCommit(ctx context.Context, fn func(ctx context.Context))
 func AfterCommitFor(ctx context.Context, owner any, fn func(ctx context.Context))
+func AfterTx(ctx context.Context, fn func(ctx context.Context, committed bool))
+func AfterTxFor(ctx context.Context, owner any, fn func(ctx context.Context, committed bool))
 ```
 
-- `WithCommitHooks` collects hooks for `owner` (`*data.DB`) and returns a finish function that runs them in registration order when `committed` is true, or discards them when false. Each hook receives the outermost transaction's base context (without any transaction). A panic in a hook is recovered and logged, and the rest still run. A nested call on the same owner shares the outer list.
-- `AfterCommit` attaches `fn` to the innermost active transaction on `ctx`, and `AfterCommitFor` to `owner`'s active transaction, or runs `fn` at once when none is active. A call on a rolled-back transaction context drops `fn` and logs once.
+- `WithCommitHooks` collects hooks for `owner` (`*data.DB`) and returns a finish function that runs them in registration order when the transaction ends. Each hook receives the outermost transaction's base context (without any transaction). A panic in a hook is recovered and logged, and the rest still run. A nested call on the same owner shares the outer list.
+- `AfterCommit` and `AfterCommitFor` run `fn` only when the transaction commits (or at once outside one). `AfterTx` and `AfterTxFor` run `fn` when the transaction ends with `committed` true or false (or at once with `committed=true` outside one).
 
 ## Route
 

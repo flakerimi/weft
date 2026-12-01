@@ -1,6 +1,7 @@
 package dbtest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -158,7 +160,7 @@ func countDiskFiles(t *testing.T, dir string) int {
 	t.Helper()
 	count := 0
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
+		if err == nil && d.Type().IsRegular() {
 			count++
 		}
 		return nil
@@ -422,11 +424,12 @@ func TestUploadRefusals(t *testing.T) {
 			t.Fatalf("_warp_files rows after refused uploads = %d, want 0", rows)
 		}
 
-		// 6. Hostile filenames: NUL bytes (PostgreSQL rejects NUL in TEXT), bidi override U+202E, and a 70 KB filename with .png extension.
+		// 6. Hostile filenames: NUL bytes (PostgreSQL rejects NUL in TEXT), bidi override U+202E,
+		// invisible bidi marks (U+061C, U+200E, U+200F, U+2066..U+2069), and a 70 KB filename with .png extension.
 		var rawNul bytes.Buffer
 		mwNul := multipart.NewWriter(&rawNul)
 		partHNul := make(textproto.MIMEHeader)
-		partHNul.Set("Content-Disposition", `form-data; name="file"; filename*=UTF-8''a%00b%E2%80%AE.png`)
+		partHNul.Set("Content-Disposition", `form-data; name="file"; filename*=UTF-8''a%00b%E2%80%AE%E2%80%8E%E2%80%8F%D8%9C%E2%81%A6%E2%81%A9.png`)
 		partHNul.Set("Content-Type", "image/png")
 		pwNul, _ := mwNul.CreatePart(partHNul)
 		_, _ = pwNul.Write(validPNG)
@@ -440,7 +443,8 @@ func TestUploadRefusals(t *testing.T) {
 		}
 		var cleanedNul data.File
 		fnResNul.JSON(&cleanedNul)
-		if cleanedNul.Name != "ab.png" || strings.ContainsRune(cleanedNul.Name, 0) || strings.ContainsRune(cleanedNul.Name, '\u202e') {
+		if cleanedNul.Name != "ab.png" || strings.ContainsRune(cleanedNul.Name, 0) || strings.ContainsRune(cleanedNul.Name, '\u202e') ||
+			strings.ContainsRune(cleanedNul.Name, '\u200e') || strings.ContainsRune(cleanedNul.Name, '\u200f') || strings.ContainsRune(cleanedNul.Name, '\u061c') {
 			t.Fatalf("sanitized NUL+bidi filename = %q, want ab.png", cleanedNul.Name)
 		}
 
@@ -778,22 +782,56 @@ func TestPendingSweep(t *testing.T) {
 			t.Fatalf("disk files before sweep = %d, want 2", countDiskFiles(t, fa.storageDir))
 		}
 
-		// M5: Write an orphan key file and a stale .tmp file in storageDir whose mtimes
-		// are 25 hours before the sweep time, with no row in _warp_files.
+		// M5 & R2-I1: Write an orphan key file and a stale .tmp file in storageDir/<2 hex>/
+		// whose mtimes are 25 hours before the sweep time, with no row in _warp_files,
+		// PLUS files and folders that warp never made (notes.tmp, backups/db.tmp,
+		// aa/not-a-key.tmp, bb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) which must survive.
 		orphanSub := filepath.Join(fa.storageDir, "aa")
 		if err := os.MkdirAll(orphanSub, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		orphanKeyPath := filepath.Join(orphanSub, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-		orphanTmpPath := filepath.Join(orphanSub, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tmp")
+		orphanTmpPath := filepath.Join(orphanSub, "aabbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tmp")
 		for _, p := range []string{orphanKeyPath, orphanTmpPath} {
 			if err := os.WriteFile(p, []byte("orphan"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			_ = os.Chtimes(p, now, now)
 		}
-		if countDiskFiles(t, fa.storageDir) != 4 {
-			t.Fatalf("disk files with orphans before sweep = %d, want 4", countDiskFiles(t, fa.storageDir))
+		// Codex symlink shard check: a two-hex shard directory ("cc") that is a
+		// symbolic link pointing outside STORAGE_DIR must never be traversed or
+		// have files inside its target removed by Sweep.
+		outsideDir := t.TempDir()
+		outsideFile := filepath.Join(outsideDir, "cccccccccccccccccccccccccccccccc.tmp")
+		if err := os.WriteFile(outsideFile, []byte("outside-storage-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(outsideFile, now, now)
+		symlinkShard := filepath.Join(fa.storageDir, "cc")
+		_ = os.Symlink(outsideDir, symlinkShard)
+
+		// Non-warp files that must survive the sweep even when 25h old:
+		foreignTopTmp := filepath.Join(fa.storageDir, "notes.tmp")
+		foreignDir := filepath.Join(fa.storageDir, "backups")
+		foreignSubTmp := filepath.Join(foreignDir, "db.tmp")
+		foreignInHexTmp := filepath.Join(orphanSub, "custom.tmp")
+		mismatchHexDir := filepath.Join(fa.storageDir, "bb")
+		mismatchHexFile := filepath.Join(mismatchHexDir, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		if err := os.MkdirAll(foreignDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(mismatchHexDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		foreignFiles := []string{foreignTopTmp, foreignSubTmp, foreignInHexTmp, mismatchHexFile}
+		for _, p := range foreignFiles {
+			if err := os.WriteFile(p, []byte("keep-owner-file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Chtimes(p, now, now)
+		}
+		if countDiskFiles(t, fa.storageDir) != 8 {
+			t.Fatalf("disk files with orphans and foreign files before sweep = %d, want 8", countDiskFiles(t, fa.storageDir))
 		}
 
 		// Advance clock 25 hours and run Sweep.
@@ -802,7 +840,23 @@ func TestPendingSweep(t *testing.T) {
 			t.Fatalf("storage.Sweep = %v", err)
 		}
 
-		// Pending file AND both orphan disk files are gone from disk; attached file remains and serves 200.
+		// Pending file AND both warp-shaped orphan disk files are gone from disk;
+		// attached file and all 4 foreign files remain untouched.
+		for _, p := range []string{orphanKeyPath, orphanTmpPath} {
+			if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("sweep left warp orphan %s behind (err=%v)", p, err)
+			}
+		}
+		for _, p := range foreignFiles {
+			if _, err := os.Stat(p); err != nil {
+				t.Fatalf("sweep deleted a file it did not make: %s (%v)", p, err)
+			}
+			_ = os.Remove(p)
+		}
+		if _, err := os.Stat(outsideFile); err != nil {
+			t.Fatalf("sweep deleted a file outside STORAGE_DIR through a symlink shard: %s (%v)", outsideFile, err)
+		}
+		_ = os.Remove(symlinkShard)
 		if countDiskFiles(t, fa.storageDir) != 1 {
 			t.Fatalf("disk files after 25h sweep = %d, want 1", countDiskFiles(t, fa.storageDir))
 		}
@@ -832,6 +886,49 @@ func TestStorageNeeded(t *testing.T) {
 	err := app.Err()
 	if err == nil || !strings.Contains(err.Error(), "list storage.Module() in app/modules.go") {
 		t.Fatalf("app.Err() without storage.Module() = %v, want sentence with 'list storage.Module() in app/modules.go'", err)
+	}
+
+	// Codex finding: an accept= with an empty member or no member at all
+	// (accept=, accept=,, accept= , , accept=|, accept=application/pdf|) is a
+	// registration mistake in one sentence naming the model and the field.
+	type BadAcceptEmpty struct {
+		data.Record
+		Doc *data.File `json:"doc" data:"file,accept="`
+	}
+	type BadAcceptComma struct {
+		data.Record
+		Doc *data.File `json:"doc" data:"file,accept=,"`
+	}
+	type BadAcceptSpacedComma struct {
+		data.Record
+		Doc *data.File `json:"doc" data:"file,accept= , "`
+	}
+	type BadAcceptPipe struct {
+		data.Record
+		Doc *data.File `json:"doc" data:"file,accept= | "`
+	}
+	type BadAcceptTrailingPipe struct {
+		data.Record
+		Doc *data.File `json:"doc" data:"file,accept=application/pdf|"`
+	}
+	for _, tc := range []struct {
+		name      string
+		modelName string
+		reg       func(db *data.DB)
+	}{
+		{"accept=", "BadAcceptEmpty.Doc", func(db *data.DB) { data.NewStore[BadAcceptEmpty](db, "bad_a") }},
+		{"accept=,", "BadAcceptComma.Doc", func(db *data.DB) { data.NewStore[BadAcceptComma](db, "bad_b") }},
+		{"accept= , ", "BadAcceptSpacedComma.Doc", func(db *data.DB) { data.NewStore[BadAcceptSpacedComma](db, "bad_c") }},
+		{"accept= | ", "BadAcceptPipe.Doc", func(db *data.DB) { data.NewStore[BadAcceptPipe](db, "bad_d") }},
+		{"accept=application/pdf|", "BadAcceptTrailingPipe.Doc", func(db *data.DB) { data.NewStore[BadAcceptTrailingPipe](db, "bad_e") }},
+	} {
+		a := warp.New(warp.ConfigFrom(map[string]string{"DB_DRIVER": "sqlite", "DB_URL": ":memory:"}))
+		a.Use(data.Module(), storage.Module(), moduleFunc{"bad", func(app *warp.App) {
+			tc.reg(data.For(app))
+		}})
+		if err := a.Err(); err == nil || !strings.Contains(err.Error(), tc.modelName) {
+			t.Fatalf("%s: app.Err() = %v, want registration mistake naming %s", tc.name, err, tc.modelName)
+		}
 	}
 }
 
@@ -915,45 +1012,89 @@ func TestUploadStreamingAndDeadline(t *testing.T) {
 	}
 
 	// 2. Upload slower than the per-upload deadline (200ms override): cut at ~200ms
-	// with 408 and leaves no .tmp or new file on disk.
+	// with 408 over a real TCP connection (receiving the 408 status and its sentence)
+	// and leaves no .tmp or new file on disk.
 	datahook.SetUploadTimeout(app, 200*time.Millisecond)
 	defer datahook.SetUploadTimeout(app, 0)
-	pr2, pw2 := io.Pipe()
-	go func() {
-		// Trickle 64 bytes every 20ms so http.Client's body writer notices as soon
-		// as the server answers 408 and closes the connection at ~200ms.
-		half := len(payload) - 10
-		_, _ = pw2.Write(payload[:half])
-		pad := bytes.Repeat([]byte{'a'}, 64)
-		for range 80 {
-			time.Sleep(20 * time.Millisecond)
-			if _, wErr := pw2.Write(pad); wErr != nil {
-				return
-			}
-		}
-		_ = pw2.Close()
-	}()
-	req2, err := http.NewRequest(http.MethodPost, baseURL+"/api/files/open_file_subs/photo", pr2)
+	rawConn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("dial upload server: %v", err)
 	}
-	req2.Header.Set("Origin", baseURL)
-	req2.Header.Set("Content-Type", contentType)
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(3 * time.Second))
+	// Send HTTP request headers with a large Content-Length and only half the body,
+	// then wait for the 200ms read deadline to expire and read the 408 HTTP response.
+	half := len(payload) - 10
+	reqHeader := fmt.Sprintf("POST /api/files/open_file_subs/photo HTTP/1.1\r\nHost: %s\r\nOrigin: %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n",
+		ln.Addr().String(), baseURL, contentType, len(payload)+4096)
 	began := time.Now()
-	resp2, err := http.DefaultClient.Do(req2)
+	if _, err := io.WriteString(rawConn, reqHeader); err != nil {
+		t.Fatalf("write upload request header: %v", err)
+	}
+	if _, err := rawConn.Write(payload[:half]); err != nil {
+		t.Fatalf("write partial upload body: %v", err)
+	}
+	resp2, err := http.ReadResponse(bufio.NewReader(rawConn), nil)
 	took := time.Since(began)
-	_ = pw2.Close()
-	if err == nil {
-		bodyBytes, _ := io.ReadAll(resp2.Body)
-		resp2.Body.Close()
-		if resp2.StatusCode != http.StatusRequestTimeout {
-			t.Fatalf("timed-out upload status = %d (%s), want 408", resp2.StatusCode, string(bodyBytes))
-		}
+	if err != nil {
+		t.Fatalf("reading 408 response from timed-out upload over real connection: %v", err)
+	}
+	bodyBytes, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusRequestTimeout || !strings.Contains(string(bodyBytes), "The upload took too long; send it again.") {
+		t.Fatalf("timed-out upload response = %d (%s), want 408 with sentence", resp2.StatusCode, string(bodyBytes))
 	}
 	if took > 1*time.Second {
 		t.Fatalf("timed-out upload took %v, want cut at ~200ms deadline", took)
 	}
 	if countDiskFiles(t, storageDir) != 1 {
 		t.Fatalf("disk files after timed-out upload = %d, want 1 (no .tmp or second file left)", countDiskFiles(t, storageDir))
+	}
+}
+
+func TestDescribeTwoResourcesSameModel(t *testing.T) {
+	// R2-M3: When two resources in one app share the same model type (e.g.
+	// FileProduct kept in both file_products and archive_products), Describe
+	// records each resource's own upload paths on its routes so each resource's
+	// dialog uploads through itself.
+	app := warp.New(warp.ConfigFrom(map[string]string{
+		"DB_DRIVER": "sqlite",
+		"DB_URL":    ":memory:",
+	}))
+	app.Use(
+		data.Module(),
+		storage.Module(),
+		moduleFunc{"products", func(a *warp.App) {
+			db := data.For(a)
+			s1 := data.NewStore[FileProduct](db, "file_products")
+			s2 := data.NewStore[FileProduct](db, "archive_products")
+			data.Resource(a, "/file_products", s1)
+			data.Resource(a, "/archive_products", s2)
+		}},
+	)
+	if err := app.Err(); err != nil {
+		t.Fatalf("app.Err() = %v", err)
+	}
+	desc, err := app.Describe()
+	if err != nil {
+		t.Fatalf("app.Describe() = %v", err)
+	}
+	byRoute := map[string]map[string]string{}
+	for _, r := range desc.Routes {
+		if len(r.Uploads) > 0 {
+			byRoute[r.Method+" "+r.Path] = r.Uploads
+		}
+	}
+	if got := byRoute["POST /api/file_products"]["cover"]; got != "/api/files/file_products/cover" {
+		t.Fatalf("POST /api/file_products cover upload = %q, want /api/files/file_products/cover", got)
+	}
+	if got := byRoute["PATCH /api/file_products/{id}"]["cover"]; got != "/api/files/file_products/cover" {
+		t.Fatalf("PATCH /api/file_products/{id} cover upload = %q, want /api/files/file_products/cover", got)
+	}
+	if got := byRoute["POST /api/archive_products"]["cover"]; got != "/api/files/archive_products/cover" {
+		t.Fatalf("POST /api/archive_products cover upload = %q, want /api/files/archive_products/cover", got)
+	}
+	if got := byRoute["PATCH /api/archive_products/{id}"]["cover"]; got != "/api/files/archive_products/cover" {
+		t.Fatalf("PATCH /api/archive_products/{id} cover upload = %q, want /api/files/archive_products/cover", got)
 	}
 }
