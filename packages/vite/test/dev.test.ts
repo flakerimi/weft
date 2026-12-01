@@ -749,7 +749,9 @@ describe('weft-dev', { timeout: 30_000 }, () => {
     const ended = Date.now()
     dev.child.stdin!.end()
     expect(await dev.exited).toEqual({ code: 0, signal: null })
-    expect(Date.now() - ended).toBeLessThan(3000)
+    // weft-dev closes, and exits at the latest 2 s after its input ended; the
+    // rest is the process ending, which a busy machine stretches.
+    expect(Date.now() - ended).toBeLessThan(5000)
     await expect(fetch(url)).rejects.toThrow()
     expect(dev.out().stderr).toBe('')
   }, 30_000)

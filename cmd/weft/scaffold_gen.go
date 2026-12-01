@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/format"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -70,13 +71,13 @@ func (f scaffoldField) fileSample() (name, dataExpr string, size int, ok bool) {
 	case kind == "image/png":
 		return "sample.png", "samplePNG", 67, true
 	case kind == "image/jpeg":
-		return "sample.jpg", `[]byte("\xff\xd8\xff\xd9")`, 4, true
+		return "sample.jpg", "sampleJPEG", 375, true
 	case kind == "image/gif":
-		return "sample.gif", `[]byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")`, 14, true
+		return "sample.gif", "sampleGIF", 35, true
 	case kind == "image/webp":
-		return "sample.webp", `[]byte("RIFF\x04\x00\x00\x00WEBPVP8 ")`, 16, true
+		return "sample.webp", "sampleWebP", 34, true
 	case kind == "application/pdf":
-		return "sample.pdf", `[]byte("%PDF-1.4\n%%EOF\n")`, 15, true
+		return "sample.pdf", "samplePDF", 306, true
 	case strings.HasPrefix(kind, "text/"):
 		return "sample.txt", `[]byte("a")`, 1, true
 	}
@@ -230,6 +231,15 @@ func (r *resource) story() ([]byte, error) {
 	fmt.Fprintf(&b, "\t\"github.com/flakerimi/weft/warp/data\"\n\t\"github.com/flakerimi/weft/warp/warptest\"\n\n\t%q\n\t%q\n\n\t_ \"modernc.org/sqlite\"\n)\n\n", r.Module+"/app", r.Module+"/app/"+pkg)
 	if usesFile {
 		b.WriteString("// samplePNG is a 1x1 PNG for testing image and file fields.\nvar samplePNG = []byte{\n\t0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,\n\t0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',\n\t0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,\n\t0x00, 0x00, 0x00, 0x0a, 'I', 'D', 'A', 'T', 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4,\n\t0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,\n}\n\n")
+		// The other samples the fields use, each declared once.
+		for _, v := range []struct{ name, lit string }{{"sampleJPEG", sampleJPEGLit}, {"sampleGIF", sampleGIFLit}, {"sampleWebP", sampleWebPLit}, {"samplePDF", samplePDFLit}} {
+			if slices.ContainsFunc(r.Fields, func(f scaffoldField) bool {
+				_, expr := f.sampleUploadBytes()
+				return f.isFile() && expr == v.name
+			}) {
+				fmt.Fprintf(&b, "// %s is a one-pixel image, or a one-page document, for the story's uploads.\nvar %s = []byte(%q)\n\n", v.name, v.name, v.lit)
+			}
+		}
 		b.WriteString("// upload sends one file to path as multipart/form-data and returns the pending data.File.\nfunc upload(t *testing.T, c *warptest.Client, path, name string, content []byte) data.File {\n\tt.Helper()\n\tvar buf bytes.Buffer\n\tmw := mp.NewWriter(&buf)\n\tpart, err := mw.CreateFormFile(\"file\", name)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := part.Write(content); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif err := mw.Close(); err != nil {\n\t\tt.Fatal(err)\n\t}\n\treq := httptest.NewRequest(http.MethodPost, \"http://warptest.local\"+path, &buf)\n\treq.Header.Set(\"Origin\", \"http://warptest.local\")\n\treq.Header.Set(\"Content-Type\", mw.FormDataContentType())\n\tvar out data.File\n\tc.Do(req).Want(http.StatusCreated).JSON(&out)\n\treturn out\n}\n\n")
 	}
 	b.WriteString("// start starts the app's modules over a database file of the test's own.\nfunc start(t *testing.T) *warptest.Client {\n\tt.Helper()\n\treturn warptest.New(t, map[string]string{\n")
@@ -857,3 +867,13 @@ func (r resource) moduleName() string {
 	}
 	return r.Plural
 }
+
+// The story's sample files, each one pixel or one page that a reader opens:
+// made once with Go's image/jpeg and image/gif, a lossless WebP, and a PDF
+// with its cross-reference table. Written into a story as they are.
+const (
+	sampleJPEGLit = "\xff\xd8\xff\xdb\x00\x84\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xc0\x00\v\b\x00\x01\x00\x01\x01\x01\x11\x00\xff\xc4\x00\xd2\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\a\b\t\n\v\x10\x00\x02\x01\x03\x03\x02\x04\x03\x05\x05\x04\x04\x00\x00\x01}\x01\x02\x03\x00\x04\x11\x05\x12!1A\x06\x13Qa\a\"q\x142\x81\x91\xa1\b#B\xb1\xc1\x15R\xd1\xf0$3br\x82\t\n\x16\x17\x18\x19\x1a%&'()*456789:CDEFGHIJSTUVWXYZcdefghijstuvwxyz\x83\x84\x85\x86\x87\x88\x89\x8a\x92\x93\x94\x95\x96\x97\x98\x99\x9a\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xff\xda\x00\b\x01\x01\x00\x00?\x00\x92\xbf\xff\xd9"
+	sampleGIFLit  = "GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+	sampleWebPLit = "RIFF\x1a\x00\x00\x00WEBPVP8L\r\x00\x00\x00/\x00\x00\x00\x10\a\x10\x11\x11\x88\x88\xfe\a\x00"
+	samplePDFLit  = "%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 1 1]>>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000054 00000 n \n0000000105 00000 n \ntrailer\n<</Size 4/Root 1 0 R>>\nstartxref\n166\n%%EOF\n"
+)

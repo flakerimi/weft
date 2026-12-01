@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"go/format"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -381,7 +385,7 @@ func TestScaffoldImageAndFileFields(t *testing.T) {
 		"var samplePNG = []byte{",
 		"func upload(t *testing.T, c *warptest.Client, path, name string, content []byte) data.File",
 		`up0_cover := upload(t, c, "/api/files/products/cover", "sample.png", samplePNG)`,
-		`up0_cv := upload(t, c, "/api/files/products/cv", "sample.pdf", []byte("%PDF-1.4\n%%EOF\n"))`,
+		`up0_cv := upload(t, c, "/api/files/products/cv", "sample.pdf", samplePDF)`,
 		`c.Get(first.Cover.URL).Want(http.StatusOK)`,
 		`anon.Get(first.Cv.URL).Want(http.StatusOK)`,
 		`anon.Get(first.Cover.URL).Want(http.StatusUnauthorized)`,
@@ -418,15 +422,15 @@ func TestScaffoldImageAndFileFields(t *testing.T) {
 // smallest sample, is refused before anything is written.
 func TestScaffoldFileFieldsNeedASample(t *testing.T) {
 	for arg, want := range map[string]string{
-		"doc:file:accept=application/zip":         `field "doc" accepts application/zip, a type weft scaffold has no sample file of for the story test; scaffold it without accept= and add the tag in model.go, or write the model by hand.`,
-		"cover:image:max=10B":                     `field "cover" has max=10B, below the 67 B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.`,
-		"doc:file:accept=application/pdf:max=14B": `field "doc" has max=14B, below the 15 B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.`,
+		"doc:file:accept=application/zip":          `field "doc" accepts application/zip, a type weft scaffold has no sample file of for the story test; scaffold it without accept= and add the tag in model.go, or write the model by hand.`,
+		"cover:image:max=10B":                      `field "cover" has max=10B, below the 67 B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.`,
+		"doc:file:accept=application/pdf:max=305B": `field "doc" has max=305B, below the 306 B of the smallest sample file the story test uploads; scaffold it without max= and add the tag in model.go, or write the model by hand.`,
 	} {
 		if _, err := parseField(arg); err == nil || err.msg != want {
 			t.Errorf("parseField(%q) = %v, want %s", arg, err, want)
 		}
 	}
-	for _, arg := range []string{"note:file:accept=text/plain:max=1B", "photo:file:accept=image/jpeg:max=4B", "doc:file", "cover:image:max=67B"} {
+	for _, arg := range []string{"note:file:accept=text/plain:max=1B", "photo:file:accept=image/jpeg:max=375B", "doc:file", "cover:image:max=67B"} {
 		if _, err := parseField(arg); err != nil {
 			t.Errorf("parseField(%q) is refused: %s", arg, err.msg)
 		}
@@ -1372,5 +1376,32 @@ func TestAddModuleAliasesANameTaken(t *testing.T) {
 	out, _, _, err = addModule([]byte(templateModules), "myapp/app/events", "events")
 	if err != nil || !strings.Contains(string(out), "\t\"myapp/app/events\"\n") || strings.Contains(string(out), "eventsapp") {
 		t.Errorf("a free name: %v\n%s", err, out)
+	}
+}
+
+// The story's samples are files a reader opens, not only signatures the
+// upload's check takes: each image is one pixel, and the PDF has its
+// cross-reference table and trailer.
+func TestScaffoldSamplesAreRealFiles(t *testing.T) {
+	for name, lit := range map[string]string{"jpeg": sampleJPEGLit, "gif": sampleGIFLit} {
+		cfg, format, err := image.DecodeConfig(strings.NewReader(lit))
+		if err != nil || format != name || cfg.Width != 1 || cfg.Height != 1 {
+			t.Errorf("the %s sample decodes as %s %dx%d (%v), want 1x1", name, format, cfg.Width, cfg.Height, err)
+		}
+	}
+	// RIFF's length is that of what follows it, and the lossless chunk's its own.
+	if w := sampleWebPLit; len(w) != 34 || w[:4] != "RIFF" || int(w[4]) != len(w)-8 || w[8:16] != "WEBPVP8L" || int(w[16]) != len(w)-20-1 {
+		t.Errorf("the WebP sample is not a whole lossless file: %q", w)
+	}
+	pdf := samplePDFLit
+	at := strings.LastIndex(pdf, "startxref\n")
+	var xref int
+	if _, err := fmt.Sscanf(pdf[at:], "startxref\n%d", &xref); err != nil || !strings.HasPrefix(pdf[xref:], "xref\n0 4\n") || !strings.Contains(pdf, "trailer\n<</Size 4/Root 1 0 R>>") || !strings.HasSuffix(pdf, "%%EOF\n") {
+		t.Errorf("the PDF sample has no cross-reference table where startxref says (%d, %v)", xref, err)
+	}
+	for kind, size := range map[string]int{"image/jpeg": len(sampleJPEGLit), "image/gif": len(sampleGIFLit), "image/webp": len(sampleWebPLit), "application/pdf": len(samplePDFLit)} {
+		if _, _, got, ok := (scaffoldField{Type: "file", Accept: kind}).fileSample(); !ok || got != size {
+			t.Errorf("fileSample(%s) says %d B, and the sample is %d B", kind, got, size)
+		}
 	}
 }
