@@ -1,6 +1,7 @@
 <script setup vapor lang="ts">
-// A point a second. useLiveSeries('orders', pick) will give these points from
-// /api/live; until it is in @weft/ui, a timer stands in, in the same { t, v } shape.
+// A point a second. In an app the points come from the server:
+//   const { points } = useLiveSeries('orders', (e) => (e.data as { total: number }).total)
+// The gallery has no /api/live, so a timer stands in, in the same { t, v } shape.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { LineChart } from '@weft/ui'
 

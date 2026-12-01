@@ -348,7 +348,7 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 ### Task 7: Charts I: `Sparkline`, `LineChart`, `AreaChart`
 
 **Files:**
-- Create: `packages/ui/src/charts/chart.ts` (scales, ticks, the data table each chart carries), `Sparkline.vue`, `LineChart.vue` and `AreaChart.vue` with their `.docs.md` files and `examples/<Name>/` (each: `basic.vue`, plus one `live.vue` using `useLiveSeries` against a stub), and `charts.css`. Add `--weft-chart-1` to `--weft-chart-6` to every theme in `@weft/themes`.
+- Create: `packages/ui/src/charts/chart.ts` (scales, ticks, the data table each chart carries), `Sparkline.vue`, `LineChart.vue` and `AreaChart.vue` with their `.docs.md` files and `examples/<Name>/` (each: `basic.vue`, plus one `live.vue` fed by a timer in `useLiveSeries`'s `{ t, v }` shape, its comment and docs showing the real call. Call, Fable, 2026-12-01: the gallery has no `/api/live`, and a stream per visitor on the public site is not worth it; `useLiveSeries` with a chart is proved against a real server by the shop's `SalesChart` in Task 9's browser test.), and `charts.css`. Add `--weft-chart-1` to `--weft-chart-6` to every theme in `@weft/themes`.
 - Test: `packages/ui/test/charts/*.test.ts`
 
 **Interfaces:**

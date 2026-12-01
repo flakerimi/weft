@@ -1,6 +1,8 @@
 <script setup vapor lang="ts">
-// A reading a second. useLiveSeries('load', pick) will give these as points
-// from /api/live; until it is in @weft/ui, a timer stands in.
+// A reading a second. In an app the values come from the server:
+//   const { points } = useLiveSeries('load', (e) => (e.data as { percent: number }).percent)
+//   and :values="points.map((p) => p.v)"
+// The gallery has no /api/live, so a timer stands in.
 import { onMounted, onUnmounted, ref } from 'vue'
 import { Sparkline } from '@weft/ui'
 

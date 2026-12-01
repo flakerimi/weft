@@ -28,8 +28,8 @@ defaults to its day in UTC, the ticks to the short form ("20K").
 The chart takes focus: **Arrow Left** and **Right** move the tooltip,
 **Home** and **End** go to the first and last x, **Escape** closes it, and
 a live region says what it shows. Its data can change in place, and it
-redraws without remounting. `useLiveSeries` is not in `@weft/ui` yet (it
-comes with live data, phase W6: see Coming next); the live example adds a
-point on a timer instead, in the `{ t, v }` shape its `points` will have.
+redraws without remounting. In an app, `useLiveSeries(topic, pick)` gives
+the points from `/api/live`; the gallery has no server, so the live example
+adds a point on a timer, in the same `{ t, v }` shape.
 Nothing is animated but the tooltip's move, which stands still under
 reduced motion. With no points it says "No data" (`labels.empty`). A series with no value at an x has a gap there, stacked or not, and each line is drawn on a halo in the ground's colour, so it reads over another series' fill.

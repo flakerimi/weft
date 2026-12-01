@@ -1,6 +1,7 @@
 <script setup vapor lang="ts">
-// A reading a second. useLiveSeries('requests', pick) will give these points
-// from /api/live; until it is in @weft/ui, a timer stands in, in the same { t, v } shape.
+// A reading a second. In an app the points come from the server:
+//   const { points } = useLiveSeries('requests', (e) => (e.data as { count: number }).count)
+// The gallery has no /api/live, so a timer stands in, in the same { t, v } shape.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { AreaChart } from '@weft/ui'
 
