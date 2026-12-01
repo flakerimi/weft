@@ -99,7 +99,7 @@ fi
 # Elsewhere, such as the owner's notes at the root, an untracked file is no
 # matter.
 stray=$(git ls-files --others --exclude-standard -- go.mod go.sum ':(glob)*.go' package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json \
-	warp cmd templates packages catalog site-src skills docs site scripts bench/results) ||
+	warp internal cmd templates packages catalog site-src skills docs site scripts bench/results) ||
 	fail "git ls-files cannot list the files git does not track, so whether $commit is what is built is unknown; fix the checkout and publish again."
 if [ -n "$stray" ]; then
 	first=$(printf '%s\n' "$stray" | head -n 3 | paste -sd, - | sed 's/,/, /g')
@@ -199,10 +199,10 @@ scripts/release.sh "$version" "$releases"
 # The pages name the release they describe (/index.md).
 WEFT_SITE_VERSION="$version" scripts/site.sh build
 
-# The push tree: the root package, warp and every package under it (without
-# tests), the site's main package and its build, the installer, every
-# published release and this one, and a Dockerfile that compiles the binary
-# on an empty image beside the releases. It is made where it will be kept, so
+# The push tree: the root package, warp and internal with every package under
+# them (without tests), the site's main package and its build, the installers,
+# this release, and a Dockerfile that compiles the binary on an empty image
+# beside the release. It is made where it will be kept, so
 # a release kept before is a hard link to it there; a dry run's goes to TMPDIR.
 if [ -n "$dry" ]; then
 	tree=$(mktemp -d "${tmp%/}/weft-site-push.XXXXXX")
@@ -215,7 +215,7 @@ for f in *.go; do
 	case "$f" in *_test.go) continue ;; esac
 	cp "$f" "$tree/"
 done
-tar -cf - --exclude '*_test.go' --exclude .DS_Store warp | tar -C "$tree" -xf -
+tar -cf - --exclude '*_test.go' --exclude .DS_Store warp internal | tar -C "$tree" -xf -
 mkdir "$tree/site-src"
 cp site-src/main.go "$tree/site-src/"
 cp -R site-src/dist "$tree/site-src/dist"
@@ -225,6 +225,7 @@ FROM golang:1.26 AS build
 WORKDIR /src
 COPY go.mod *.go ./
 COPY warp warp
+COPY internal internal
 COPY site-src/main.go site-src/
 COPY site-src/dist site-src/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/flakerimi/weft.Version=$version" -o /out/weft-site ./site-src
@@ -241,6 +242,18 @@ ENTRYPOINT ["/weft-site"]
 EOF
 echo "push tree:"
 (cd "$tree" && find . -type f | sort)
+
+# The server compiles this tree and takes at most 500 MB in one push. Both are
+# checked here, before the tag: a tag on origin never moves, so a version
+# tagged for a push the server then refuses is a version lost (as 0.0.28 and
+# 0.0.29 were).
+# For Linux, as the server builds it.
+(cd "$tree" && GOFLAGS=-mod=mod GOWORK=off CGO_ENABLED=0 GOOS=linux go build -o /dev/null ./site-src) ||
+	fail "the push tree does not compile (see above), so the server could not build the site from it; nothing is tagged or pushed: fix scripts/publish-site.sh or the code so that go build ./site-src passes in the tree, and publish again."
+max_mb=${WEFT_PUSH_MAX_MB:-500}
+mb=$((($(du -sk "$tree" | cut -f 1) + 1023) / 1024))
+[ "$mb" -le "$max_mb" ] ||
+	fail "the push tree is $mb MB, over the $max_mb MB the server takes in one push; nothing is tagged or pushed: make the tree smaller (it holds the site's build and one release) and publish again."
 
 if [ -n "$dry" ]; then
 	if [ -n "$tag_here" ]; then

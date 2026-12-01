@@ -5,12 +5,14 @@ from 1.0.0 on, what is removed is deprecated first (see `docs/roadmap.md`).
 A release is published at weft.base.al and as a GitHub Release of the same
 name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 0.0.12 have no GitHub Release: they were published at weft.base.al, which
-serves only the latest release since 0.0.29, so they can no longer be
+serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## 0.0.29
+## 0.0.30
 
-0.0.28 was tagged and never published: the server refused its push, which carried every release since 0.0.1 and had grown past 500 MB. 0.0.29 is that release, with the site changed to carry one.
+0.0.28 and 0.0.29 were tagged and never published. The server refused 0.0.28's push, which carried every release since 0.0.1 and had grown past 500 MB; it could not build 0.0.29's, whose tree lacked `internal/`, which `warp` imports since this release. 0.0.30 is that release, with the site changed to carry one release, and a publish that compiles and measures its tree before it tags.
+
+- `scripts/publish-site.sh` carries `internal/` in the tree it pushes, and compiles that tree and checks it is under 500 MB before the tag is made, in a dry run too: a tree the server would refuse no longer costs a version.
 
 - weft.base.al serves the latest release only. `WEFT_VERSION` and `weft update --version` for an older one, from 0.0.12 on, are sent to that version's GitHub Release, which holds the same archives and `SHA256SUMS`; a release before 0.0.12 has none, and can no longer be installed. `scripts/stage-releases.sh` stages one release, `scripts/rollback-site.sh` asks only that a kept tree serve its own release unchanged, and `scripts/published-releases.sh check` is gone. Before a publish or a rollback takes the live release off the site, the new `scripts/mirrored-release.sh` checks that GitHub has it whole, with the site's checksums, and stops the push if not. A rollback to a tree kept before 0.0.29, whose server has no redirect, is refused once a later version is published.
 - Files and live data (0.4.0, W6).
