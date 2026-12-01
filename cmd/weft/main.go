@@ -25,6 +25,7 @@ var commands = map[string]command{
 	"db":       {"show how the database differs from the app's records", dbCmd},
 	"dev":      {"run the app, restarting Go when a .go file or .env changes (--port n)", devCmd},
 	"gen":      {"write web/.weft-types/api.ts, the typed API client and form rules, from the app's Go", genCmd},
+	"mcp":      {"serve the catalogue and check to an agent over MCP, on standard input and output", mcpCmd},
 	"routes":   {"list the app's routes: method, path, module, name and permission", routesCmd},
 	"scaffold": {"write a resource: its model, routes, test and pages (weft scaffold <name> <field[:type]>...)", scaffoldCmd},
 	"unpack":   {"make sure .weft/ is unpacked and current, without installing", unpackCmd},
