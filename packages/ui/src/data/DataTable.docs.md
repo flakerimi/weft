@@ -77,3 +77,13 @@ the server's render. Likewise, an `image` or `file` field is drawn in the
 dialog with `FileUpload` once `useFileFields()` is called in that setup (and
 as a read-only line with the file's name without it). `EntityDialog` says what
 each saves.
+
+**Live data.** `live` takes one or more topics of the app's event stream (such
+as `live="products"`, or `:live="['products', 'orders']"`, as `useLive` takes
+them). Once mounted in the browser, the table subscribes to the page's shared
+`EventSource` at `GET /api/live` and re-reads its current page quietly
+(`refresh({ quiet: true })`) on each event or `reset`, at most once per
+300 ms, keeping the current page, sort, search, filters and selection without
+dimming the rows or announcing a loading state. `useLive(topic, on, { onReset })`
+and `useLiveSeries(topic, pick, { max })` share the same stream across every
+island on the page.

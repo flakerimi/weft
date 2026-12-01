@@ -506,22 +506,25 @@ func (m *module) invite(ctx context.Context, in InviteInput) (Invitation, error)
 		return Invitation{}, warp.TooMany(errTooManyInvites)
 	}
 	token := newToken()
-	row := invitationRow{Email: email, Role: in.Role, InvitedBy: actor.ID, ExpiresAt: m.now().Add(inviteLasts), TokenHash: tokenHash(token)}
 	msg, err := m.mails.invite.Message(email, mailData{Host: m.host, Link: m.link(token), Role: in.Role})
 	if err != nil {
 		return Invitation{}, err
 	}
-	err = m.db.Tx(ctx, func(ctx context.Context) error {
-		if err := higher(ctx); err != nil { // again, as another inviter may have come between
-			return err
-		}
-		if _, err := m.invitations.DeleteBy(ctx, "email", email); err != nil {
-			return err
-		}
-		if err := m.invitations.Create(ctx, &row); err != nil {
-			return err
-		}
-		return m.mail.Send(ctx, msg)
+	var row invitationRow
+	err = retryBusy(ctx, func(ctx context.Context) error {
+		return m.db.Tx(ctx, func(ctx context.Context) error {
+			if err := higher(ctx); err != nil { // again, as another inviter may have come between
+				return err
+			}
+			if _, err := m.invitations.DeleteBy(ctx, "email", email); err != nil {
+				return err
+			}
+			row = invitationRow{Email: email, Role: in.Role, InvitedBy: actor.ID, ExpiresAt: m.now().Add(inviteLasts), TokenHash: tokenHash(token)}
+			if err := m.invitations.Create(ctx, &row); err != nil {
+				return err
+			}
+			return m.mail.Send(ctx, msg)
+		})
 	})
 	if err != nil {
 		return Invitation{}, err

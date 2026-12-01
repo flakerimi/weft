@@ -57,31 +57,31 @@ import '../styles/base.css'
 
 const props = withDefaults(
   defineProps<{
-    /** Open or closed, bound with `v-model:open`. */
+    /** Open state (`v-model:open`). */
     open?: boolean
     /** Starts open when `v-model:open` is not bound. */
     defaultOpen?: boolean
-    /** `null` or `undefined` for create mode; a record for edit mode. */
+    /** `null` for create; a record for edit. */
     record?: T | null
-    /** The generated `schema.<Name>Input` object. */
+    /** Generated `schema.<Name>Input`. */
     schema: EntitySchema
     /** Create handler (`record == null`). */
     create?: (body: TInput) => Promise<T>
-    /** Edit handler (`record != null`), called with only changed fields. */
+    /** Edit handler (`record != null`), called with changed fields. */
     update?: (id: any, body: Partial<TInput>) => Promise<T>
-    /** Record ID property for `update`; default `'id'`. */
+    /** Record ID property; default `'id'`. */
     idKey?: string
-    /** Display name property for the edit title; default `'name'`, then `'title'`, then `name`. */
+    /** Title property for edit; default `'name'`, then `'title'`. */
     labelKey?: string
-    /** Singular name (e.g. `'product'`), for default titles (`"New product"`, `"Edit Kettle"`). */
+    /** Singular name (e.g. `'product'`). */
     name?: string
     /** Dialog title override. */
     title?: string
     /** Dialog description. */
     description?: string
-    /** Initial field values for create mode. */
+    /** Initial values for create. */
     defaults?: Partial<TInput> | (() => Partial<TInput>)
-    /** Ordered field configs (`name`, `label`, `hint`, `description`, `placeholder`, `control`, `step`, `rows`, `items`, `hidden`). */
+    /** Ordered field configs. */
     fields?: EntityFieldConfig[]
     /** Labels override. */
     labels?: Partial<EntityDialogLabels>

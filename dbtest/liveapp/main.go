@@ -43,6 +43,15 @@ func (products) Register(app *warp.App) error {
 	return nil
 }
 
+type sales struct{}
+
+func (sales) Name() string { return "sales" }
+
+func (sales) Register(app *warp.App) error {
+	events.For(app).Topic("sales", events.Public)
+	return nil
+}
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "the address to listen on")
 	db := flag.String("db", "", "the SQLite database file")
@@ -58,7 +67,7 @@ func main() {
 		"DB_URL":           *db,
 		"LIVE_MAX_STREAMS": strconv.Itoa(*maxStreams),
 	}))
-	app.Use(data.Module(), events.Module(), live.Module(), products{})
+	app.Use(data.Module(), events.Module(), live.Module(), products{}, sales{})
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "liveapp: cannot listen on %s (%v); pass a free -addr.\n", *addr, err)
