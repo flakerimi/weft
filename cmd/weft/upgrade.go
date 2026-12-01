@@ -151,6 +151,11 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if len(moduleList) > 0 && (!listsModule(moduleList, eventsPackage) || !listsModule(moduleList, storagePackage) || !listsModule(moduleList, livePackage)) {
 		fmt.Fprintln(stdout, "For files and live data (Weft 0.4.0), list events.Module(), storage.Module() and live.Module() in app/modules.go if you want them; see .weft/AGENTS.md.")
 	}
+	// Weft's lint rules came with 0.5.0. An app from before has no line for
+	// them, and upgrade changes no line it was not asked to: it says the one.
+	if pkg, err := os.ReadFile(filepath.Join(appDir, "package.json")); err == nil && !strings.Contains(string(pkg), `"@weft/eslint-plugin"`) {
+		fmt.Fprintln(stdout, `This app has no @weft/eslint-plugin, which weft check uses; add "@weft/eslint-plugin": "workspace:*" to devDependencies in package.json and run pnpm install.`)
+	}
 	if _, err := os.Stat(filepath.Join(appDir, "web", "session.ts")); err == nil {
 		fmt.Fprintln(stdout, "web/session.ts is kept: pages may now import useSession, requireSession and nextPath from @weft/ui, and once none imports ../session.ts, the file can go.")
 	}

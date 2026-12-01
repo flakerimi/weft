@@ -13,6 +13,7 @@ weft catalog    # the components; weft catalog <Name> for one, --find <word> to 
 weft unpack     # unpack .weft/ alone, as in a fresh clone before go test
 go test -tags dev ./...   # the Go tests
 pnpm test       # the web tests (test/*.test.ts, Node's test runner)
+pnpm lint       # Weft's lint rules over web/; each finding names what to use instead
 pnpm typecheck  # check the Vue files against the generated client
 ```
 

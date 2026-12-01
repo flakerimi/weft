@@ -822,6 +822,26 @@ func TestCreatedAppIsTheFrame(t *testing.T) {
 	if out, err := exec.Command("pnpm", "typecheck").CombinedOutput(); err != nil {
 		t.Errorf("pnpm typecheck in a created app: %v\n%s", err, out)
 	}
+	// It has Weft's lint rules, and starts with no finding; a raw <button>
+	// in a page is one, named with the component to use.
+	for _, f := range []string{"eslint.config.js", ".mcp.json"} {
+		if !exists(t, filepath.Join(app, f)) {
+			t.Errorf("weft create wrote no %s", f)
+		}
+	}
+	if out, err := exec.Command("pnpm", "lint").CombinedOutput(); err != nil {
+		t.Errorf("pnpm lint in a created app: %v\n%s", err, out)
+	}
+	raw := filepath.Join(app, "web", "pages", "raw.vue")
+	if err := os.WriteFile(raw, []byte("<template>\n  <button>Save</button>\n</template>\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("pnpm", "lint").CombinedOutput(); err == nil || !strings.Contains(string(out), "<button> is a raw control; use Weft's Button (weft catalog Button)") || !strings.Contains(string(out), "weft/no-raw-control") {
+		t.Errorf("pnpm lint with a raw <button> in a page: err %v\n%s", err, out)
+	}
+	if err := os.Remove(raw); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := exec.Command("go", "test", "-count=1", "-tags", "dev", "./...").CombinedOutput(); err != nil || !strings.Contains(string(out), "ok  \tmyapp/app/hello") {
 		t.Errorf("go test -tags dev ./... in a created app: %v\n%s", err, out)
 	}

@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.js"
   },
+  "bin": {
+    "weft-lint": "./bin/weft-lint.js"
+  },
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
