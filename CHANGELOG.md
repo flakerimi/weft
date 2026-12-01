@@ -8,10 +8,11 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## Unreleased
+## 0.0.31
 
 - `DonutChart`: a press on a part's name beside the ring marks the part and says it, and a pointer over the name marks it, as on its slice; the names are 44 px tall on touch. A slice too thin to press can now be chosen by touch.
 - Charts: the hidden table of a chart's data sits in a clipped box. A table is as wide as its text, so a long label widened the page past a phone's width, and a swipe moved it sideways.
+- `@weft/vite`: a code block is highlighted whole however slow the machine that builds the site. The highlighter gave a line up after half a second and left the rest of it uncoloured, so a build on a busy machine could ship code without its colours, and said nothing.
 
 ## 0.0.30
 
