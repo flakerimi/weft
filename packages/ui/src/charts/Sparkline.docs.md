@@ -27,4 +27,4 @@ Give it the array a timer or a live stream grows and it redraws in place.
 `useLiveSeries` is not in `@weft/ui` yet (it comes with live data, phase
 W6: see Coming next); the live example adds a value on a timer instead.
 Nothing is animated but the tooltip's move, which stands still under
-reduced motion. With no values it says "No data" (`labels.empty`).
+reduced motion. With no values it says "No data" (`labels.empty`). A point is said when the keys or a press move to it, not as live data slides; `labels.keys` is the hint that the arrow keys move between points.

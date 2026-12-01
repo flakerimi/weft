@@ -32,6 +32,13 @@ describe('LineChart', () => {
     expect(svg().getAttribute('tabindex')).toBe('0')
   })
 
+  it('tells a screen reader that the arrow keys move between points (M7)', async () => {
+    await chart()
+    const hint = document.getElementById(svg().getAttribute('aria-describedby')!)!
+    expect(hint.textContent).toBe('Use the arrow keys to move between points.')
+    expect(hint.classList.contains('weft-visually-hidden')).toBe(true)
+  })
+
   it('carries a hidden table of its data: a row per month, a column per series', async () => {
     await chart()
     const table = $('table.weft-visually-hidden')

@@ -26,9 +26,15 @@ export interface ChartLabels {
   empty: string
   /** A Sparkline's value by its place, said before it: "3 of 12". */
   point: (place: number, count: number) => string
+  /** How to read the chart with the keys, said after its name. */
+  keys: string
 }
 
-export const CHART_LABELS: ChartLabels = { empty: 'No data', point: (place, count) => `${place} of ${count}` }
+export const CHART_LABELS: ChartLabels = {
+  empty: 'No data',
+  point: (place, count) => `${place} of ${count}`,
+  keys: 'Use the arrow keys to move between points.',
+}
 
 /** The colours a chart draws its series in, --weft-chart-1 to -6; a seventh series takes the first again. */
 export const seriesColor = (i: number) => (i % 6) + 1
@@ -165,11 +171,14 @@ const numberFormat = (locale: string, compact = false) =>
 
 /**
  * The text of an x: as `format` says, else a Date as its day in UTC ("Nov
- * 30", the same on the server and in any browser), a number for the locale,
- * a category as it is.
+ * 30", the same on the server and in any browser), or as its hour and minute
+ * in UTC when its times are under a day apart and span under two days
+ * (`intraday`), where every tick of one day would read the same; a number for the locale, a category as it
+ * is.
  */
-export function xText(x: ChartX, locale: string, format?: (x: ChartX) => string): string {
+export function xText(x: ChartX, locale: string, format?: (x: ChartX) => string, intraday = false): string {
   if (format) return format(x)
+  if (x instanceof Date && intraday) return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(x)
   if (x instanceof Date) return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(x)
   return typeof x === 'number' ? numberFormat(locale).format(x) : x
 }
@@ -257,7 +266,12 @@ export function cartesian(series: ChartSeries[], opts: CartesianOptions): Cartes
   const zero = y(Math.min(Math.max(0, lo), hi))
   const compact = numberFormat(opts.locale, true)
 
-  const xs = keys.map((x) => xText(x, opts.locale, opts.xFormat))
+  // Hours, for times under a day apart that span under two days: a point a
+  // day keeps its day, and longer spans would repeat their hours.
+  const times = ids as number[]
+  const intraday =
+    kind === 'time' && n > 1 && times[n - 1]! - times[0]! < 2 * 86_400_000 && times.some((v, k) => k > 0 && v - times[k - 1]! < 86_400_000)
+  const xs = keys.map((x) => xText(x, opts.locale, opts.xFormat, intraday))
   const picked = pickTicks(n, 7)
   return {
     keys,

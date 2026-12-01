@@ -9,6 +9,7 @@
 import { computed, useTemplateRef } from 'vue'
 import { useWeft } from '../adaptive/context.ts'
 import { useWidth } from '../adaptive/useWidth.ts'
+import { useId } from '../headless/useId.ts'
 import { areaPath, CHART_LABELS, linePath, pointPath, useChartCursor, yText, type ChartLabels } from './chart.ts'
 // The chart colours, --weft-chart-1 to -6, which the theme every page inlines
 // leaves out: the page build and the dev server read this as the site's theme's.
@@ -56,13 +57,14 @@ const tip = computed(() => {
   const i = active.value === null ? undefined : drawn.value[active.value]
   return i === undefined ? null : { k: i, at: at.value[i]!, top: tops.value[i]! }
 })
+const hintId = useId()
 const saying = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, props.values.length)}: ${texts.value[tip.value.k]}` : ''))
 </script>
 
 <template>
   <div ref="root" class="weft-chart weft-sparkline" :data-width="width" :data-weft-w="widthId">
     <div class="weft-chart__plot" @pointermove="point" @pointerdown="point" @pointerleave="leave" @pointercancel="clear">
-      <svg class="weft-chart__svg" role="img" :aria-label="label" tabindex="0" viewBox="0 0 100 100" preserveAspectRatio="none" @keydown="onKey" @blur="clear">
+      <svg class="weft-chart__svg" role="img" :aria-label="label" :aria-describedby="drawn.length ? hintId : undefined" tabindex="0" viewBox="0 0 100 100" preserveAspectRatio="none" @keydown="onKey" @blur="clear">
         <path v-if="fill" class="weft-chart__area" data-series="1" :d="fill" />
         <path v-if="line" class="weft-chart__line" data-series="1" :d="line" />
         <path v-if="dots" class="weft-chart__point" data-series="1" :d="dots" />
@@ -79,6 +81,7 @@ const saying = computed(() => (tip.value ? `${t.value.point(tip.value.k + 1, pro
         <tr v-for="(text, k) in texts" :key="k"><th scope="row">{{ k + 1 }}</th><td>{{ text }}</td></tr>
       </tbody>
     </table>
+    <p v-if="drawn.length" :id="hintId" class="weft-visually-hidden">{{ t.keys }}</p>
     <p class="weft-chart__said weft-visually-hidden" aria-live="polite">{{ said }}</p>
   </div>
 </template>

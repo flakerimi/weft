@@ -126,6 +126,17 @@ describe('cartesian', () => {
     expect(t.rows.map((r) => r.x)).toEqual(['Nov 1', 'Nov 2', 'Nov 3'])
   })
 
+  it('labels dates within two days by their hour, and longer spans by their day (M2)', () => {
+    const at = (iso: string) => new Date(iso)
+    const day = cartesian(
+      [{ name: 'A', points: [{ x: at('2026-11-30T22:00:00Z'), y: 1 }, { x: at('2026-11-30T23:00:00Z'), y: 2 }, { x: at('2026-12-01T00:30:00Z'), y: 3 }] }],
+      { locale: 'en-US' },
+    )
+    expect(day.rows.map((r) => r.x)).toEqual(['10:00 PM', '11:00 PM', '12:30 AM'])
+    const week = cartesian([{ name: 'A', points: [{ x: at('2026-11-28T00:00:00Z'), y: 1 }, { x: at('2026-12-01T00:00:00Z'), y: 2 }] }], { locale: 'en-US' })
+    expect(week.rows.map((r) => r.x)).toEqual(['Nov 28', 'Dec 1'])
+  })
+
   it('writes the table each chart carries: a row per x, a column per series, in the formats given', () => {
     const m = cartesian(sales, { locale: 'en-US', yFormat: (y) => `€${y}`, xFormat: (x) => `${String(x)} 2026` })
     expect(m.columns).toEqual(['Online', 'Store'])

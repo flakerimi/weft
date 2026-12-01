@@ -12,13 +12,14 @@
 // labels when narrow).
 import { computed, useTemplateRef } from 'vue'
 import { useWidth } from '../../adaptive/useWidth.ts'
+import { useId } from '../../headless/useId.ts'
 import { CHART_LABELS, seriesColor as colour, useChartCursor, type Cartesian, type ChartLabels } from '../chart.ts'
 
 const props = defineProps<{
   label: string
   model: Cartesian
   /** What the chart draws in the plot: each mark's path, its colour (1 to 6), and whether it is a line, an area, or the dots of points a line cannot reach. */
-  marks: { key: string; kind: 'line' | 'area' | 'point'; series: number; d: string }[]
+  marks: { key: string; kind: 'line' | 'area' | 'point' | 'halo'; series: number; d: string }[]
   labels?: Partial<ChartLabels>
 }>()
 
@@ -29,8 +30,21 @@ const t = computed<ChartLabels>(() => ({ ...CHART_LABELS, ...props.labels }))
 const pct = (n: number) => `${Math.round(n * 100) / 100}%`
 
 const grid = computed(() => props.model.yTicks.map((tick) => `M0 ${Math.round(tick.at * 100) / 100}H100`).join(''))
-/** The marks with something to draw: a series with no points has none. */
-const drawn = computed(() => props.marks.filter((m) => m.d))
+/**
+ * The marks with something to draw: a series with no points has none. Over
+ * areas, each line is drawn on a halo in the ground's colour, so that it
+ * reads against another series' fill as it does against the ground.
+ */
+const drawn = computed(() => {
+  const marks = props.marks.filter((m) => m.d)
+  if (!marks.some((m) => m.kind === 'area')) return marks
+  return marks.flatMap((m) => (m.kind === 'line' ? [{ ...m, key: `h${m.key}`, kind: 'halo' as const }, m] : [m]))
+})
+const hintId = useId()
+// Six colours: a seventh series takes the first again, which the docs say to avoid.
+if (import.meta.env.DEV && props.model.columns.length > 6) {
+  console.warn(`A chart was given ${props.model.columns.length} series and has six colours, so some share one; fold the smallest into one series, such as "Other".`)
+}
 const yLabels = computed(() => props.model.yTicks.map((tick) => tick.text).reverse())
 
 /** The x the tooltip is at, by its place in the model's keys, and what moves it. */
@@ -64,6 +78,7 @@ const saying = computed(() => (tip.value ? `${tip.value.x}: ${tip.value.items.ma
           class="weft-chart__svg"
           role="img"
           :aria-label="label"
+          :aria-describedby="model.empty ? undefined : hintId"
           tabindex="0"
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
@@ -101,6 +116,7 @@ const saying = computed(() => (tip.value ? `${tip.value.x}: ${tip.value.items.ma
         </tr>
       </tbody>
     </table>
+    <p v-if="!model.empty" :id="hintId" class="weft-visually-hidden">{{ t.keys }}</p>
     <p class="weft-chart__said weft-visually-hidden" aria-live="polite">{{ said }}</p>
   </div>
 </template>

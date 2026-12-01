@@ -52,6 +52,15 @@ describe('AreaChart', () => {
     expect(d('path.weft-chart__line')[1]).toMatch(/^M0 [\d.]+L33\.33 [\d.]+M100 [\d.]+$/)
   })
 
+  it('draws each line over a halo in the colour of the ground, so it reads over the fill of another series (M3)', async () => {
+    await chart()
+    const paths = Array.from(document.querySelectorAll('svg.weft-chart__svg path'))
+    const kinds = paths.map((p) => p.getAttribute('class')).filter((k) => k !== 'weft-chart__grid' && k !== 'weft-chart__point')
+    // Both areas, then for each series its halo and its line.
+    expect(kinds).toEqual(['weft-chart__area', 'weft-chart__area', 'weft-chart__halo', 'weft-chart__line', 'weft-chart__halo', 'weft-chart__line'])
+    expect(d('path.weft-chart__halo')).toEqual(d('path.weft-chart__line'))
+  })
+
   it('overlaps the series unless stacked: each from zero', async () => {
     await chart()
     // 0 to 60 in twenties.

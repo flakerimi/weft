@@ -36,4 +36,4 @@ grows, and it redraws without remounting, its tooltip kept on its x.
 live example stands in for it with a timer that adds a point, in the
 `{ t, v }` shape its `points` will have. The tooltip moves under the
 theme's control duration, and stands still under reduced motion; nothing
-else is animated. With no points it says "No data" (`labels.empty`).
+else is animated. With no points it says "No data" (`labels.empty`). A point is said when the keys or a press move to it, not as live data slides; `labels.keys` is the hint that the arrow keys move between points. Categories keep each series' own order; dates under a day apart that span under two days are labelled by their hour in UTC, else by their day.

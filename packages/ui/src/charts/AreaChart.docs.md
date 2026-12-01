@@ -32,4 +32,4 @@ redraws without remounting. `useLiveSeries` is not in `@weft/ui` yet (it
 comes with live data, phase W6: see Coming next); the live example adds a
 point on a timer instead, in the `{ t, v }` shape its `points` will have.
 Nothing is animated but the tooltip's move, which stands still under
-reduced motion. With no points it says "No data" (`labels.empty`).
+reduced motion. With no points it says "No data" (`labels.empty`). A series with no value at an x has a gap there, stacked or not, and each line is drawn on a halo in the ground's colour, so it reads over another series' fill.
