@@ -1,5 +1,5 @@
 // Command site-src serves weft.base.al: the pages Weft builds from this folder,
-// embedded in the Go binary, and the installer and every release from a
+// embedded in the Go binary, and the installer and the latest release from a
 // folder on disk, $WEFT_RELEASES_DIR (in the image, /data/releases), so the
 // binary does not grow with each release.
 //
@@ -15,6 +15,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
 
 	"github.com/flakerimi/weft"
 	"github.com/flakerimi/weft/warp"
@@ -63,13 +64,40 @@ func releaseFiles(dir string) (fs.FS, error) {
 	return files, nil
 }
 
-// handler serves the embedded pages, and /install, /install.ps1 and /releases/ from releases.
+// handler serves the embedded pages, and /install, /install.ps1 and /releases/ from releases;
+// a file of a release that folder does not have is sent to GitHub (olderReleases).
 func handler(releases fs.FS) http.Handler {
 	dist, err := fs.Sub(siteDist, "dist")
 	if err != nil {
 		panic(err)
 	}
-	return warp.Serve(dist, http.HandlerFunc(demoAPI), warp.WithFiles("/", releases))
+	return olderReleases(releases, warp.Serve(dist, http.HandlerFunc(demoAPI), warp.WithFiles("/", releases)))
+}
+
+// releaseFile is the path of one file of one release: /releases/<version>/<file>,
+// the version as scripts/version.sh takes one.
+var releaseFile = regexp.MustCompile(`^/releases/([0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.]+)?)/([A-Za-z0-9][A-Za-z0-9._-]*)$`)
+
+// olderReleases sends a read of a file of a release the site does not have
+// to that version's GitHub Release, which holds the same archives and
+// SHA256SUMS: the site has one release, the latest, and WEFT_VERSION or
+// `weft update <version>` asks for another. Only a path that is a version and
+// one file name is sent on, so the address is made of nothing else. It is
+// not to be cached: a rollback makes an older version the one the site has.
+func olderReleases(releases fs.FS, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := releaseFile.FindStringSubmatch(r.URL.Path)
+		if m == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if _, err := fs.Stat(releases, "releases/"+m[1]); err == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "https://github.com/flakerimi/weft/releases/download/v"+m[1]+"/"+m[2], http.StatusFound)
+	})
 }
 
 // demoMe is who the gallery's examples see signed in: a demo viewer who may

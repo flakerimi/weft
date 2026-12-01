@@ -47,7 +47,7 @@ Replaces the running `weft` with another release from `weft.base.al`.
 | Flag | What it does |
 | --- | --- |
 | `--check` | Only says whether the latest release differs from yours, and changes nothing. After a rollback of the site the latest may be older than yours. |
-| `--version X` | Installs release `X` instead of the latest, older ones included (on Windows, from 0.0.21 on) |
+| `--version X` | Installs release `X` instead of the latest, older ones from 0.0.12 on included (on Windows, from 0.0.21 on) |
 
 It downloads your platform's archive and `SHA256SUMS`, checks one against the other, and renames the new binary into place (through a symlink to the real file), the old one whole until then. It says `weft X is up to date.` or `Updated weft X → Y.`; a failure is one sentence (exit 1), an unknown flag exits 2, and a development build says to run the installer. `WEFT_BASE` is where the releases are (default `https://weft.base.al`).
 

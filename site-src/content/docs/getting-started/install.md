@@ -40,15 +40,17 @@ Set these in the environment before running the installer to change what it does
 | `WEFT_VERSION` | Which release to install | the latest |
 | `WEFT_BASE` | Where the releases are | `https://weft.base.al` |
 
-For example, to install release 0.0.2 into `~/bin` on macOS or Linux, or a specific release (from 0.0.21 on) on Windows:
+For example, to install release 0.0.27 into `~/bin` on macOS or Linux, or a specific release (from 0.0.21 on) on Windows:
 
 ```sh
-curl -fsSL https://weft.base.al/install | WEFT_VERSION=0.0.2 WEFT_BIN_DIR="$HOME/bin" sh
+curl -fsSL https://weft.base.al/install | WEFT_VERSION=0.0.27 WEFT_BIN_DIR="$HOME/bin" sh
 ```
 
 ```powershell
 $env:WEFT_VERSION = '<version>'; irm https://weft.base.al/install.ps1 | iex
 ```
+
+weft.base.al holds the latest release. A request there for an older one, from 0.0.12 on, is sent to that version's [GitHub Release](https://github.com/flakerimi/weft/releases), which has the same archives and checksums; a release before 0.0.12 can no longer be installed.
 
 ### Update
 
