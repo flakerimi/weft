@@ -12,10 +12,11 @@ describe('the rules over the repository\'s apps', () => {
       const cwd = fileURLToPath(new URL(`../../../${app}`, import.meta.url))
       const eslint = new ESLint({ cwd, overrideConfigFile: true, overrideConfig: plugin.configs.recommended })
       const results = await eslint.lintFiles(['web'])
+      const slash = (/** @type {string} */ p) => p.replace(/\\/g, '/')
       // It read the app's files: more than a handful, pages among them.
       expect(results.length).toBeGreaterThan(5)
-      expect(results.some((r) => r.filePath.includes('/web/pages/'))).toBe(true)
-      const findings = results.flatMap((r) => r.messages.map((m) => `${r.filePath.slice(cwd.length + 1)}:${m.line}:${m.column}: ${m.message} (${m.ruleId})`))
+      expect(results.some((r) => slash(r.filePath).includes('/web/pages/'))).toBe(true)
+      const findings = results.flatMap((r) => r.messages.map((m) => `${slash(r.filePath).slice(cwd.length + 1)}:${m.line}:${m.column}: ${m.message} (${m.ruleId})`))
       expect(findings).toEqual([])
     })
   }

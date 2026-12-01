@@ -67,6 +67,8 @@ With paths, files or folders inside the app, it runs the lint rules over those a
 | 1 | at least one error was found |
 | 2 | it could not check: not in an app, a path refused, or no lint rules |
 
+It installs and unpacks nothing: where the app's packages are not installed it says to run `pnpm install` (after `weft unpack`, in a clone that has no `.weft/`) and exits 2.
+
 A check whose tool is missing is skipped, with a sentence on standard error (and in `skipped`): the type check before `weft gen` has written `web/.weft-types/api.ts`, or `go vet` with no `go` on `PATH`.
 
 An app made before Weft had the rules is told the line to add:

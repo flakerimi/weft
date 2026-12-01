@@ -21,7 +21,8 @@ try {
   const cwd = process.cwd()
   const paths = process.argv.slice(2)
   const own = CONFIGS.some((name) => existsSync(join(cwd, name)))
-  const eslint = new ESLint(own ? { cwd } : { cwd, overrideConfigFile: true, overrideConfig: plugin.configs.recommended })
+  const base = { cwd, warnIgnored: false, errorOnUnmatchedPattern: false }
+  const eslint = new ESLint(own ? base : { ...base, overrideConfigFile: true, overrideConfig: plugin.configs.recommended })
   const results = await eslint.lintFiles(paths.length ? paths : ['web'])
   process.stdout.write(JSON.stringify(results.map((r) => ({
     filePath: r.filePath,

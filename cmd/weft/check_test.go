@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -117,10 +118,18 @@ func TestCheckPaths(t *testing.T) {
 		}
 	}
 	refused(filepath.Join("web", "nothing.vue"), filepath.Join("web", "nothing.vue")+" does not exist")
+	refused("", "an empty path cannot be checked; give a path under "+app)
 	refused("..", ".. is outside this app; give a path under "+app)
 	outside := filepath.Join(root, "outside", "secret.vue")
 	refused(outside, outside+" is outside this app; give a path under "+app)
+	outsideMissing := filepath.Join("..", "does-not-exist-outside")
+	refused(outsideMissing, outsideMissing+" is outside this app; give a path under "+app)
 	refused(filepath.Join("web", "..", "..", "outside"), filepath.Join("web", "..", "..", "outside")+" is outside this app; give a path under "+app)
+	// A relative appDir still accepts an absolute path inside it.
+	t.Chdir(app)
+	if got, err := checkPaths(".", []string{filepath.Join(app, "web", "pages", "index.vue")}); err != nil || !reflect.DeepEqual(got, []string{"web/pages/index.vue"}) {
+		t.Errorf("relative appDir with absolute path: got %v, err %v", got, err)
+	}
 	if runtime.GOOS != "windows" {
 		// A link that leads out of the app is outside it.
 		link := filepath.Join(app, "web", "pages", "link.vue")
@@ -145,6 +154,31 @@ func TestCheckRefuses(t *testing.T) {
 	code, out, _ = runCmd("check", "--help")
 	if code != 0 || out != "Usage is weft check [--json] [path...].\n" {
 		t.Errorf("--help: exit %d, stdout %q", code, out)
+	}
+
+	// A fresh clone (no node_modules, no .weft) or an app without the plugin:
+	// weft check exits 2 with one sentence and changes nothing, even with no
+	// go or pnpm on PATH.
+	app := t.TempDir()
+	t.Chdir(app)
+	t.Setenv("PATH", t.TempDir())
+	if err := os.WriteFile(filepath.Join(app, "package.json"), []byte(`{"name":"old","weft":{"version":"0.4.0"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = runCmd("check")
+	if code != 2 || out != "" || errs != `weft check: this app has no @weft/eslint-plugin; add "@weft/eslint-plugin": "workspace:*" to devDependencies in package.json and run pnpm install.`+"\n" {
+		t.Errorf("app without plugin: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if err := os.WriteFile(filepath.Join(app, "package.json"), []byte(`{"name":"fresh","weft":{"version":"0.5.0"},"devDependencies":{"@weft/eslint-plugin":"workspace:*"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = runCmd("check")
+	// A clone has no .weft either: weft unpack comes before pnpm install.
+	if code != 2 || out != "" || errs != "weft check: Weft is not unpacked in this app; run weft unpack, then pnpm install.\n" {
+		t.Errorf("fresh clone: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(app, ".weft")); err == nil {
+		t.Error("weft check created .weft in a fresh clone")
 	}
 }
 
@@ -210,9 +244,36 @@ func TestCheckInApp(t *testing.T) {
 	if code != 0 || out != "weft check: no findings.\n" {
 		t.Errorf("a folder with nothing wrong: exit %d, stdout %q", code, out)
 	}
+	code, out, _ = runCmd("check", "main.go")
+	if code != 0 || out != "weft check: no findings.\n" {
+		t.Errorf("a non-linted file: exit %d, stdout %q", code, out)
+	}
+	code, out, _ = runCmd("check", filepath.Join("web", ".weft-types"))
+	if code != 0 || out != "weft check: no findings.\n" {
+		t.Errorf("an ignored folder: exit %d, stdout %q", code, out)
+	}
+	code, out, errs = runCmd("check", "")
+	if code != 2 || out != "" || errs != "weft check: an empty path cannot be checked; give a path under "+app+".\n" {
+		t.Errorf("an empty path: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
 	code, out, errs = runCmd("check", "..")
 	if code != 2 || out != "" || errs != "weft check: "+filepath.Dir(app)+" is outside this app; give a path under "+app+".\n" {
 		t.Errorf("a path outside: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+
+	// Without go or pnpm on PATH, weft check still lints and type-checks, and skips go vet with one sentence.
+	if runtime.GOOS != "windows" {
+		if nodePath, err := exec.LookPath("node"); err == nil {
+			onlyNode := t.TempDir()
+			if err := os.Symlink(nodePath, filepath.Join(onlyNode, "node")); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", onlyNode)
+			code, out, errs = runCmd("check")
+			if code != 1 || !strings.Contains(errs, "weft check: go vet was skipped, since go is not on PATH; install Go 1.26 or later from https://go.dev/dl.\n") || strings.Contains(out, "(go vet)") || !strings.Contains(out, "(weft/no-raw-control)") || !strings.Contains(out, "(typescript)") {
+				t.Errorf("without go on PATH: exit %d, stdout %q, stderr %q", code, out, errs)
+			}
+		}
 	}
 
 	// check, as weft mcp calls it, takes paths relative to the app.
@@ -221,7 +282,7 @@ func TestCheckInApp(t *testing.T) {
 		t.Errorf("check with a relative path: %+v, err %v", r, err)
 	}
 
-	// An app from before the lint rules: the one line to add.
+	// An app from before the lint rules: the one line to add (through the CLI too).
 	pkg := readFile(t, "package.json")
 	stripped := strings.Replace(pkg, "    \"@weft/eslint-plugin\": \"workspace:*\",\n", "", 1)
 	if stripped == pkg {
@@ -231,13 +292,50 @@ func TestCheckInApp(t *testing.T) {
 	if err := os.Rename(filepath.Join(app, "node_modules", "@weft", "eslint-plugin"), filepath.Join(app, "node_modules", "@weft", "eslint-plugin-away")); err != nil {
 		t.Fatal(err)
 	}
-	_, err = check(context.Background(), app, nil)
-	if _, ok := err.(checkRefused); !ok || err.Error() != `this app has no @weft/eslint-plugin; add "@weft/eslint-plugin": "workspace:*" to devDependencies in package.json and run pnpm install` {
-		t.Errorf("without the plugin: err %v", err)
+	code, out, errs = runCmd("check")
+	if code != 2 || out != "" || errs != `weft check: this app has no @weft/eslint-plugin; add "@weft/eslint-plugin": "workspace:*" to devDependencies in package.json and run pnpm install.`+"\n" {
+		t.Errorf("without the plugin: exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 	write("package.json", pkg)
-	_, err = check(context.Background(), app, nil)
-	if _, ok := err.(checkRefused); !ok || err.Error() != "the app's packages are not installed; run pnpm install" {
-		t.Errorf("with the plugin listed and not installed: err %v", err)
+	code, out, errs = runCmd("check")
+	if code != 2 || out != "" || errs != "weft check: the app's packages are not installed; run pnpm install.\n" {
+		t.Errorf("with the plugin listed and not installed: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
+// weft check looks and changes nothing: in an app made without installing,
+// it installs and unpacks nothing, and says in one sentence what to run.
+func TestCheckInstallsNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("stages the bundle")
+	}
+	inTempDir(t, "work")
+	if code, _, errs := create(t, "fresh", "--no-install"); code != 0 {
+		t.Fatalf("weft create --no-install: exit %d: %s", code, errs)
+	}
+	app, err := filepath.Abs("fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(app)
+	for _, args := range [][]string{{"check"}, {"check", "--json"}, {"check", "web"}} {
+		code, out, errs := runCmd(args...)
+		if code != 2 || out != "" || errs != "weft check: the app's packages are not installed; run pnpm install.\n" {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, errs)
+		}
+	}
+	if exists(t, filepath.Join(app, "node_modules")) {
+		t.Error("weft check installed the app's packages")
+	}
+	// A clone, which has no .weft either: weft unpack comes first.
+	if err := os.Rename(filepath.Join(app, ".weft"), filepath.Join(filepath.Dir(app), "weft-away")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCmd("check")
+	if code != 2 || out != "" || errs != "weft check: Weft is not unpacked in this app; run weft unpack, then pnpm install.\n" {
+		t.Errorf("without .weft: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if exists(t, filepath.Join(app, ".weft")) || exists(t, filepath.Join(app, "node_modules")) {
+		t.Error("weft check unpacked Weft or installed the app's packages")
 	}
 }

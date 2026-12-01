@@ -112,14 +112,14 @@ func checkCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "weft check: %s\n", errNoApp)
 		return 2
 	}
-	// What ensure prints (an install's progress) is not the report.
-	if _, err := ensure(appDir, stderr, stderr); err != nil {
-		fail(stderr, "check", err)
-		return 2
-	}
 	// A path is given as the shell has it, from the folder the command runs in.
+	// An empty string stays empty so checkPaths refuses it instead of checking the whole app.
 	paths := make([]string, 0, fl.NArg())
 	for _, p := range fl.Args() {
+		if strings.TrimSpace(p) == "" {
+			paths = append(paths, p)
+			continue
+		}
 		abs, err := filepath.Abs(p)
 		if err != nil {
 			fail(stderr, "check", err)
@@ -167,6 +167,10 @@ func check(ctx context.Context, appDir string, paths []string) (checkReport, err
 		if pkg, _ := os.ReadFile(filepath.Join(appDir, "package.json")); !bytes.Contains(pkg, []byte(`"@weft/eslint-plugin"`)) {
 			return report, checkRefused{`this app has no @weft/eslint-plugin; add "@weft/eslint-plugin": "workspace:*" to devDependencies in package.json and run pnpm install`}
 		}
+		// A clone has no .weft either, and pnpm install needs its packages.
+		if _, err := os.Stat(filepath.Join(appDir, ".weft", "packages")); err != nil {
+			return report, checkRefused{"Weft is not unpacked in this app; run weft unpack, then pnpm install"}
+		}
 		return report, checkRefused{"the app's packages are not installed; run pnpm install"}
 	}
 	out, errOut, err := runTool(ctx, appDir, "node", append([]string{lint}, rel...)...)
@@ -207,20 +211,31 @@ func check(ctx context.Context, appDir string, paths []string) (checkReport, err
 }
 
 // checkPaths is each path as weft-lint takes it, relative to the app with /,
-// after refusing one that does not exist or is not inside the app, by where
-// it really is: a link out of the app is outside it.
+// after refusing one that is empty, does not exist, or is not inside the
+// app, by where it really is: a link out of the app is outside it.
 func checkPaths(appDir string, paths []string) ([]string, error) {
-	root, err := filepath.EvalSymlinks(appDir)
+	absApp, err := filepath.Abs(appDir)
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.EvalSymlinks(absApp)
 	if err != nil {
 		return nil, err
 	}
 	rel := make([]string, 0, len(paths))
 	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			return nil, checkRefused{fmt.Sprintf("an empty path cannot be checked; give a path under %s", appDir)}
+		}
 		abs := p
 		if !filepath.IsAbs(abs) {
-			abs = filepath.Join(appDir, p)
+			abs = filepath.Join(absApp, p)
 		}
-		real, err := filepath.EvalSymlinks(abs)
+		clean := filepath.Clean(abs)
+		if !withinDir(absApp, clean) && !withinDir(root, clean) {
+			return nil, checkRefused{fmt.Sprintf("%s is outside this app; give a path under %s", p, appDir)}
+		}
+		real, err := filepath.EvalSymlinks(clean)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, checkRefused{fmt.Sprintf("%s does not exist", p)}
 		}
@@ -228,12 +243,21 @@ func checkPaths(appDir string, paths []string) ([]string, error) {
 			return nil, checkRefused{fmt.Sprintf("%s cannot be read (%v)", p, err)}
 		}
 		r, err := filepath.Rel(root, real)
-		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) || filepath.IsAbs(r) {
+		if err != nil || !relInside(r) {
 			return nil, checkRefused{fmt.Sprintf("%s is outside this app; give a path under %s", p, appDir)}
 		}
 		rel = append(rel, filepath.ToSlash(r))
 	}
 	return rel, nil
+}
+
+func withinDir(base, target string) bool {
+	r, err := filepath.Rel(base, target)
+	return err == nil && relInside(r)
+}
+
+func relInside(r string) bool {
+	return r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r)
 }
 
 // runTool runs a tool in the app's folder and returns what it wrote.

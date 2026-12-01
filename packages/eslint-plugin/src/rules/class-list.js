@@ -15,7 +15,7 @@ export default {
     schema: [],
   },
   create(context) {
-    if (!fileOf(context).includes('/web/pages/')) return {}
+    if (!/(?:^|\/)web\/pages\//.test(fileOf(context))) return {}
     return visitors(context, {
       VAttribute(node) {
         if (node.directive || node.key.name !== 'class' || !node.value) return

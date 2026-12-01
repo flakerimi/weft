@@ -10,8 +10,11 @@ const raw = (/** @type {string} */ el, /** @type {string} */ component) => `<${e
 t.run('weft/no-raw-control', plugin.rules['no-raw-control'], {
   valid: [
     vue('<template><Button>Save</Button></template>'),
-    // Nothing of Weft's takes a hidden input's place.
+    // Nothing of Weft's takes a hidden input's place, in any case.
     vue('<template><input type="hidden" name="next" value="/"></template>'),
+    vue('<template><input type="HIDDEN" name="next" value="/"></template>'),
+    // A component named like an Object.prototype method is not a raw control.
+    vue('<template><toString /><constructor /></template>'),
     // Text and comments are not elements.
     vue('<template><p>Write &lt;button&gt; never.</p><!-- <button>x</button> --></template>'),
     vue('<script setup vapor lang="ts">const tag = "<button>"</script><template><p>{{ tag }}</p></template>'),
@@ -28,6 +31,8 @@ t.run('weft/no-raw-control', plugin.rules['no-raw-control'], {
     { ...vue('<template><input v-model="v"></template>'), errors: [{ message: raw('input', 'Input') }] },
     { ...vue('<template><input type="text" v-model="v"></template>'), errors: [{ message: raw('input', 'Input') }] },
     { ...vue('<template><input type="checkbox" v-model="on"></template>'), errors: [{ message: raw('input', 'Checkbox') }] },
+    { ...vue('<template><input type="CHECKBOX" v-model="on"></template>'), errors: [{ message: raw('input', 'Checkbox') }] },
+    { ...vue('<template><input type="toString"></template>'), errors: [{ message: raw('input', 'Input') }] },
     { ...vue('<template><input type="radio" name="a"></template>'), errors: [{ message: raw('input', 'RadioGroup') }] },
     { ...vue('<template><input type="number"></template>'), errors: [{ message: raw('input', 'InputNumber') }] },
     { ...vue('<template><input type="file"></template>'), errors: [{ message: raw('input', 'FileUpload') }] },
@@ -118,14 +123,16 @@ t.run('weft/no-api-fetch', plugin.rules['no-api-fetch'], {
     ts("import { api } from './.weft-types/api'\nconst list = await api.products.list()"),
     ts("const res = await fetch('https://example.com/data.json')"),
     ts("const res = await fetch('/content/posts.json')"),
-    // Only a path that is /api, or under it.
+    // Only a path that is /api, or under it, and only the browser's fetch.
     ts("const res = await fetch('/apiary')"),
     ts('const res = await fetch(url)'),
+    ts("const res = await client.fetch('/api/products')"),
   ],
   invalid: [
     { ...ts("const res = await fetch('/api/products')"), errors: [{ message: fetched('/api/products') }] },
     { ...ts('const res = await fetch(`/api/products/${id}`)'), errors: [{ message: fetched('/api/products/…') }] },
     { ...ts("const res = await window.fetch('/api')"), errors: [{ message: fetched('/api') }] },
+    { ...ts("const res = await globalThis.fetch('/api/items')"), errors: [{ message: fetched('/api/items') }] },
     { ...ts("const res = await fetch('/api/auth/me', { credentials: 'include' })"), errors: [{ message: fetched('/api/auth/me') }] },
     { ...vue("<script setup vapor lang=\"ts\">const r = fetch('/api/x?y=1')</script><template><p /></template>"), errors: [{ message: fetched('/api/x?y=1') }] },
   ],
@@ -143,6 +150,7 @@ t.run('weft/class-list', plugin.rules['class-list'], {
   ],
   invalid: [
     { ...page('<template><div class="a b c d e f g h i">nine</div></template>'), errors: [{ message: classes(9) }] },
+    { code: '<template><div class="a b c d e f g h i">nine</div></template>', filename: 'web/pages/index.vue', errors: [{ message: classes(9) }] },
     { ...page('<template><div class="  a b c\n d e f g h i j  ">ten</div></template>'), errors: [{ message: classes(10) }] },
   ],
 })

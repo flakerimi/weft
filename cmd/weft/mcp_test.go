@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func mcpRun(t *testing.T, s *mcpServer, lines ...string) []mcpAnswer {
 	if s == nil {
 		s = &mcpServer{check: check}
 	}
-	s.out, s.running = &out, map[string]context.CancelFunc{}
+	s.out = &out
 	if err := s.serve(strings.NewReader(strings.Join(lines, "\n") + "\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,9 @@ func TestMCPModern(t *testing.T) {
 		}
 	}
 	d := answers[0].Result
-	if v, _ := d["supportedVersions"].([]any); len(v) != 1 || v[0] != "2026-07-28" {
+	// Every revision it answers, newest first: the one served request by
+	// request, then the ones answered to an initialize.
+	if v, _ := d["supportedVersions"].([]any); !reflect.DeepEqual(v, []any{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}) {
 		t.Errorf("supportedVersions %v", d["supportedVersions"])
 	}
 	if caps, _ := d["capabilities"].(map[string]any); caps["tools"] == nil || len(caps) != 1 {
@@ -181,7 +184,7 @@ func TestMCPVersions(t *testing.T) {
 		if e == nil || e.Code != -32022 || e.Message != "Unsupported protocol version" {
 			t.Fatalf("answer %d: %+v", i, e)
 		}
-		if supported, _ := e.Data["supported"].([]any); len(supported) != 1 || supported[0] != "2026-07-28" || e.Data["requested"] == "" {
+		if supported, _ := e.Data["supported"].([]any); !reflect.DeepEqual(supported, []any{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}) || e.Data["requested"] == "" {
 			t.Errorf("answer %d: data %v", i, e.Data)
 		}
 	}
@@ -313,6 +316,19 @@ func TestMCPHostileInput(t *testing.T) {
 	if a := byID[`"r0"`]; a.Error != nil || a.Result["resultType"] != "complete" {
 		t.Error("a request whose line ends CRLF was not answered as one")
 	}
+
+	// catalog_list's find words are searched as words, never parsed as CLI flags.
+	flagAnswers := mcpRun(t, nil,
+		modern(1, "tools/call", `"name":"catalog_list","arguments":{"find":"--help"}`),
+		modern(2, "tools/call", `"name":"catalog_list","arguments":{"find":"--json button"}`),
+		modern(3, "tools/call", `"name":"catalog_list","arguments":{"find":"-foo"}`),
+	)
+	for i, wantFind := range []string{"--help", "--json button", "-foo"} {
+		wantText := fmt.Sprintf("weft catalog: nothing matches %q; run weft catalog to list them.", wantFind)
+		if text, isError := resultText(t, flagAnswers[i]); !isError || text != wantText {
+			t.Errorf("catalog_list find %q: isError %v, %q, want %q", wantFind, isError, text, wantText)
+		}
+	}
 }
 
 // check as a tool: the report as data and as text; a refusal is the tool's
@@ -365,7 +381,7 @@ func TestMCPCheck(t *testing.T) {
 	}}
 	in, feed := io.Pipe()
 	var out bytes.Buffer
-	slow.out, slow.running = &out, map[string]context.CancelFunc{}
+	slow.out = &out
 	served := make(chan error, 1)
 	go func() { served <- slow.serve(in) }()
 	io.WriteString(feed, modern(1, "tools/call", `"name":"check"`)+"\n")
@@ -383,6 +399,66 @@ func TestMCPCheck(t *testing.T) {
 	}
 	if got := mcpAnswers(t, out.String()); len(got) != 1 || string(got[0].ID) != `"r2"` {
 		t.Errorf("after a cancel: %s", out.String())
+	}
+
+	// Duplicate in-flight id: finishing the first must not cancel the second.
+	startedDup, releaseDup := make(chan struct{}), make(chan struct{})
+	dupSrv := &mcpServer{appDir: "/app", check: func(ctx context.Context, _ string, _ []string) (checkReport, error) {
+		close(startedDup)
+		select {
+		case <-releaseDup:
+			return checkReport{Findings: []checkFinding{}, Skipped: []string{}}, nil
+		case <-ctx.Done():
+			return checkReport{}, ctx.Err()
+		}
+	}}
+	in, feed = io.Pipe()
+	out.Reset()
+	dupSrv.out = &out
+	served = make(chan error, 1)
+	go func() { served <- dupSrv.serve(in) }()
+	io.WriteString(feed, modern(1, "tools/call", `"name":"check"`)+"\n")
+	<-startedDup
+	io.WriteString(feed, modern(1, "ping", "")+"\n")
+	close(releaseDup)
+	feed.Close()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	if got := mcpAnswers(t, out.String()); len(got) != 2 {
+		t.Errorf("duplicate id: got %d answers, want 2:\n%s", len(got), out.String())
+	}
+
+	// More than 64 pipelined requests behind a slow check must not block cancellation.
+	startedFlood, stoppedFlood := make(chan struct{}), make(chan struct{})
+	floodSrv := &mcpServer{appDir: "/app", check: func(ctx context.Context, _ string, _ []string) (checkReport, error) {
+		close(startedFlood)
+		<-ctx.Done()
+		close(stoppedFlood)
+		return checkReport{}, ctx.Err()
+	}}
+	in, feed = io.Pipe()
+	out.Reset()
+	floodSrv.out = &out
+	served = make(chan error, 1)
+	go func() { served <- floodSrv.serve(in) }()
+	io.WriteString(feed, `{"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"check","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`+"\n")
+	<-startedFlood
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(feed, `{"jsonrpc":"2.0","id":%d,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`+"\n", i+1)
+	}
+	io.WriteString(feed, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"slow"}}`+"\n")
+	select {
+	case <-stoppedFlood:
+	case <-time.After(5 * time.Second):
+		t.Fatal("notifications/cancelled blocked behind pipelined requests")
+	}
+	feed.Close()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	if got := mcpAnswers(t, out.String()); len(got) != 80 {
+		t.Errorf("pipelined after cancel: got %d answers, want 80", len(got))
 	}
 }
 
@@ -423,7 +499,7 @@ func TestMCPBinary(t *testing.T) {
 		t.Skip("builds weft")
 	}
 	outsideApp(t) // the repository's catalogue, as this weft's
-	bin := filepath.Join(t.TempDir(), "weft")
+	bin := filepath.Join(t.TempDir(), "weft"+exeSuffix(runtime.GOOS))
 	build := exec.Command("go", "build", "-o", bin, ".")
 	build.Dir = mcpPackageDir
 	if out, err := build.CombinedOutput(); err != nil {

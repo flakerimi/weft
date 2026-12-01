@@ -17,7 +17,13 @@ export default {
     return visitors(context, {}, {
       CallExpression(node) {
         const callee = node.callee
-        const isFetch = (callee.type === 'Identifier' && callee.name === 'fetch') || (callee.type === 'MemberExpression' && !callee.computed && callee.property.name === 'fetch')
+        const isFetch =
+          (callee.type === 'Identifier' && callee.name === 'fetch') ||
+          (callee.type === 'MemberExpression' &&
+            !callee.computed &&
+            callee.property.name === 'fetch' &&
+            callee.object.type === 'Identifier' &&
+            ['window', 'globalThis', 'self'].includes(callee.object.name))
         const arg = node.arguments[0]
         if (!isFetch || !arg) return
         /** @type {string | undefined} */

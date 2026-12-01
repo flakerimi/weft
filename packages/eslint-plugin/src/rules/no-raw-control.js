@@ -17,11 +17,12 @@ export default {
       VElement(node) {
         // As written: <Button> is a component, <button> the element.
         const el = node.rawName
-        let component = RAW.byElement[el]
+        let component = Object.hasOwn(RAW.byElement, el) ? RAW.byElement[el] : undefined
         if (el === 'input') {
           const type = attribute(node, 'type')
-          if (type === 'hidden') return
-          component = (typeof type === 'string' && RAW.byInputType[type]) || RAW.input
+          const lower = typeof type === 'string' ? type.trim().toLowerCase() : undefined
+          if (lower === 'hidden') return
+          component = (lower !== undefined && Object.hasOwn(RAW.byInputType, lower) ? RAW.byInputType[lower] : undefined) || RAW.input
         }
         if (component) context.report({ loc: node.startTag.loc, messageId: 'raw', data: { el, component } })
       },

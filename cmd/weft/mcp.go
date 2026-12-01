@@ -32,6 +32,8 @@ const (
 	mcpLegacy = "2025-11-25"
 	// mcpMaxLine is the longest message read: a longer line is not one.
 	mcpMaxLine = 1 << 20
+	// mcpMaxQueue is the most requests held waiting for their turn at once.
+	mcpMaxQueue = 4096
 	// mcpDrain is how long requests already read may still be answered once standard input has ended.
 	mcpDrain = 2 * time.Second
 
@@ -43,6 +45,14 @@ const (
 // mcpLegacyVersions are the handshake revisions an initialize may name.
 var mcpLegacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
+// mcpVersions are the revisions the server answers, newest first: the one
+// served request by request, then the ones answered to an initialize. A
+// client picks from this list, in server/discover and in the error for a
+// version that is not served.
+func mcpVersions() []string {
+	return append([]string{mcpModern}, mcpLegacyVersions...)
+}
+
 const mcpInstructions = "Weft's component catalogue and checks. Before writing markup, call catalog_list to find the Weft component for it, then catalog_get for its props, events, slots and an example. After editing files under web/, call check and fix what it finds: each finding names what to use instead."
 
 // JSON-RPC's error codes, and MCP's for a protocol version it does not serve.
@@ -51,6 +61,7 @@ const (
 	rpcInvalidRequest = -32600
 	rpcNoMethod       = -32601
 	rpcInvalidParams  = -32602
+	rpcInternalError  = -32603
 	rpcUnsupported    = -32022
 )
 
@@ -97,17 +108,14 @@ var mcpTools = []mcpTool{
 		InputSchema: object(map[string]any{
 			"find": map[string]any{"type": "string", "description": "Words a component's name or text must all have, such as \"date range\"."},
 		}),
-		call: func(_ context.Context, _ *mcpServer, args json.RawMessage) (string, any, bool) {
+		call: func(_ context.Context, s *mcpServer, args json.RawMessage) (string, any, bool) {
 			var in struct {
 				Find string `json:"find"`
 			}
 			if err := strictArgs(args, &in); err != nil {
 				return err.Error(), nil, true
 			}
-			if words := strings.Fields(in.Find); len(words) > 0 {
-				return catalogText(append([]string{"--find"}, words...)...)
-			}
-			return catalogText()
+			return catalogListText(s.appDir, in.Find)
 		},
 	},
 	{
@@ -118,7 +126,7 @@ var mcpTools = []mcpTool{
 			"name":     map[string]any{"type": "string", "description": "The component's name, such as Button or DataTable."},
 			"examples": map[string]any{"type": "boolean", "description": "Every example, not only the first."},
 		}, "name"),
-		call: func(_ context.Context, _ *mcpServer, args json.RawMessage) (string, any, bool) {
+		call: func(_ context.Context, s *mcpServer, args json.RawMessage) (string, any, bool) {
 			var in struct {
 				Name     string `json:"name"`
 				Examples bool   `json:"examples"`
@@ -130,10 +138,7 @@ var mcpTools = []mcpTool{
 			if in.Name == "" || strings.HasPrefix(in.Name, "-") || len(strings.Fields(in.Name)) != 1 {
 				return fmt.Sprintf("catalog_get: name is one component's name, such as Button; %q is not.", in.Name), nil, true
 			}
-			if in.Examples {
-				return catalogText("--examples", in.Name)
-			}
-			return catalogText(in.Name)
+			return catalogGetText(s.appDir, in.Name, in.Examples)
 		},
 	},
 	{
@@ -179,14 +184,60 @@ func strictArgs(args json.RawMessage, into any) error {
 	return nil
 }
 
-// catalogText is what weft catalog prints for args, and its one sentence as
-// an error when it finds nothing.
-func catalogText(args ...string) (string, any, bool) {
-	var out, errOut bytes.Buffer
-	if code := catalogCmd(args, &out, &errOut); code != 0 {
-		return strings.TrimSpace(errOut.String()), nil, true
+// catalogListText is what weft catalog (or weft catalog --find) prints,
+// reading the catalogue directly so search words are never parsed as flags.
+func catalogListText(appDir, find string) (string, any, bool) {
+	all, err := loadCatalogFrom(appDir)
+	if err != nil {
+		return "weft catalog: " + strings.TrimSuffix(err.Error(), ".") + ".", nil, true
 	}
+	var out bytes.Buffer
+	if words := strings.Fields(find); len(words) > 0 {
+		var picked []component
+		for _, c := range all {
+			if hasWords(c.catalogEntry, words) {
+				picked = append(picked, c)
+			}
+		}
+		if len(picked) == 0 {
+			return fmt.Sprintf("weft catalog: nothing matches %q; run weft catalog to list them.", strings.Join(words, " ")), nil, true
+		}
+		width := nameWidth(all)
+		for _, c := range picked {
+			printLine(&out, width, c)
+		}
+		return out.String(), nil, false
+	}
+	printList(&out, all)
 	return out.String(), nil, false
+}
+
+// catalogGetText is what weft catalog <Name> prints, or its one-sentence
+// error with suggestions when no component has that name.
+func catalogGetText(appDir, name string, examples bool) (string, any, bool) {
+	all, err := loadCatalogFrom(appDir)
+	if err != nil {
+		return "weft catalog: " + strings.TrimSuffix(err.Error(), ".") + ".", nil, true
+	}
+	c := findComponent(all, name)
+	if c == nil {
+		msg := fmt.Sprintf("weft catalog: no component named %q; ", name)
+		if near := closest(all, name); len(near) > 0 {
+			msg += "did you mean " + strings.Join(near, ", ") + "?"
+		} else {
+			msg += "run weft catalog to list them."
+		}
+		return msg, nil, true
+	}
+	var out bytes.Buffer
+	printEntry(&out, c.catalogEntry, examples)
+	return out.String(), nil, false
+}
+
+type mcpJob struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	msg    rpcMessage
 }
 
 // mcpServer is one run of weft mcp.
@@ -201,8 +252,9 @@ type mcpServer struct {
 	mu sync.Mutex
 	// legacy is set by an initialize: from then on a request need not carry _meta.
 	legacy bool
-	// running has the cancel of each request not yet answered, by its id.
-	running map[string]context.CancelFunc
+	// running holds the in-flight jobs for each request id, so a duplicate id
+	// never overwrites or cancels another request's context.
+	running map[string][]*mcpJob
 }
 
 func mcpCmd(args []string, stdout, stderr io.Writer) int {
@@ -225,25 +277,42 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 // serveMCP answers the messages on in until it ends, writing only MCP
 // messages to out, one a line.
 func serveMCP(in io.Reader, out, errOut io.Writer, appDir string) error {
-	s := &mcpServer{appDir: appDir, check: check, out: out, running: map[string]context.CancelFunc{}}
+	s := &mcpServer{appDir: appDir, check: check, out: out}
 	return s.serve(in)
 }
 
 func (s *mcpServer) serve(in io.Reader) error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	s.mu.Lock()
+	s.running = map[string][]*mcpJob{}
+	s.mu.Unlock()
 	// Requests are answered one at a time, in the order they came; the reader
-	// goes on meanwhile, so a notification can cancel the one being answered.
-	type job struct {
-		ctx context.Context
-		msg rpcMessage
-	}
-	jobs := make(chan job, 64)
+	// pushes onto a slice queue without blocking, so a cancellation is always
+	// read even when many requests are queued behind a slow check.
+	var (
+		qmu    sync.Mutex
+		qcond  = sync.NewCond(&qmu)
+		queue  []*mcpJob
+		closed bool
+	)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for j := range jobs {
-			s.answer(j.ctx, j.msg)
+		for {
+			qmu.Lock()
+			for len(queue) == 0 && !closed {
+				qcond.Wait()
+			}
+			if len(queue) == 0 {
+				qmu.Unlock()
+				return
+			}
+			j := queue[0]
+			queue[0] = nil
+			queue = queue[1:]
+			qmu.Unlock()
+			s.answer(j)
 		}
 	}()
 	r := bufio.NewReaderSize(in, 64<<10)
@@ -252,11 +321,22 @@ func (s *mcpServer) serve(in io.Reader) error {
 		line, tooLong, err := readLine(r)
 		if len(bytes.TrimSpace(line)) > 0 || tooLong {
 			if msg, ok := s.accept(line, tooLong); ok {
-				rctx, cancel := context.WithCancel(ctx)
-				s.mu.Lock()
-				s.running[string(msg.ID)] = cancel
-				s.mu.Unlock()
-				jobs <- job{rctx, msg}
+				qmu.Lock()
+				full := len(queue) >= mcpMaxQueue
+				if !full {
+					rctx, cancel := context.WithCancel(ctx)
+					j := &mcpJob{ctx: rctx, cancel: cancel, msg: msg}
+					s.mu.Lock()
+					id := string(msg.ID)
+					s.running[id] = append(s.running[id], j)
+					s.mu.Unlock()
+					queue = append(queue, j)
+					qcond.Signal()
+				}
+				qmu.Unlock()
+				if full {
+					s.sendError(msg.ID, &rpcError{Code: rpcInternalError, Message: "Too many requests are queued; wait for earlier ones to finish."})
+				}
 			}
 		}
 		if err != nil {
@@ -269,7 +349,10 @@ func (s *mcpServer) serve(in io.Reader) error {
 	// Standard input ended. What was already asked is answered, for a client
 	// that writes its requests and closes; but a check that runs on is
 	// stopped after two seconds, so the server exits promptly.
-	close(jobs)
+	qmu.Lock()
+	closed = true
+	qcond.Broadcast()
+	qmu.Unlock()
 	select {
 	case <-done:
 	case <-time.After(mcpDrain):
@@ -331,8 +414,8 @@ func (s *mcpServer) accept(line []byte, tooLong bool) (rpcMessage, bool) {
 			}
 			json.Unmarshal(msg.Params, &p)
 			s.mu.Lock()
-			if cancel := s.running[string(bytes.TrimSpace(p.RequestID))]; cancel != nil {
-				cancel()
+			for _, j := range s.running[string(bytes.TrimSpace(p.RequestID))] {
+				j.cancel()
 			}
 			s.mu.Unlock()
 		}
@@ -358,25 +441,34 @@ func isNumber(raw []byte) bool {
 }
 
 // answer runs one request and writes its answer, unless it was cancelled.
-func (s *mcpServer) answer(ctx context.Context, msg rpcMessage) {
-	result, rerr := s.handle(ctx, msg)
+func (s *mcpServer) answer(j *mcpJob) {
+	result, rerr := s.handle(j.ctx, j.msg)
+	id := string(j.msg.ID)
 	s.mu.Lock()
-	cancel := s.running[string(msg.ID)]
-	delete(s.running, string(msg.ID))
-	s.mu.Unlock()
-	cancelled := ctx.Err() != nil
-	if cancel != nil {
-		cancel()
+	list := s.running[id]
+	for i, item := range list {
+		if item == j {
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
 	}
+	if len(list) == 0 {
+		delete(s.running, id)
+	} else {
+		s.running[id] = list
+	}
+	s.mu.Unlock()
+	cancelled := j.ctx.Err() != nil
+	j.cancel()
 	// A cancelled request gets no further message.
 	if cancelled {
 		return
 	}
 	if rerr != nil {
-		s.sendError(msg.ID, rerr)
+		s.sendError(j.msg.ID, rerr)
 		return
 	}
-	s.send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
+	s.send(map[string]any{"jsonrpc": "2.0", "id": j.msg.ID, "result": result})
 }
 
 func (s *mcpServer) handle(ctx context.Context, msg rpcMessage) (map[string]any, *rpcError) {
@@ -398,7 +490,7 @@ func (s *mcpServer) handle(ctx context.Context, msg rpcMessage) (map[string]any,
 	switch msg.Method {
 	case "server/discover":
 		return finish(map[string]any{
-			"supportedVersions": []string{mcpModern},
+			"supportedVersions": mcpVersions(),
 			"capabilities":      map[string]any{"tools": map[string]any{"listChanged": false}},
 			"instructions":      mcpInstructions,
 		})
@@ -453,7 +545,7 @@ func (s *mcpServer) era(params json.RawMessage) (modern bool, rerr *rpcError) {
 	}
 	var version string
 	if json.Unmarshal(raw, &version); version != mcpModern {
-		return false, &rpcError{Code: rpcUnsupported, Message: "Unsupported protocol version", Data: map[string]any{"supported": []string{mcpModern}, "requested": version}}
+		return false, &rpcError{Code: rpcUnsupported, Message: "Unsupported protocol version", Data: map[string]any{"supported": mcpVersions(), "requested": version}}
 	}
 	if _, has := p.Meta[metaCapabilities]; !has {
 		return false, &rpcError{Code: rpcInvalidParams, Message: "The request has no _meta." + metaCapabilities + "; send it, empty when the client has none."}

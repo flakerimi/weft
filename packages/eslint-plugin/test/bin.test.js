@@ -18,7 +18,7 @@ function app(/** @type {Record<string, string>} */ files) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'weft-lint-')))
   made.push(dir)
   mkdirSync(join(dir, 'node_modules/@weft'), { recursive: true })
-  symlinkSync(fileURLToPath(new URL('..', import.meta.url)), join(dir, 'node_modules/@weft/eslint-plugin'))
+  symlinkSync(fileURLToPath(new URL('..', import.meta.url)), join(dir, 'node_modules/@weft/eslint-plugin'), process.platform === 'win32' ? 'junction' : undefined)
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(join(dir, name, '..'), { recursive: true })
     writeFileSync(join(dir, name), text)
@@ -29,8 +29,9 @@ function lint(/** @type {string} */ cwd, /** @type {string[]} */ ...args) {
   const run = spawnSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8' })
   /** @type {{ filePath: string, messages: { ruleId: string | null, severity: number, message: string, line: number, column: number, fatal: boolean }[] }[]} */
   const results = run.status === 0 ? JSON.parse(run.stdout) : []
-  const findings = results.flatMap((r) => r.messages.map((m) => `${r.filePath.slice(cwd.length + 1)}:${m.line}:${m.column} ${m.ruleId} ${m.severity}`))
-  return { status: run.status, stderr: run.stderr, files: results.map((r) => r.filePath.slice(cwd.length + 1)).sort(), findings }
+  const rel = (/** @type {string} */ p) => p.slice(cwd.length + 1).replace(/\\/g, '/')
+  const findings = results.flatMap((r) => r.messages.map((m) => `${rel(r.filePath)}:${m.line}:${m.column} ${m.ruleId} ${m.severity}`))
+  return { status: run.status, stderr: run.stderr, files: results.map((r) => rel(r.filePath)).sort(), findings }
 }
 
 const GOOD = '<script setup vapor lang="ts">\nconst n = 1\n</script>\n<template><p>{{ n }}</p></template>\n'
@@ -51,9 +52,11 @@ describe('weft-lint', () => {
     expect(lint(dir).findings).toEqual([])
   })
 
-  it('checks only the paths it is given', () => {
-    const dir = app({ 'web/pages/bad.vue': BAD, 'web/components/Other.vue': BAD })
+  it('checks only the paths it is given, and stays silent on non-linted or ignored ones', () => {
+    const dir = app({ 'web/pages/bad.vue': BAD, 'web/components/Other.vue': BAD, 'main.go': 'package main\n', 'web/dist/index.html': '<button />\n' })
     expect(lint(dir, 'web/components').findings).toEqual(['web/components/Other.vue:2:3 weft/no-raw-control 2'])
+    expect(lint(dir, 'main.go')).toMatchObject({ status: 0, findings: [] })
+    expect(lint(dir, 'web/dist')).toMatchObject({ status: 0, findings: [] })
   })
 
   it('reports a file it cannot parse as a finding, and exits 0', () => {
