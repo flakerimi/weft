@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import EntityDialogCases, { type Item, type ItemInput } from '../fixtures/data/EntityDialogCases.vue'
+import { resetFileFieldsWarning } from '../../src/data/EntityDialog.vue'
 import { changes, entityProblem, humanLabel, inferControl, initialDraft, type EntityFieldConfig, type EntityFieldRule, type EntitySchema } from '../../src/data/entity.ts'
 import { localToWire, wireToLocal } from '../../src/data/when.ts'
 import { type as typeInto } from '../forms/helpers.ts'
@@ -568,6 +569,179 @@ describe('EntityDialog', () => {
       record,
       rule: SCHEMA.name,
       field: { name: 'name', label: 'Product Name' },
+    })
+  })
+
+  describe('files and images', () => {
+    const FILES_SCHEMA: EntitySchema = {
+      name: { kind: 'string', required: true },
+      cover: {
+        kind: 'object',
+        format: 'image',
+        accept: 'image/png,image/jpeg',
+        max: 5_242_880,
+        upload: '/api/files/products/cover',
+        nullable: true,
+      },
+      manual: {
+        kind: 'object',
+        format: 'file',
+        accept: 'application/pdf',
+        max: 10_485_760,
+        upload: '/api/files/products/manual',
+        nullable: true,
+      },
+    }
+
+    interface FakeXHR {
+      method: string
+      url: string
+      status: number
+      responseText: string
+      body: FormData | null
+      upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null }
+      onload: (() => void) | null
+      onerror: (() => void) | null
+    }
+    let xhrs: FakeXHR[] = []
+    class StubXHR implements FakeXHR {
+      method = ''
+      url = ''
+      status = 0
+      responseText = ''
+      body: FormData | null = null
+      upload = { onprogress: null }
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor() {
+        xhrs.push(this)
+      }
+      open(method: string, url: string) {
+        this.method = method
+        this.url = url
+      }
+      send(body: FormData | null) {
+        this.body = body
+      }
+      abort() {}
+    }
+
+    afterEach(() => {
+      xhrs = []
+      vi.unstubAllGlobals()
+    })
+
+    it('renders FileUpload for image and file fields with useFileFields(), uploads via uploadFile, and submits { cover: { id } } on create', async () => {
+      vi.stubGlobal('XMLHttpRequest', StubXHR)
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test/cover')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const create = vi.fn(async (body: ItemInput) => ({ id: 10, ...body }))
+      await cases({
+        schema: FILES_SCHEMA,
+        name: 'product',
+        fileFields: true,
+        create: fn(create),
+      })
+      const dialog = $('[role="dialog"]', overlays()!)
+      const fileInputs = $$<HTMLInputElement>('input[type="file"]', dialog)
+      expect(fileInputs).toHaveLength(2)
+      expect(fileInputs[0]!.accept).toBe('image/png,image/jpeg')
+      expect(fileInputs[1]!.accept).toBe('application/pdf')
+
+      typeInto($<HTMLInputElement>('input[name="name"]', dialog), 'Brass Lamp')
+      const dt = new DataTransfer()
+      dt.items.add(new File([new Uint8Array(512)], 'lamp.png', { type: 'image/png' }))
+      fileInputs[0]!.files = dt.files
+      fileInputs[0]!.dispatchEvent(new Event('change', { bubbles: true }))
+      await settle()
+
+      expect(xhrs).toHaveLength(1)
+      expect(xhrs[0]!.url).toBe('/api/files/products/cover')
+      xhrs[0]!.status = 201
+      xhrs[0]!.responseText = JSON.stringify({ id: 77, name: 'lamp.png', type: 'image/png', size: 512 })
+      xhrs[0]!.onload?.()
+      await settle()
+
+      $$('button', dialog).find((b) => b.textContent!.trim() === 'Create')!.click()
+      await settle()
+
+      expect(create).toHaveBeenCalledWith({
+        name: 'Brass Lamp',
+        cover: { id: 77 },
+        manual: null,
+      })
+    })
+
+    it('shows the record’s current file in edit mode, omits an untouched file from the PATCH diff, and sends null when removed', async () => {
+      const record = {
+        id: 4,
+        name: 'Brass Lamp',
+        cover: { id: 12, name: 'lamp.png', type: 'image/png', size: 1500, url: '/api/files/12/lamp.png' },
+        manual: { id: 13, name: 'guide.pdf', type: 'application/pdf', size: 4200, url: '/api/files/13/guide.pdf' },
+      } as unknown as Item
+      const update = vi.fn(async (id: number, body: Partial<ItemInput>) => ({ ...record, id, ...body }))
+      await cases({
+        schema: FILES_SCHEMA,
+        record,
+        name: 'product',
+        fileFields: true,
+        update: fn(update),
+      })
+      const dialog = () => $('[role="dialog"]', overlays()!)
+      expect(dialog().textContent).toContain('lamp.png')
+      expect(dialog().textContent).toContain('guide.pdf')
+
+      // Editing only name does not send cover or manual in the PATCH diff.
+      typeInto($<HTMLInputElement>('input[name="name"]', dialog()), 'Polished Lamp')
+      await settle()
+      $$('button', dialog()).find((b) => b.textContent!.trim() === 'Save')!.click()
+      await settle()
+      expect(update).toHaveBeenLastCalledWith(4, { name: 'Polished Lamp' })
+
+      // Reopen and remove the current cover file -> sends { cover: null }.
+      update.mockClear()
+      unmount!()
+      reset()
+      await cases({
+        schema: FILES_SCHEMA,
+        record,
+        name: 'product',
+        fileFields: true,
+        update: fn(update),
+      })
+      $<HTMLButtonElement>('[aria-label="Remove lamp.png"]', dialog()).click()
+      await settle()
+      expect(dialog().textContent).not.toContain('lamp.png')
+      $$('button', dialog()).find((b) => b.textContent!.trim() === 'Save')!.click()
+      await settle()
+      expect(update).toHaveBeenLastCalledWith(4, { cover: null })
+    })
+
+    it('draws a read-only line with the file’s name and warns once in dev when useFileFields() was not called', async () => {
+      resetFileFieldsWarning()
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const record = {
+          id: 4,
+          name: 'Brass Lamp',
+          cover: { id: 12, name: 'lamp.png', type: 'image/png', size: 1500, url: '/api/files/12/lamp.png' },
+          manual: null,
+        } as unknown as Item
+        await cases({
+          schema: FILES_SCHEMA,
+          record,
+          name: 'product',
+        })
+        const dialog = $('[role="dialog"]', overlays()!)
+        expect(dialog.querySelector('input[type="file"]')).toBeNull()
+        const coverInput = $<HTMLInputElement>('input[name="cover"]', dialog)
+        expect(coverInput.readOnly).toBe(true)
+        expect(coverInput.value).toBe('lamp.png')
+        expect(warn).toHaveBeenCalledTimes(1)
+        expect(warn.mock.calls[0]?.[0]).toContain('useFileFields()')
+      } finally {
+        warn.mockRestore()
+      }
     })
   })
 })

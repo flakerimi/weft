@@ -31,7 +31,9 @@ opens `EntityDialog` in create mode.
 **Columns and row actions.** `columns` takes the same typed array as `Table`,
 and every `#<key>-cell` and `#<key>-header` slot forwards to `Table`.
 Unslotted cells format numbers in the `WeftProvider`'s locale (`en-US` by
-default) and booleans with `labels.booleanYes` / `labels.booleanNo`. When
+default), booleans with `labels.booleanYes` / `labels.booleanNo`, `image`
+columns as a 40 px lazy thumbnail (`alt` set to the file's name), and `file`
+columns as a link with the name. When
 `update` (with `schema` or `#dialog`) or `remove` is present and `columns` has
 no `actions` column, `DataTable` appends a trailing `Actions` column with
 `Edit` (`aria-label` `"Edit <itemLabel>"`) and `Delete` (`aria-label`
@@ -66,9 +68,12 @@ through its slot: give it one, and name it in `fields`, as
 `{ name: 'tag_ids', label: 'Tags' }`. `#dialog` replaces the whole form
 instead.
 
-**Dates and times.** A field the schema gives a `format` (`date` or
+**Dates, times and files.** A field the schema gives a `format` (`date` or
 `datetime`) is drawn in the dialog with the browser's own inputs, or with a
 `DatePicker` and an `InputTime` once `useDateFields()` is called in the setup
 of the island's component that draws the table, not in the page's: each
 island is an app of its own in the browser, so a call outside it reaches only
-the server's render. `EntityDialog` says what each saves.
+the server's render. Likewise, an `image` or `file` field is drawn in the
+dialog with `FileUpload` once `useFileFields()` is called in that setup (and
+as a read-only line with the file's name without it). `EntityDialog` says what
+each saves.

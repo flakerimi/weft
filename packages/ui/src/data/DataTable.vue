@@ -36,6 +36,7 @@ import {
   type EntityFieldRule,
   type EntitySchema,
 } from './entity.ts'
+import type { FileRef } from './upload.ts'
 import Table from './Table.vue'
 import { valueOf, type RowKey, type TableColumn, type TableFetch } from './table.ts'
 import '../styles/base.css'
@@ -271,7 +272,17 @@ const hasToolbar = computed(() =>
 // Create / Edit dialog state
 const dialogOpen = ref(false)
 const editing = shallowRef<T | null>(null)
-const dialogSchema = computed<EntitySchema>(() => props.schema ?? {})
+const dialogSchema = computed<EntitySchema>(() => {
+  const base = props.schema ?? {}
+  const uploads = props.resource?.uploads
+  if (!uploads) return base
+  const out: EntitySchema = { ...base }
+  for (const [k, url] of Object.entries(uploads)) {
+    const rule = out[k]
+    if (rule && !rule.upload) out[k] = { ...rule, upload: url }
+  }
+  return out
+})
 // The fields whose control the page gives, as #<key>-field, for EntityDialog.
 const fieldSlots = computed(() => Object.keys(slots).filter((n) => n.endsWith('-field')).map((n) => n.slice(0, -'-field'.length)))
 
@@ -350,6 +361,23 @@ async function doRemove() {
 function onRemoveError(e: unknown) {
   emit('error', e)
   removeProblem.value = entityProblem(e, new Set(), t.value).message
+}
+
+function columnFormat(column: TableColumn<T>): 'image' | 'file' | undefined {
+  if (column.format) return undefined
+  const fmt = props.schema?.[column.key]?.format
+  if (fmt === 'image' || fmt === 'file') return fmt
+  return undefined
+}
+
+function cellFile(column: TableColumn<T>, row: T): FileRef | null {
+  const val = valueOf(column, row)
+  if (typeof val !== 'object' || val === null) return null
+  const f = val as Partial<FileRef>
+  if (typeof f.name === 'string' && f.name !== '' && typeof f.url === 'string' && f.url !== '') {
+    return f as FileRef
+  }
+  return null
 }
 
 function formatCell(column: TableColumn<T>, row: T): string {
@@ -433,6 +461,20 @@ defineExpose({
         </template>
         <template v-for="col in customColumns" :key="`c-${col.key}`" #[`${col.key}-cell`]="{ row, value, index, column }">
           <slot v-if="$slots[`${col.key}-cell`]" :name="`${col.key}-cell`" :row="row" :value="value" :index="index" :column="column" />
+          <template v-else-if="columnFormat(column) === 'image'">
+            <img
+              v-if="cellFile(column, row)"
+              class="weft-table__thumb"
+              :src="cellFile(column, row)!.url"
+              :alt="cellFile(column, row)!.name"
+              width="40"
+              height="40"
+              loading="lazy"
+            />
+          </template>
+          <template v-else-if="columnFormat(column) === 'file'">
+            <a v-if="cellFile(column, row)" class="weft-link" :href="cellFile(column, row)!.url">{{ cellFile(column, row)!.name }}</a>
+          </template>
           <template v-else>{{ formatCell(column, row) }}</template>
         </template>
         <template v-if="hasRowActions && !$slots['actions-cell']" #actions-cell="{ row, index }">

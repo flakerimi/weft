@@ -9,8 +9,9 @@ adapts:
   width: Full-screen when the viewport is narrow (under 640 px), and enum fields with four or fewer choices switch from a horizontal RadioGroup to a Select.
 ---
 It has no stylesheet of its own: it composes `Dialog`, `Form`, `Stack`,
-`Alert`, `FormField`, `Button` and the form controls, and with
-`useDateFields()` `DatePicker` and `InputTime`.
+`Alert`, `FormField`, `Button` and the form controls, with
+`useDateFields()` `DatePicker` and `InputTime`, and with `useFileFields()`
+`FileUpload`.
 
 `EntityDialog` pairs `Dialog` and `Form` around a generated `schema`
 (`schema.ProductInput` from `weft gen`). In create mode (`record` null or
@@ -56,6 +57,17 @@ whose label defaults to the sentence-cased field name (`firstName` →
   `wireToDate`, `dateToWire`, `wireToLocal`, `localToWire` and
   `wireTimeText` (for a column's `format`) are exported for pages of your
   own.
+- `format: 'image'` and `format: 'file'` (a Go `*data.File` field) render a
+  single-file `FileUpload` with `accept` and `max-size` from the rule (or
+  overridden on `fields`), and `upload` wired to `uploadFile` on the rule's
+  `upload` path (or `field.upload`), once `useFileFields()` is called in the
+  setup of the island's component that draws the dialog (a `DataTable`'s too),
+  so a page without file fields carries none of `FileUpload`'s CSS. Without
+  the call, a file field draws a read-only line with the file's name and warns
+  once in dev. Once uploaded, the draft holds `{ id }` for the pending file.
+  In edit mode, the record's current file is shown with a remove button that
+  sets the field to `null`, and an unchanged file is left out of the `update`
+  PATCH.
 - `email: true` renders `<Input type="email">`, `url: true` renders
   `<Input type="url">`, `control: 'textarea'` renders `Textarea`, and
   everything else scalar renders `<Input type="text">`. Non-scalar kinds
