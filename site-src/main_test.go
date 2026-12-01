@@ -338,7 +338,7 @@ func TestSiteServes(t *testing.T) {
 		t.Fatalf("GET / with If-None-Match %s: %d, want 304", etag, res.StatusCode)
 	}
 
-	for _, p := range []string{"/routes.json", "/manifest.json", "/pages/index/index.html", "/nothing", "/releases/", "/releases/0.0.8/SHA256SUMS"} {
+	for _, p := range []string{"/routes.json", "/manifest.json", "/pages/index/index.html", "/nothing", "/releases/", "/releases/0.0.8/", "/releases/0.0.8/a/b", "/releases/v0.0.8/SHA256SUMS", "/releases/0.0.8/.hidden", "/releases/nightly/SHA256SUMS"} {
 		if res, body = get(t, srv, p); res.StatusCode != 404 || !strings.Contains(body, "Not found") {
 			t.Errorf("GET %s: %d, want the 404 page", p, res.StatusCode)
 		}
@@ -370,6 +370,56 @@ func TestSiteServesReleasesFromDisk(t *testing.T) {
 		if res, _ = get(t, srv, p, "If-None-Match", etag); res.StatusCode != 304 {
 			t.Fatalf("GET %s with If-None-Match %s: %d, want 304", p, etag, res.StatusCode)
 		}
+	}
+}
+
+// The site holds one release, the latest. A file of another version is at
+// its GitHub Release: the answer sends the installer or `weft update` there,
+// for a GET and a HEAD, and never for the release the site has.
+func TestSiteSendsAnOlderReleaseToGitHub(t *testing.T) {
+	srv := httptest.NewServer(siteHandler(t, stagedReleases(t)))
+	defer srv.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for p, want := range map[string]string{
+		"/releases/0.0.8/SHA256SUMS":                       "https://github.com/flakerimi/weft/releases/download/v0.0.8/SHA256SUMS",
+		"/releases/0.0.8/weft_linux_amd64.tar.gz":          "https://github.com/flakerimi/weft/releases/download/v0.0.8/weft_linux_amd64.tar.gz",
+		"/releases/0.1.0-alpha.1/weft_windows_arm64.zip":   "https://github.com/flakerimi/weft/releases/download/v0.1.0-alpha.1/weft_windows_arm64.zip",
+		"/releases/0.0.8/weft_linux_amd64.tar.gz?x=%0d%0a": "https://github.com/flakerimi/weft/releases/download/v0.0.8/weft_linux_amd64.tar.gz",
+	} {
+		for _, method := range []string{"GET", "HEAD"} {
+			req, _ := http.NewRequest(method, srv.URL+p, nil)
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusFound || res.Header.Get("Location") != want {
+				t.Errorf("%s %s: %d to %q, want 302 to %s", method, p, res.StatusCode, res.Header.Get("Location"), want)
+			}
+			if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+				t.Errorf("%s %s: Cache-Control %q, want no-store, since the next publish may make this version the one the site has", method, p, cc)
+			}
+		}
+	}
+	// The release the site has is served, and a file it lacks is its 404, not GitHub's.
+	for p, want := range map[string]int{"/releases/0.0.9/SHA256SUMS": 200, "/releases/0.0.9/nothing.tar.gz": 404} {
+		res, err := client.Get(srv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("GET %s: %d, want %d", p, res.StatusCode, want)
+		}
+	}
+	// Nothing but a read is sent on.
+	res, err := client.Post(srv.URL+"/releases/0.0.8/SHA256SUMS", "text/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode == http.StatusFound {
+		t.Error("POST /releases/0.0.8/SHA256SUMS was redirected")
 	}
 }
 

@@ -4,11 +4,15 @@ What each release of Weft brought. Every 0.0.x release may change any name;
 from 1.0.0 on, what is removed is deprecated first (see `docs/roadmap.md`).
 A release is published at weft.base.al and as a GitHub Release of the same
 name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
-0.0.12 have no GitHub Release: they were published at weft.base.al, and
-`site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
+0.0.12 have no GitHub Release: they were published at weft.base.al, which
+serves only the latest release since 0.0.29, so they can no longer be
+installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## 0.0.28
+## 0.0.29
 
+0.0.28 was tagged and never published: the server refused its push, which carried every release since 0.0.1 and had grown past 500 MB. 0.0.29 is that release, with the site changed to carry one.
+
+- weft.base.al serves the latest release only. `WEFT_VERSION` and `weft update --version` for an older one, from 0.0.12 on, are sent to that version's GitHub Release, which holds the same archives and `SHA256SUMS`; a release before 0.0.12 has none, and can no longer be installed. `scripts/stage-releases.sh` stages one release, `scripts/rollback-site.sh` asks only that a kept tree serve its own release unchanged, and `scripts/published-releases.sh check` is gone. Before a publish or a rollback takes the live release off the site, the new `scripts/mirrored-release.sh` checks that GitHub has it whole, with the site's checksums, and stops the push if not. A rollback to a tree kept before 0.0.29, whose server has no redirect, is refused once a later version is published.
 - Files and live data (0.4.0, W6).
 - `warp`: commit hooks (`warp.WithCommitHooks`, `warp.AfterCommit`, `warp.AfterCommitFor`, `warp.AfterTx`, `warp.AfterTxFor`), `warp.PermissionOf`, `warp.Streaming` and `warp.IsStreamingRequest` (exempting streaming and upload routes from `middleware`'s `REQUEST_TIMEOUT`, default `30s`, and ending open streams at once on stop while regular requests drain), `warp.Lookup`, and `auth.Check` for permission checks outside a route.
 - `warp/storage` and `*data.File` in `warp/data`: `storage.Module()` (`STORAGE=local`, `STORAGE_DIR`, `STORAGE_MAX_MB`) keeps uploaded files on disk under random keys confined with `os.OpenRoot` and sweeps pending uploads older than 24 hours (`storage.Sweep`); `data:"image,..."` and `data:"file,..."` fields (`max=`, `accept=`, `public`) are tracked in `_warp_files` across SQLite, PostgreSQL and MySQL, uploaded to `POST /api/files/<table>/<field>` (with `http.DetectContentType` byte sniffing and a streaming upload deadline) and served at `GET /api/files/<table>/{id}/<field>` with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and strong SHA-256 `ETag`s.

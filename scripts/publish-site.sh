@@ -12,12 +12,14 @@
 # copied into site/releases only once pushed, so a publish that fails before
 # can be run again with the same version. Temporary folders are never
 # deleted here; their paths are printed for the owner to trash.
-# Every version in site/releases.txt must be in site/releases, and the version
-# published must be neither listed nor in site/releases (building it again
-# would change tarballs its users have checksums for). A version is listed in
-# site/releases.txt the moment its push succeeds: pushed, it counts as
-# published, and every later publish stages it, even if it is never verified
-# live. A verified push keeps its tree as site/pushed/<version>/ (git-ignored),
+# The site serves one release, the latest: a push carries the new one alone,
+# so it stays the size of one release, and an older version is fetched from
+# its GitHub Release, where the site's server sends a request for it. The
+# version published must be neither listed in site/releases.txt nor in
+# site/releases (building it again would change tarballs its users have
+# checksums for). A version is listed in site/releases.txt the moment its push
+# succeeds: pushed, it counts as published and is never built again, even if
+# it is never verified live. A verified push keeps its tree as site/pushed/<version>/ (git-ignored),
 # one per version. Each release a verified push served is kept once, in
 # site/pushed/releases/<version>/: the trees hold hard links to it, not copies.
 # Rollback: scripts/rollback-site.sh <version> pushes such a kept tree again.
@@ -152,29 +154,30 @@ if [ -z "$gh_ready" ] && [ -n "$dry" ]; then
 	echo "publish: $gh_missing, so whether the GitHub Release $tag exists is not checked; a publish would say so after the site push" >&2
 fi
 
-# A push replaces the whole site: every release it has published must be staged again.
-scripts/published-releases.sh check site || exit 1
-
-# The release the site serves now must be staged too, even if the list missed
-# it: a publish from before pushes were listed at once may have pushed it.
+# The release the site serves now is a published one, even if the list
+# missed it (a push that went live but was never listed): it is listed with
+# this publish, so it is never built again. This push takes it off the site,
+# whose server then sends a request for it to GitHub: so GitHub must have it
+# whole first (scripts/mirrored-release.sh), or the publish stops here, before
+# anything is built. Its own GitHub step may have failed when it was pushed.
 live=$(curl -fsSL "$url/releases/latest" 2>/dev/null | tr -d ' \r\n') || live=
 unlisted=
 if scripts/version.sh "$live"; then
-	[ "$live" = "$version" ] || [ -f "site/releases/$live/SHA256SUMS" ] ||
-		fail "$url serves release $live, which site/releases does not have; fetch it (SHA256SUMS and the files it lists, from $url/releases/$live/) before publishing"
-	if [ "$live" != "$version" ] && ! grep -qxF "$live" site/releases.txt; then
-		unlisted=$live
-		echo "publish: $url serves $live, which was pushed earlier without being listed in site/releases.txt; it is staged so its users keep it, and listed when $version is pushed." >&2
+	if [ "$live" != "$version" ]; then
+		scripts/mirrored-release.sh "$url" "$live" || exit 1
+		if ! grep -qxF "$live" site/releases.txt; then
+			unlisted=$live
+			echo "publish: $url serves $live, which was pushed earlier without being listed in site/releases.txt; it is listed when $version is pushed." >&2
+		fi
 	fi
 elif [ -n "$dry" ]; then
 	echo "publish: cannot read the live release from $url/releases/latest; not checked in a dry run" >&2
 else
-	fail "cannot read the live release from $url/releases/latest, so cannot check that it is kept"
+	fail "cannot read the live release from $url/releases/latest, so cannot tell whether it is listed"
 fi
 
-# And as a verified push served them: checked now, before anything is built or a tree made.
+# Where each release a verified push served is kept once.
 store=site/pushed/releases
-scripts/stage-releases.sh --link-from "$store" ${unlisted:+--live "$unlisted"} --check site || exit 1
 
 # The release is built in TMPDIR, by a dry run and a real publish alike, and
 # copied into site/releases only once it is pushed: until then a failure
@@ -216,7 +219,7 @@ tar -cf - --exclude '*_test.go' --exclude .DS_Store warp | tar -C "$tree" -xf -
 mkdir "$tree/site-src"
 cp site-src/main.go "$tree/site-src/"
 cp -R site-src/dist "$tree/site-src/dist"
-scripts/stage-releases.sh --link-from "$store" ${unlisted:+--live "$unlisted"} --new-from "$releases" site "$tree/site-src/releases" "$version"
+scripts/stage-releases.sh --link-from "$store" --new-from "$releases" site "$tree/site-src/releases" "$version"
 cat >"$tree/Dockerfile" <<EOF
 FROM golang:1.26 AS build
 WORKDIR /src
@@ -281,19 +284,20 @@ tagged=1
 lisa server push --name weft "$tree"
 pushed=1
 
-# Pushed, so published: the site may serve it from now on, and every later
-# publish must stage it. Listed at once, before waiting, so a wait that times
-# out cannot drop it (nor the live release this push carried).
+# Pushed, so published: the site may serve it from now on, and it is never
+# built again. Listed at once, before waiting, so a wait that times out cannot
+# lose that (nor the live release the list had missed).
 for v in $unlisted "$version"; do
 	scripts/published-releases.sh add site "$v" ||
-		fail "$v was pushed, but site/releases.txt could not be written; add the line $v to it by hand, so the next publish keeps $v."
+		fail "$v was pushed, but site/releases.txt could not be written; add the line $v to it by hand, so $v is never built again."
 done
-# And copied (never moved) into site/releases, as it was pushed, for the next
-# publish to stage; the build folder stays for the owner to trash.
+# And copied (never moved) into site/releases, as it was pushed: the GitHub
+# Release is made from there, and a rollback compares with it; the build
+# folder stays for the owner to trash.
 if ! { mkdir -p site/releases && cp -R "$releases/$version" "site/releases/$version" &&
 	diff -r "$releases/$version" "site/releases/$version" >/dev/null &&
 	printf '%s\n' "$version" >site/releases/latest; }; then
-	fail "$version was pushed and is listed in site/releases.txt, but its release could not be copied from $releases/$version into site/releases/$version; copy it there by hand, since the next publish stages it from there (and makes the GitHub Release from there: scripts/github-release.sh $version)."
+	fail "$version was pushed and is listed in site/releases.txt, but its release could not be copied from $releases/$version into site/releases/$version; copy it there by hand, since the GitHub Release is made from there (scripts/github-release.sh $version) and a rollback compares with it."
 fi
 
 # The GitHub Release, from the files the site serves (site/releases/$version,
@@ -308,7 +312,7 @@ fi
 
 # The server builds the image after the push; wait for the new site to answer.
 scripts/wait-live.sh "$version" ||
-	fail "$version was pushed and is listed in site/releases.txt (commit it), so the next publish stages it, but it is not verified live (see above); its tree stays in $tree: once $url serves $version, move it to site/pushed/$version for a rollback."
+	fail "$version was pushed and is listed in site/releases.txt (commit it), so it is never built again, but it is not verified live (see above); its tree stays in $tree: once $url serves $version, move it to site/pushed/$version for a rollback."
 
 # Only now, with the push verified, is its tree kept for a rollback.
 kept=site/pushed/$version
@@ -333,7 +337,7 @@ keep_releases() {
 	done
 }
 keep_releases ||
-	echo "publish: $kept holds every release it served, but not all could be kept once in $store; the next publish copies those again." >&2
+	echo "publish: $kept holds the release it served, but it could not be kept once in $store; a later staging of it copies it again." >&2
 echo "published weft $version at $url, tagged $tag; listed in site/releases.txt (commit it); its tree is $kept; its release build in $releases can be trashed"
 [ -n "$released" ] || [ -z "$gh_ready" ] ||
 	fail "$version is live and tagged $tag, but its GitHub Release is not made (see above); fix that and run scripts/github-release.sh $version."

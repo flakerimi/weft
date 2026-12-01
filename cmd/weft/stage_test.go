@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,9 +11,9 @@ import (
 	"testing"
 )
 
-// The published site must keep every real release so WEFT_VERSION pins keep working,
-// and must never carry a test build.
-func TestStageSiteKeepsReleasesDropsTestBuilds(t *testing.T) {
+// The static site's staging holds the page, the installers and one release,
+// the one named: no older release, and no test build.
+func TestStageSiteStagesTheLatestRelease(t *testing.T) {
 	skipWindows(t)
 	site := t.TempDir()
 	for _, f := range []string{"index.html", "install", "install.ps1"} {
@@ -28,22 +30,8 @@ func TestStageSiteKeepsReleasesDropsTestBuilds(t *testing.T) {
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, b)
 	}
-	var got []string
-	filepath.Walk(out, func(p string, fi os.FileInfo, _ error) error {
-		if !fi.IsDir() {
-			rel, _ := filepath.Rel(out, p)
-			got = append(got, rel)
-		}
-		return nil
-	})
-	sort.Strings(got)
-	want := []string{
-		"index.html", "install", "install.ps1",
-		"releases/0.0.1/SHA256SUMS", "releases/0.0.2/SHA256SUMS",
-		"releases/0.1.0-alpha.1/SHA256SUMS", "releases/latest",
-	}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("staged %v\nwant   %v", got, want)
+	if got, want := files(t, out), "index.html,install,install.ps1,releases/0.0.2/SHA256SUMS,releases/latest"; got != want {
+		t.Fatalf("staged %s\nwant   %s", got, want)
 	}
 	if b, _ := os.ReadFile(filepath.Join(out, "releases/latest")); string(b) != "0.0.2\n" {
 		t.Fatalf("latest %q", b)
@@ -93,8 +81,9 @@ func stageReleases(args ...string) (string, error) {
 	return string(b), err
 }
 
-// The Weft-built site stages the installers and every real release into its
-// public/ beside the files already there, and can do it again.
+// The Weft-built site stages the installers and the release site/releases/latest
+// names beside the files already there, and can do it again. Another release
+// goes into a folder of its own, never beside the one staged.
 func TestStageReleasesIntoSitePublic(t *testing.T) {
 	skipWindows(t)
 	site := fakeSite(t, "0.0.2", "0.0.1", "0.0.2", "0.0.0-test")
@@ -105,19 +94,31 @@ func TestStageReleasesIntoSitePublic(t *testing.T) {
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
-	want := "favicon.svg,install,install.ps1,releases/0.0.1/SHA256SUMS,releases/0.0.2/SHA256SUMS,releases/latest"
+	want := "favicon.svg,install,install.ps1,releases/0.0.2/SHA256SUMS,releases/latest"
 	if got := files(t, public); got != want {
 		t.Fatalf("staged %s\nwant   %s", got, want)
 	}
 	if b, _ := os.ReadFile(filepath.Join(public, "releases/latest")); string(b) != "0.0.2\n" {
 		t.Fatalf("latest %q", b)
 	}
-	// A version given names latest.
-	if out, err := stageReleases(site, public, "0.0.1"); err != nil {
+	// A version given is the one staged, and named latest.
+	fresh := t.TempDir()
+	if out, err := stageReleases(site, fresh, "0.0.1"); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if b, _ := os.ReadFile(filepath.Join(public, "releases/latest")); string(b) != "0.0.1\n" {
+	if got := files(t, fresh); got != "install,install.ps1,releases/0.0.1/SHA256SUMS,releases/latest" {
+		t.Fatalf("staged %s, want 0.0.1 alone", got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(fresh, "releases/latest")); string(b) != "0.0.1\n" {
 		t.Fatalf("latest %q after staging 0.0.1", b)
+	}
+	// Beside 0.0.2 it is refused, in one sentence, and the folder is as it was.
+	out, err := stageReleases(site, public, "0.0.1")
+	if err == nil || strings.TrimSpace(out) != "stage-releases: "+public+"/releases/0.0.2 is not the release to stage (the site serves only the latest, 0.0.1); move it out by hand" {
+		t.Fatalf("a second release beside the first: err %v, output %q", err, out)
+	}
+	if got := files(t, public); got != want {
+		t.Fatalf("a refused staging left %s", got)
 	}
 }
 
@@ -133,8 +134,9 @@ func TestStageReleasesWithoutReleases(t *testing.T) {
 	}
 }
 
-// A release the site would serve but site/releases no longer has, or a test
-// build named latest, is refused, and nothing is removed.
+// A release left staged that is not the latest, or a test build named
+// latest, is refused, and nothing is removed. A releases/latest that names a
+// release site/releases lacks stages the installers alone, and says so.
 func TestStageReleasesRefuses(t *testing.T) {
 	skipWindows(t)
 	site := fakeSite(t, "0.0.2", "0.0.2", "0.0.3-test")
@@ -142,7 +144,7 @@ func TestStageReleasesRefuses(t *testing.T) {
 	os.MkdirAll(filepath.Join(public, "releases", "0.0.1"), 0o755)
 	os.WriteFile(filepath.Join(public, "releases", "0.0.1", "SHA256SUMS"), []byte("old"), 0o644)
 	out, err := stageReleases(site, public)
-	if err == nil || !strings.Contains(out, "releases/0.0.1 is not a release to stage") {
+	if err == nil || !strings.Contains(out, "releases/0.0.1 is not the release to stage") {
 		t.Fatalf("stale release: err %v, output %q", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(public, "releases", "0.0.1", "SHA256SUMS")); err != nil {
@@ -153,14 +155,27 @@ func TestStageReleasesRefuses(t *testing.T) {
 	if err == nil || !strings.Contains(out, "does not exist or is a test build") {
 		t.Fatalf("test build as latest: err %v, output %q", err, out)
 	}
+
+	for _, named := range []string{"0.0.3-test", "0.0.7"} {
+		os.WriteFile(filepath.Join(site, "releases", "latest"), []byte(named+"\n"), 0o644)
+		fresh := t.TempDir()
+		out, err = stageReleases(site, fresh)
+		if err != nil || strings.TrimSpace(out) != "stage-releases: "+site+"/releases/latest names "+named+", which "+site+"/releases does not have (or is a test build); no release is staged" {
+			t.Fatalf("latest names %s: err %v, output %q", named, err, out)
+		}
+		if got := files(t, fresh); got != "install,install.ps1" {
+			t.Fatalf("latest names %s: staged %s, want the installers alone", named, got)
+		}
+	}
 }
 
-// Only the published releases (site/releases.txt) and the one being published
-// are staged: a folder left in site/releases (a dry run's build, a copy put
-// there by hand) is not, nor is it named latest.
-func TestStageReleasesStagesOnlyListedReleases(t *testing.T) {
+// One release is staged, the latest: not the other published ones
+// (site/releases.txt), which GitHub serves, nor a folder left in
+// site/releases (a dry run's build, a copy put there by hand). So a push
+// stays the size of one release however many were published.
+func TestStageReleasesStagesOnlyTheLatest(t *testing.T) {
 	skipWindows(t)
-	site := fakeSite(t, "0.0.9-leftover", "0.0.1", "0.0.2")
+	site := fakeSite(t, "0.0.2", "0.0.1", "0.0.2")
 	for _, v := range []string{"0.0.9-leftover", "0.0.3"} {
 		os.MkdirAll(filepath.Join(site, "releases", v), 0o755)
 		os.WriteFile(filepath.Join(site, "releases", v, "SHA256SUMS"), []byte(v), 0o644)
@@ -170,105 +185,90 @@ func TestStageReleasesStagesOnlyListedReleases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v: %s", err, msg)
 	}
-	if got := files(t, out); got != "install,install.ps1,releases/0.0.1/SHA256SUMS,releases/0.0.2/SHA256SUMS" {
-		t.Fatalf("staged %s, want the listed releases only", got)
+	if got := files(t, out); got != "install,install.ps1,releases/0.0.2/SHA256SUMS,releases/latest" {
+		t.Fatalf("staged %s, want the latest release only", got)
 	}
-	if !strings.Contains(msg, "names 0.0.9-leftover, which is not staged; leaving latest out") {
-		t.Fatalf("no word that latest names a release not staged: %q", msg)
-	}
-	// The version being published is staged beside them, and named latest.
+	// The version being published is the one staged, alone, and named latest.
 	next := filepath.Join(t.TempDir(), "releases")
 	if msg, err := stageReleases(site, next, "0.0.3"); err != nil {
 		t.Fatalf("%v: %s", err, msg)
 	}
-	if got := files(t, next); got != "install,install.ps1,releases/0.0.1/SHA256SUMS,releases/0.0.2/SHA256SUMS,releases/0.0.3/SHA256SUMS,releases/latest" {
-		t.Fatalf("staged %s", got)
+	if got := files(t, next); got != "install,install.ps1,releases/0.0.3/SHA256SUMS,releases/latest" {
+		t.Fatalf("staged %s, want 0.0.3 alone", got)
 	}
-	// A staging that holds the leftover is refused, not merged into.
+	if b, _ := os.ReadFile(filepath.Join(next, "releases/latest")); string(b) != "0.0.3\n" {
+		t.Fatalf("latest %q", b)
+	}
+	// A staging that holds a leftover is refused, not merged into.
 	os.MkdirAll(filepath.Join(next, "releases", "0.0.9-leftover"), 0o755)
 	os.WriteFile(filepath.Join(next, "releases", "0.0.9-leftover", "SHA256SUMS"), []byte("0.0.9-leftover"), 0o644)
-	if msg, err := stageReleases(site, next, "0.0.3"); err == nil || !strings.Contains(msg, "releases/0.0.9-leftover is not a release to stage") {
+	if msg, err := stageReleases(site, next, "0.0.3"); err == nil || !strings.Contains(msg, "releases/0.0.9-leftover is not the release to stage") {
 		t.Fatalf("a staged leftover: err %v, output %q", err, msg)
 	}
 }
 
-// The release the site serves now (--live), when site/releases.txt missed it
-// (its publish went live, but was not verified in time to be listed), is
-// staged beside the listed ones and the new one, so its users keep it; a
-// leftover that is neither listed, live nor new still is not.
-func TestStageReleasesKeepsTheLiveRelease(t *testing.T) {
+// An option the script does not take (--live, which staged a second release
+// before the site served only its latest) is refused in one sentence, and
+// nothing is staged: it is never read as the site's folder.
+func TestStageReleasesRefusesAnUnknownOption(t *testing.T) {
 	skipWindows(t)
-	site := fakeSite(t, "", "0.0.1", "0.0.2")
-	for _, v := range []string{"0.0.3", "0.0.4", "0.0.9-leftover"} {
-		os.MkdirAll(filepath.Join(site, "releases", v), 0o755)
-		os.WriteFile(filepath.Join(site, "releases", v, "SHA256SUMS"), []byte(v), 0o644)
-	}
-	if msg, err := stageReleases("--live", "0.0.3", "--check", site, "0.0.4"); err != nil {
-		t.Fatalf("check: %v: %s", err, msg)
-	}
+	site := fakeSite(t, "0.0.2", "0.0.1", "0.0.2")
 	out := filepath.Join(t.TempDir(), "releases")
-	if msg, err := stageReleases("--live", "0.0.3", site, out, "0.0.4"); err != nil {
-		t.Fatalf("%v: %s", err, msg)
+	msg, err := stageReleases("--live", "0.0.1", site, out, "0.0.2")
+	if err == nil || strings.TrimSpace(msg) != "stage-releases: --live is not an option; usage: scripts/stage-releases.sh [--link-from KEPT] [--new-from DIR] [--check] SITE_DIR [OUT_DIR] [LATEST_VERSION]" {
+		t.Fatalf("err %v, output %q", err, msg)
 	}
-	if got := files(t, out); got != "install,install.ps1,releases/0.0.1/SHA256SUMS,releases/0.0.2/SHA256SUMS,releases/0.0.3/SHA256SUMS,releases/0.0.4/SHA256SUMS,releases/latest" {
-		t.Fatalf("staged %s, want the listed, the live and the new release", got)
-	}
-	if b, _ := os.ReadFile(filepath.Join(out, "releases/latest")); string(b) != "0.0.4\n" {
-		t.Fatalf("latest %q", b)
-	}
-	// A live release site/releases does not have is refused, and nothing is staged.
-	fresh := filepath.Join(t.TempDir(), "releases")
-	msg, err := stageReleases("--live", "0.0.7", site, fresh, "0.0.4")
-	if err == nil || strings.TrimSpace(msg) != "stage-releases: "+site+"/releases/0.0.7, the release the site serves now, does not exist or is a test build" {
-		t.Fatalf("a live release that is missing: err %v, output %q", err, msg)
-	}
-	if _, err := os.Stat(fresh); err == nil {
+	if _, err := os.Stat(out); err == nil {
 		t.Fatal("staged something after refusing")
 	}
 }
 
-// Without site/releases.txt nothing says which releases are published, so nothing is staged.
-func TestStageReleasesNeedsTheList(t *testing.T) {
+// The list of published releases says nothing of what is staged: without it
+// the latest release is staged all the same.
+func TestStageReleasesNeedsNoList(t *testing.T) {
 	skipWindows(t)
 	site := fakeSite(t, "0.0.1", "0.0.1")
 	os.Remove(filepath.Join(site, "releases.txt"))
 	out := filepath.Join(t.TempDir(), "releases")
-	msg, err := stageReleases(site, out)
-	if err == nil || strings.TrimSpace(msg) != "stage-releases: "+site+"/releases.txt does not exist; it lists the releases the site has published, the ones staged" {
-		t.Fatalf("err %v, output %q", err, msg)
+	if msg, err := stageReleases(site, out); err != nil {
+		t.Fatalf("%v: %s", err, msg)
 	}
-	if _, err := os.Stat(out); err == nil {
-		t.Fatal("staged something without the list")
+	if got := files(t, out); got != "install,install.ps1,releases/0.0.1/SHA256SUMS,releases/latest" {
+		t.Fatalf("staged %s", got)
 	}
 }
 
 // With --link-from, a release already kept is linked from there, after
 // checking it is the same; one kept with other contents is refused, and
-// nothing is staged.
+// nothing is staged. One not kept is copied, never linked to the site's.
 func TestStageReleasesLinksKeptReleases(t *testing.T) {
 	skipWindows(t)
 	site := fakeSite(t, "0.0.2", "0.0.1", "0.0.2")
 	kept := t.TempDir()
-	os.MkdirAll(filepath.Join(kept, "0.0.1"), 0o755)
-	os.WriteFile(filepath.Join(kept, "0.0.1", "SHA256SUMS"), []byte("0.0.1"), 0o644)
+	os.MkdirAll(filepath.Join(kept, "0.0.2"), 0o755)
+	os.WriteFile(filepath.Join(kept, "0.0.2", "SHA256SUMS"), []byte("0.0.2"), 0o644)
 	out := filepath.Join(t.TempDir(), "releases")
 	if msg, err := stageReleases("--link-from", kept, site, out); err != nil {
 		t.Fatalf("%v: %s", err, msg)
 	}
-	if got := files(t, out); got != "install,install.ps1,releases/0.0.1/SHA256SUMS,releases/0.0.2/SHA256SUMS,releases/latest" {
+	if got := files(t, out); got != "install,install.ps1,releases/0.0.2/SHA256SUMS,releases/latest" {
 		t.Fatalf("staged %s", got)
 	}
-	if !sameFile(t, filepath.Join(kept, "0.0.1/SHA256SUMS"), filepath.Join(out, "releases/0.0.1/SHA256SUMS")) {
+	if !sameFile(t, filepath.Join(kept, "0.0.2/SHA256SUMS"), filepath.Join(out, "releases/0.0.2/SHA256SUMS")) {
 		t.Fatal("the kept release was copied, not linked")
 	}
-	if sameFile(t, filepath.Join(site, "releases/0.0.2/SHA256SUMS"), filepath.Join(out, "releases/0.0.2/SHA256SUMS")) {
+	other := filepath.Join(t.TempDir(), "releases")
+	if msg, err := stageReleases("--link-from", kept, site, other, "0.0.1"); err != nil {
+		t.Fatalf("%v: %s", err, msg)
+	}
+	if sameFile(t, filepath.Join(site, "releases/0.0.1/SHA256SUMS"), filepath.Join(other, "releases/0.0.1/SHA256SUMS")) {
 		t.Fatal("a release not kept was linked to the site's")
 	}
 
-	os.WriteFile(filepath.Join(kept, "0.0.1", "SHA256SUMS"), []byte("another build"), 0o644)
+	os.WriteFile(filepath.Join(kept, "0.0.2", "SHA256SUMS"), []byte("another build"), 0o644)
 	fresh := filepath.Join(t.TempDir(), "releases")
 	msg, err := stageReleases("--link-from", kept, site, fresh)
-	if err == nil || strings.TrimSpace(msg) != "stage-releases: "+site+"/releases/0.0.1 differs from "+kept+"/0.0.1, the release 0.0.1 a verified push served, whose users have its checksums; put "+kept+"/0.0.1 back in "+site+"/releases/0.0.1" {
+	if err == nil || strings.TrimSpace(msg) != "stage-releases: "+site+"/releases/0.0.2 differs from "+kept+"/0.0.2, the release 0.0.2 a verified push served, whose users have its checksums; put "+kept+"/0.0.2 back in "+site+"/releases/0.0.2" {
 		t.Fatalf("a kept release that differs: err %v, output %q", err, msg)
 	}
 	if _, err := os.Stat(fresh); err == nil {
@@ -276,15 +276,20 @@ func TestStageReleasesLinksKeptReleases(t *testing.T) {
 	}
 }
 
-// A dot-named file in a release (Finder's .DS_Store) is refused, not staged:
-// the server would refuse to start with it.
+// A dot-named file in the release to stage (Finder's .DS_Store) is refused,
+// not staged: the server would refuse to start with it. One in a release
+// that is not staged does not matter.
 func TestStageReleasesRefusesDotNames(t *testing.T) {
 	skipWindows(t)
 	site := fakeSite(t, "0.0.2", "0.0.1", "0.0.2")
 	os.WriteFile(filepath.Join(site, "releases/0.0.1/.DS_Store"), []byte("finder"), 0o644)
+	if msg, err := stageReleases(site, filepath.Join(t.TempDir(), "releases")); err != nil {
+		t.Fatalf("a dot name in a release not staged: %v: %s", err, msg)
+	}
+	os.WriteFile(filepath.Join(site, "releases/0.0.2/.DS_Store"), []byte("finder"), 0o644)
 	out := filepath.Join(t.TempDir(), "releases")
 	msg, err := stageReleases(site, out)
-	if err == nil || strings.TrimSpace(msg) != "stage-releases: "+site+"/releases/0.0.1 holds .DS_Store, named with a leading dot, which the site does not serve; move it out" {
+	if err == nil || strings.TrimSpace(msg) != "stage-releases: "+site+"/releases/0.0.2 holds .DS_Store, named with a leading dot, which the site does not serve; move it out" {
 		t.Fatalf("err %v, output %q", err, msg)
 	}
 	if _, err := os.Stat(out); err == nil {
@@ -297,21 +302,16 @@ func publishedReleases(args ...string) (string, error) {
 	return string(b), err
 }
 
-// Every version in site/releases.txt has been published; a push replaces the
-// whole site, so publishing is refused while one of them is not in site/releases.
-func TestPublishedReleasesRefusesAMissingOne(t *testing.T) {
+// The list records what was published; it no longer says what a push must
+// carry, so there is nothing to check: a published version site/releases
+// lacks stops nothing, and "check" is not a command.
+func TestPublishedReleasesHasNoCheck(t *testing.T) {
 	skipWindows(t)
 	site := fakeSite(t, "0.0.2", "0.0.2")
 	os.WriteFile(filepath.Join(site, "releases.txt"), []byte("0.0.1\n0.0.2\n"), 0o644)
 	out, err := publishedReleases("check", site)
-	if err == nil || !strings.Contains(out, "0.0.1") || strings.Count(strings.TrimSpace(out), "\n") != 0 {
-		t.Fatalf("missing 0.0.1: err %v, output %q (want one sentence naming it)", err, out)
-	}
-
-	site = fakeSite(t, "0.0.2", "0.0.1", "0.0.2")
-	os.WriteFile(filepath.Join(site, "releases.txt"), []byte("0.0.1\n0.0.2\n"), 0o644)
-	if out, err := publishedReleases("check", site); err != nil {
-		t.Fatalf("all present: %v: %s", err, out)
+	if err == nil || strings.TrimSpace(out) != "published-releases: usage: published-releases.sh add SITE_DIR VERSION" {
+		t.Fatalf("check: err %v, output %q", err, out)
 	}
 }
 
@@ -423,11 +423,11 @@ func TestStageReleasesRefusesADifferentStagedRelease(t *testing.T) {
 		if out, err := stageReleases(site, public); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
-		change(filepath.Join(public, "releases", "0.0.1"))
+		change(filepath.Join(public, "releases", "0.0.2"))
 		before := files(t, public)
 		out, err := stageReleases(site, public)
 		msg := strings.TrimSpace(out)
-		if err == nil || !strings.Contains(msg, "releases/0.0.1 differs from") || strings.Contains(msg, "\n") {
+		if err == nil || !strings.Contains(msg, "releases/0.0.2 differs from") || strings.Contains(msg, "\n") {
 			t.Fatalf("different staged release: err %v, output %q (want one sentence)", err, out)
 		}
 		if got := files(t, public); got != before {
@@ -473,7 +473,7 @@ func newFakeRepo(t *testing.T) *fakeRepo {
 			t.Fatal(err)
 		}
 	}
-	for _, s := range []string{"publish-site.sh", "rollback-site.sh", "publish-site-static.sh", "version.sh", "published-releases.sh", "wait-live.sh", "stage-releases.sh", "link-release.sh", "github-release.sh"} {
+	for _, s := range []string{"publish-site.sh", "rollback-site.sh", "publish-site-static.sh", "version.sh", "published-releases.sh", "wait-live.sh", "stage-releases.sh", "link-release.sh", "github-release.sh", "mirrored-release.sh"} {
 		b, err := os.ReadFile(filepath.Join("../../scripts", s))
 		if err != nil {
 			t.Fatal(err)
@@ -487,7 +487,7 @@ out="${2:-site/releases}"
 mkdir -p "$out/$1"
 [ -z "${RELEASE_FAILS:-}" ] || { echo "release: go build failed" >&2; exit 1; }
 echo "tarball of $1" >"$out/$1/weft_linux_amd64.tar.gz"
-echo "sums-of-$1  weft_linux_amd64.tar.gz" >"$out/$1/SHA256SUMS"
+(cd "$out/$1" && if command -v sha256sum >/dev/null; then sha256sum weft_linux_amd64.tar.gz; else shasum -a 256 weft_linux_amd64.tar.gz; fi) >"$out/$1/SHA256SUMS"
 echo "$1" >"$out/latest"
 echo "$1" >>"$FAKE/built"
 `, 0o755)
@@ -516,22 +516,58 @@ import (
 	"github.com/flakerimi/weft/warp"
 )
 
+// olderReleases sends a request for a release the site lacks to GitHub.
+func olderReleases() {}
+
 func main() { fmt.Println(weft.Version, warp.Name()) }
 `, 0o644)
 	write(r.root, "site/releases.txt", "0.0.1\n0.0.2\n", 0o644)
 	write(r.root, "site/install", "#!/bin/sh\n", 0o644)
 	write(r.root, "site/install.ps1", "# install.ps1\n", 0o644)
 	for _, v := range []string{"0.0.1", "0.0.2"} {
-		write(r.root, "site/releases/"+v+"/SHA256SUMS", "sums of "+v+"\n", 0o644)
+		write(r.root, "site/releases/"+v+"/SHA256SUMS", sumsOf(v), 0o644)
 		write(r.root, "site/releases/"+v+"/weft_linux_amd64.tar.gz", "tarball of "+v+"\n", 0o644)
+		// GitHub has a Release of each, with the same files.
+		write(r.fake, "github/v"+v+"/SHA256SUMS", sumsOf(v), 0o644)
+		write(r.fake, "github/v"+v+"/weft_linux_amd64.tar.gz", "tarball of "+v+"\n", 0o644)
 	}
-	// curl answers from the fake's state; lisa logs its arguments and serves
-	// the version the pushed Dockerfile builds.
+	// The site serves 0.0.2's files.
+	write(r.fake, "sites/0/0.0.2/SHA256SUMS", sumsOf("0.0.2"), 0o644)
+	write(r.fake, "sites/0/0.0.2/weft_linux_amd64.tar.gz", "tarball of 0.0.2\n", 0o644)
+	write(r.fake, "site-dir", filepath.Join(r.fake, "sites/0")+"\n", 0o644)
+	// curl answers from the fake's state: the site's latest and home, the
+	// releases the last push served ($FAKE/site-dir names their folder), and
+	// GitHub's release files from $FAKE/github/<tag>/ with the status -w asks
+	// for (200, or 404 for one that is not there; GITHUB_STATUS is another),
+	// and no answer at all with GITHUB_DOWN.
+	// lisa logs its arguments and serves the version the pushed Dockerfile
+	// builds, with the releases its tree holds.
 	bin := filepath.Join(r.fake, "bin")
 	write(bin, "curl", `#!/bin/sh
-for a; do url=$a; done
+status= quiet= prev=
+for a; do
+	[ "$prev" != -w ] || status=1
+	[ "$prev" != -o ] || [ "$a" != /dev/null ] || quiet=1
+	prev=$a url=$a
+done
 case "$url" in
+https://github.com/*/releases/download/*)
+	[ -z "${GITHUB_DOWN:-}" ] || { [ -z "$status" ] || printf '000'; exit 6; }
+	f="$FAKE/github/${url#*/releases/download/}"
+	code=${GITHUB_STATUS:-200}
+	[ -f "$f" ] || code=404
+	[ "$code" != 200 ] || [ -n "$quiet" ] || cat "$f"
+	if [ -n "$status" ]; then
+		[ -n "$quiet" ] || echo
+		printf '%s' "$code"
+	fi
+	;;
 */releases/latest) cat "$FAKE/latest" ;;
+*/releases/*)
+	f="$(cat "$FAKE/site-dir")/${url#*/releases/}"
+	[ -f "$f" ] || exit 22
+	cat "$f"
+	;;
 *) cat "$FAKE/home" ;;
 esac
 `, 0o755)
@@ -541,6 +577,15 @@ echo "$*" >>"$FAKE/lisa.log"
 [ "$1 $2 $3 $4" = "server push --name weft" ] && [ -f "$5/Dockerfile" ] || exit 2
 sed -n 's/.*weft.Version=\([^ "]*\).*/\1/p' "$5/Dockerfile" >"$FAKE/latest"
 (cd "$5" && find . -type f | sort) >"$FAKE/pushed-files"
+# The releases the site serves from now on: a copy of the tree's, in a folder of this push's own.
+served="$FAKE/sites/$(wc -l <"$FAKE/lisa.log" | tr -d ' ')"
+mkdir -p "$served"
+if [ -d "$5/site-src/releases/releases" ]; then
+	cp -R "$5/site-src/releases/releases/." "$served/"
+elif [ -d "$5/site-src/dist/releases" ]; then
+	cp -R "$5/site-src/dist/releases/." "$served/"
+fi
+echo "$served" >"$FAKE/site-dir"
 # What origin has at the push: the tag must be there first.
 v=$(cat "$FAKE/latest")
 if git --git-dir="$FAKE/origin.git" rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
@@ -563,6 +608,11 @@ case "$1 $2" in
 	[ -z "${GH_CREATE_FAILS:-}" ] || { echo "gh: HTTP 502" >&2; exit 1; }
 	echo "release $3" >>"$FAKE/order"
 	touch "$FAKE/release-$3"
+	# The files it was given are the Release's.
+	mkdir -p "$FAKE/github/$3"
+	for a; do
+		[ ! -f "$a" ] || cp "$a" "$FAKE/github/$3/"
+	done
 	;;
 *) exit 2 ;;
 esac
@@ -614,6 +664,31 @@ func (r *fakeRepo) read(name string) string {
 	return string(b)
 }
 
+// serves makes weft.base.al serve release v as its latest, with the files a
+// release has; with mirrored, GitHub has its Release too, with the same files.
+func (r *fakeRepo) serves(t *testing.T, v string, mirrored bool) {
+	t.Helper()
+	dirs := []string{filepath.Join(strings.TrimSpace(r.fakeFile("site-dir")), v)}
+	if mirrored {
+		dirs = append(dirs, filepath.Join(r.fake, "github", "v"+v))
+	}
+	for _, dir := range dirs {
+		os.MkdirAll(dir, 0o755)
+		for name, data := range map[string]string{"SHA256SUMS": sumsOf(v), "weft_linux_amd64.tar.gz": "tarball of " + v + "\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	os.WriteFile(filepath.Join(r.fake, "latest"), []byte(v+"\n"), 0o644)
+}
+
+// sumsOf is the SHA256SUMS of the fake release v: the checksum of its one
+// archive, "tarball of <v>\n", as sha256sum writes it.
+func sumsOf(v string) string {
+	return fmt.Sprintf("%x  weft_linux_amd64.tar.gz\n", sha256.Sum256([]byte("tarball of "+v+"\n")))
+}
+
 func (r *fakeRepo) lisa() string {
 	b, _ := os.ReadFile(filepath.Join(r.fake, "lisa.log"))
 	return string(b)
@@ -663,7 +738,7 @@ func TestPublishSiteKeepsOneTreePerVersion(t *testing.T) {
 		}
 	}
 	got := files(t, pushed)
-	for _, want := range []string{"0.0.3/site-src/releases/install", "0.0.3/site-src/releases/install.ps1", "0.0.3/site-src/releases/releases/0.0.1/SHA256SUMS",
+	for _, want := range []string{"0.0.3/site-src/releases/install", "0.0.3/site-src/releases/install.ps1",
 		"0.0.3/site-src/releases/releases/0.0.3/SHA256SUMS", "0.0.4/site-src/releases/releases/0.0.4/SHA256SUMS", "0.0.4/go.mod",
 		"0.0.4/site-src/dist/index.html", "0.0.4/site-src/main.go", "0.0.4/version.go", "0.0.4/warp/warp.go", "0.0.4/warp/data/data.go"} {
 		if !strings.Contains(","+got+",", ","+want+",") {
@@ -672,6 +747,12 @@ func TestPublishSiteKeepsOneTreePerVersion(t *testing.T) {
 	}
 	if strings.Contains(got, "_test.go") || strings.Contains(got, "site-src/dist/releases") || strings.Contains(got, "site-src/dist/install") {
 		t.Fatalf("site/pushed holds %s", got)
+	}
+	// Each tree serves one release, its own: not the published ones before it.
+	for _, v := range []string{"0.0.3", "0.0.4"} {
+		if got, want := files(t, filepath.Join(pushed, v, "site-src/releases")), "install,install.ps1,releases/"+v+"/SHA256SUMS,releases/"+v+"/weft_linux_amd64.tar.gz,releases/latest"; got != want {
+			t.Errorf("the tree kept for %s serves %s\nwant %s", v, got, want)
+		}
 	}
 	var names []string
 	entries, _ := os.ReadDir(pushed)
@@ -723,7 +804,7 @@ func TestPublishSiteKeepsEachReleaseOnce(t *testing.T) {
 	}
 	pushed := filepath.Join(r.root, "site", "pushed")
 	var want []string
-	for _, v := range []string{"0.0.1", "0.0.2", "0.0.3", "0.0.4"} {
+	for _, v := range []string{"0.0.3", "0.0.4"} {
 		want = append(want, v+"/SHA256SUMS", v+"/weft_linux_amd64.tar.gz")
 	}
 	if got := files(t, filepath.Join(pushed, "releases")); got != strings.Join(want, ",") {
@@ -735,23 +816,19 @@ func TestPublishSiteKeepsEachReleaseOnce(t *testing.T) {
 			t.Errorf("site/pushed/releases/%s is %v, writable", f, fi.Mode().Perm())
 		}
 	}
-	for _, v := range []string{"0.0.1", "0.0.2", "0.0.3", "0.0.4"} {
+	for _, v := range []string{"0.0.3", "0.0.4"} {
 		kept := filepath.Join(pushed, "releases", v, "SHA256SUMS")
-		for _, tree := range []string{"0.0.3", "0.0.4"} {
-			if tree == "0.0.3" && v == "0.0.4" {
-				continue
-			}
-			if !sameFile(t, kept, filepath.Join(pushed, tree, "site-src/releases/releases", v, "SHA256SUMS")) {
-				t.Errorf("the tree kept for %s holds its own copy of release %s", tree, v)
-			}
+		if !sameFile(t, kept, filepath.Join(pushed, v, "site-src/releases/releases", v, "SHA256SUMS")) {
+			t.Errorf("the tree kept for %s holds its own copy of its release", v)
 		}
 		if sameFile(t, kept, filepath.Join(r.root, "site/releases", v, "SHA256SUMS")) {
 			t.Errorf("release %s is kept as a link to site/releases", v)
 		}
 	}
 
-	// A kept release rebuilt in site/releases, in place, changes no tree, and
-	// the next publish is refused: its users have the kept checksums.
+	// A kept release rebuilt in site/releases, in place, changes no tree. The
+	// next publish does not carry that release, so it goes on; a rollback to
+	// it is what is refused (TestRollbackSite).
 	sums := filepath.Join(r.root, "site/releases/0.0.3/SHA256SUMS")
 	f, err := os.OpenFile(sums, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
@@ -759,23 +836,17 @@ func TestPublishSiteKeepsEachReleaseOnce(t *testing.T) {
 	}
 	f.WriteString("rebuilt\n")
 	f.Close()
-	if got := r.read("site/pushed/0.0.3/site-src/releases/releases/0.0.3/SHA256SUMS"); got != "sums-of-0.0.3  weft_linux_amd64.tar.gz\n" {
+	if got := r.read("site/pushed/0.0.3/site-src/releases/releases/0.0.3/SHA256SUMS"); got != sumsOf("0.0.3") {
 		t.Fatalf("the kept tree's release changed to %q", got)
 	}
-	pushes := r.lisa()
-	out, err := r.run("publish-site.sh", "0.0.5")
-	if err == nil || !strings.Contains(lastLine(out), "stage-releases: site/releases/0.0.3 differs from site/pushed/releases/0.0.3") {
-		t.Fatalf("publish after a kept release changed: err %v\n%s", err, out)
+	if out, err := r.run("publish-site.sh", "0.0.5"); err != nil {
+		t.Fatalf("publish after an older release changed: %v\n%s", err, out)
 	}
-	if r.lisa() != pushes {
-		t.Fatalf("lisa ran: %s", r.lisa())
+	if got := files(t, filepath.Join(pushed, "0.0.5/site-src/releases/releases")); got != "0.0.5/SHA256SUMS,0.0.5/weft_linux_amd64.tar.gz,latest" {
+		t.Fatalf("0.0.5 was pushed with %s", got)
 	}
-	// Refused before anything is built or a tree is made.
-	if b, _ := os.ReadFile(filepath.Join(r.fake, "built")); strings.Contains(string(b), "0.0.5") {
-		t.Fatalf("release.sh built 0.0.5 before the refusal")
-	}
-	if left, _ := filepath.Glob(filepath.Join(pushed, ".weft-site-push.*")); len(left) != 0 {
-		t.Fatalf("a refused publish left %v", left)
+	if out, err := r.run("rollback-site.sh", "0.0.3"); err == nil || !strings.Contains(out, "the tree kept for 0.0.3 does not serve the release 0.0.3 as site/releases/0.0.3 has it") {
+		t.Fatalf("rollback to the changed release: err %v\n%s", err, out)
 	}
 }
 
@@ -788,7 +859,7 @@ func TestRollbackSiteRefusesAChangedTarball(t *testing.T) {
 		t.Fatalf("publish: %v\n%s", err, out)
 	}
 	pushes := r.lisa()
-	tarball := filepath.Join(r.root, "site/pushed/0.0.3/site-src/releases/releases/0.0.1/weft_linux_amd64.tar.gz")
+	tarball := filepath.Join(r.root, "site/pushed/0.0.3/site-src/releases/releases/0.0.3/weft_linux_amd64.tar.gz")
 	os.Chmod(tarball, 0o644)
 	f, err := os.OpenFile(tarball, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
@@ -797,7 +868,7 @@ func TestRollbackSiteRefusesAChangedTarball(t *testing.T) {
 	f.WriteString("corrupt\n")
 	f.Close()
 	out, err := r.run("rollback-site.sh", "0.0.3")
-	if err == nil || out != "rollback: the tree kept for 0.0.3 does not serve the published release 0.0.1 as site/releases has it, so pushing it would drop or change that release; publish a new version with scripts/publish-site.sh instead." {
+	if err == nil || out != "rollback: the tree kept for 0.0.3 does not serve the release 0.0.3 as site/releases/0.0.3 has it, so pushing it would change a release its users have checksums for; publish a new version with scripts/publish-site.sh instead." {
 		t.Fatalf("err %v, output %q", err, out)
 	}
 	if r.lisa() != pushes {
@@ -844,20 +915,20 @@ func (r *fakeRepo) failWaitLive(t *testing.T) func() {
 
 // A pushed release counts as published, so it is listed when its push
 // succeeds, not after wait-live: when wait-live then times out it stays
-// listed, and the next publish stages it. Chained: X (0.0.3) is live but not
-// listed; Y (0.0.4) stages and lists it, then times out itself; Z (0.0.5)
-// still stages X, Y and Z.
-func TestPublishSiteKeepsReleasesThroughChainedTimeouts(t *testing.T) {
+// listed, and is never built again. Chained: X (0.0.3) is live but not
+// listed; Y (0.0.4) lists it, then times out itself; Z (0.0.5) is published
+// with X and Y both listed, and carries Z alone.
+func TestPublishSiteListsReleasesThroughChainedTimeouts(t *testing.T) {
 	skipWindows(t)
 	r := newFakeRepo(t)
 	os.MkdirAll(filepath.Join(r.root, "site/releases/0.0.3"), 0o755)
-	os.WriteFile(filepath.Join(r.root, "site/releases/0.0.3/SHA256SUMS"), []byte("sums of 0.0.3\n"), 0o644)
-	os.WriteFile(filepath.Join(r.fake, "latest"), []byte("0.0.3\n"), 0o644)
+	os.WriteFile(filepath.Join(r.root, "site/releases/0.0.3/SHA256SUMS"), []byte(sumsOf("0.0.3")), 0o644)
+	r.serves(t, "0.0.3", true)
 
 	restore := r.failWaitLive(t)
 	out, err := r.run("publish-site.sh", "0.0.4")
 	restore()
-	if err == nil || !strings.Contains(lastLine(out), "publish: 0.0.4 was pushed and is listed in site/releases.txt (commit it), so the next publish stages it, but it is not verified live (see above)") {
+	if err == nil || !strings.Contains(lastLine(out), "publish: 0.0.4 was pushed and is listed in site/releases.txt (commit it), so it is never built again, but it is not verified live (see above)") {
 		t.Fatalf("a timed-out publish: err %v, output\n%s", err, out)
 	}
 	if got := r.read("site/releases.txt"); got != "0.0.1\n0.0.2\n0.0.3\n0.0.4\n" {
@@ -868,9 +939,13 @@ func TestPublishSiteKeepsReleasesThroughChainedTimeouts(t *testing.T) {
 		t.Fatalf("publish 0.0.5: %v\n%s", err, out)
 	}
 	pushed, _ := os.ReadFile(filepath.Join(r.fake, "pushed-files"))
-	for _, v := range []string{"0.0.1", "0.0.2", "0.0.3", "0.0.4", "0.0.5"} {
-		if !strings.Contains(string(pushed), "./site-src/releases/releases/"+v+"/SHA256SUMS") {
-			t.Errorf("publish 0.0.5 dropped release %s:\n%s", v, pushed)
+	if !strings.Contains(string(pushed), "./site-src/releases/releases/0.0.5/SHA256SUMS") || strings.Count(string(pushed), "/SHA256SUMS") != 1 {
+		t.Errorf("publish 0.0.5 pushed other releases than its own:\n%s", pushed)
+	}
+	// Neither may be built again, though the site no longer has them.
+	for _, v := range []string{"0.0.3", "0.0.4"} {
+		if out, err := r.run("publish-site.sh", v); err == nil || !strings.Contains(out, v+" is already published (site/releases.txt lists it)") {
+			t.Errorf("publishing %s again: err %v\n%s", v, err, out)
 		}
 	}
 	if got := r.read("site/releases.txt"); got != "0.0.1\n0.0.2\n0.0.3\n0.0.4\n0.0.5\n" {
@@ -879,13 +954,13 @@ func TestPublishSiteKeepsReleasesThroughChainedTimeouts(t *testing.T) {
 }
 
 // A real publish that cannot read the live release refuses before building
-// anything: it cannot tell which release it must keep.
+// anything: it cannot tell whether that release is listed as published.
 func TestPublishSiteRefusesAnUnreachableSite(t *testing.T) {
 	skipWindows(t)
 	r := newFakeRepo(t)
 	os.Remove(filepath.Join(r.fake, "latest"))
 	out, err := r.run("publish-site.sh", "0.0.3")
-	if err == nil || out != "publish: cannot read the live release from https://weft.base.al/releases/latest, so cannot check that it is kept" {
+	if err == nil || out != "publish: cannot read the live release from https://weft.base.al/releases/latest, so cannot tell whether it is listed" {
 		t.Fatalf("err %v, output %q", err, out)
 	}
 	if b, err := os.ReadFile(filepath.Join(r.fake, "built")); err == nil {
@@ -915,7 +990,7 @@ func TestPublishSiteWhenLiveIsTheNewVersion(t *testing.T) {
 	}
 }
 
-// When the site serves a listed release, nothing is said about it and nothing extra is staged.
+// When the site serves a listed release, nothing is said about it, and the push carries the new release alone.
 func TestPublishSiteWhenLiveIsListed(t *testing.T) {
 	skipWindows(t)
 	r := newFakeRepo(t)
@@ -927,8 +1002,8 @@ func TestPublishSiteWhenLiveIsListed(t *testing.T) {
 		t.Fatalf("a listed live release was reported as unlisted:\n%s", out)
 	}
 	pushed, _ := os.ReadFile(filepath.Join(r.fake, "pushed-files"))
-	if got := strings.Count(string(pushed), "/SHA256SUMS"); got != 3 {
-		t.Fatalf("pushed %d releases, want 0.0.1 to 0.0.3:\n%s", got, pushed)
+	if got := strings.Count(string(pushed), "/SHA256SUMS"); got != 1 || !strings.Contains(string(pushed), "./site-src/releases/releases/0.0.3/SHA256SUMS") {
+		t.Fatalf("pushed %d releases, want 0.0.3 alone:\n%s", got, pushed)
 	}
 }
 
@@ -1046,7 +1121,7 @@ func TestPublishSiteSaysWhenTheListCannotBeWritten(t *testing.T) {
 	os.Chmod(list, 0o444)
 	defer os.Chmod(list, 0o644)
 	out, err := r.run("publish-site.sh", "0.0.3")
-	if err == nil || !strings.Contains(out, "publish: 0.0.3 was pushed, but site/releases.txt could not be written; add the line 0.0.3 to it by hand, so the next publish keeps 0.0.3.") {
+	if err == nil || !strings.Contains(out, "publish: 0.0.3 was pushed, but site/releases.txt could not be written; add the line 0.0.3 to it by hand, so 0.0.3 is never built again.") {
 		t.Fatalf("err %v, output\n%s", err, out)
 	}
 }
@@ -1098,7 +1173,7 @@ func TestPublishSiteDryRunPushesNothing(t *testing.T) {
 	if len(trees) != 1 || !strings.Contains(out, "the tree is "+trees[0]) {
 		t.Fatalf("dry run trees %v, output\n%s", trees, out)
 	}
-	if got := files(t, filepath.Join(trees[0], "site-src/releases")); got != "install,install.ps1,releases/0.0.1/SHA256SUMS,releases/0.0.1/weft_linux_amd64.tar.gz,releases/0.0.2/SHA256SUMS,releases/0.0.2/weft_linux_amd64.tar.gz,releases/0.0.3/SHA256SUMS,releases/0.0.3/weft_linux_amd64.tar.gz,releases/latest" {
+	if got := files(t, filepath.Join(trees[0], "site-src/releases")); got != "install,install.ps1,releases/0.0.3/SHA256SUMS,releases/0.0.3/weft_linux_amd64.tar.gz,releases/latest" {
 		t.Fatalf("the dry run's tree stages %s", got)
 	}
 	if out, err := r.run("publish-site.sh", "0.0.3"); err != nil {
@@ -1131,35 +1206,143 @@ func TestPublishSiteTreeCompiles(t *testing.T) {
 	}
 }
 
-// A publish keeps the release the site serves now, even when site/releases.txt
-// missed it (pushed by a publish from before a push was listed at once), says
-// so, and lists it when the new one is pushed; a leftover folder that is
-// neither listed, live nor new is not pushed.
-func TestPublishSiteKeepsALiveUnlistedRelease(t *testing.T) {
+// A release the site serves now that site/releases.txt missed (pushed by a
+// publish from before a push was listed at once) is listed when the new one
+// is pushed, so it is never built again, and the publish says so; neither it
+// nor a leftover folder is pushed. One GitHub does not have stops the
+// publish, as for any release the site serves: the push would take it off
+// the site, and nothing else would have it.
+func TestPublishSiteListsALiveUnlistedRelease(t *testing.T) {
 	skipWindows(t)
 	r := newFakeRepo(t)
 	for _, v := range []string{"0.0.3", "0.0.9-leftover"} {
 		os.MkdirAll(filepath.Join(r.root, "site/releases", v), 0o755)
-		os.WriteFile(filepath.Join(r.root, "site/releases", v, "SHA256SUMS"), []byte("sums of "+v+"\n"), 0o644)
+		os.WriteFile(filepath.Join(r.root, "site/releases", v, "SHA256SUMS"), []byte(sumsOf(v)), 0o644)
 	}
-	os.WriteFile(filepath.Join(r.fake, "latest"), []byte("0.0.3\n"), 0o644)
+	r.serves(t, "0.0.3", true)
 	out, err := r.run("publish-site.sh", "0.0.4")
 	if err != nil {
 		t.Fatalf("publish: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "publish: https://weft.base.al serves 0.0.3, which was pushed earlier without being listed in site/releases.txt; it is staged so its users keep it, and listed when 0.0.4 is pushed") {
+	if !strings.Contains(out, "publish: https://weft.base.al serves 0.0.3, which was pushed earlier without being listed in site/releases.txt; it is listed when 0.0.4 is pushed.") {
 		t.Fatalf("the publish does not say 0.0.3 was missing from site/releases.txt:\n%s", out)
 	}
 	pushed, _ := os.ReadFile(filepath.Join(r.fake, "pushed-files"))
-	if !strings.Contains(string(pushed), "./site-src/releases/releases/0.0.3/SHA256SUMS") {
-		t.Fatalf("the live release 0.0.3 was not pushed:\n%s", pushed)
-	}
-	if strings.Contains(string(pushed), "0.0.9-leftover") {
-		t.Fatalf("the leftover was pushed:\n%s", pushed)
+	if strings.Contains(string(pushed), "releases/releases/0.0.3/") || strings.Contains(string(pushed), "0.0.9-leftover") || strings.Count(string(pushed), "/SHA256SUMS") != 1 {
+		t.Fatalf("the push carries more than 0.0.4:\n%s", pushed)
 	}
 	if got := r.read("site/releases.txt"); got != "0.0.1\n0.0.2\n0.0.3\n0.0.4\n" {
 		t.Fatalf("releases.txt %q", got)
 	}
+
+	// Live, unlisted, and not at GitHub: refused before anything is built.
+	r.serves(t, "0.0.7", false)
+	pushes := r.lisa()
+	out, err = r.run("publish-site.sh", "0.0.5")
+	if err == nil || out != "mirrored-release: GitHub has no Release v0.0.7 with a SHA256SUMS (https://github.com/flakerimi/weft/releases/download/v0.0.7/SHA256SUMS is not there), and the next push takes 0.0.7 off https://weft.base.al, so installing 0.0.7 would stop working; run scripts/github-release.sh 0.0.7 first." {
+		t.Fatalf("an unlisted live release GitHub lacks: err %v, output %q", err, out)
+	}
+	if r.lisa() != pushes || strings.Contains(r.fakeFile("built"), "0.0.5") {
+		t.Fatalf("the refused publish built or pushed: %s", r.lisa())
+	}
+}
+
+// The site serves one release, and its server sends a request for another to
+// GitHub: so a publish that takes a release off the site first checks GitHub
+// has it whole. A release whose own GitHub step failed (gh signed out) stops
+// the next publish, and a dry run of it, before anything is built, with what
+// to run; once that Release is made, the publish goes through.
+func TestPublishSiteRefusesToRetireAReleaseGitHubLacks(t *testing.T) {
+	skipWindows(t)
+	r := newFakeRepo(t)
+	env := r.env
+	r.env = append(append([]string{}, env...), "GH_SIGNED_OUT=1")
+	if out, err := r.run("publish-site.sh", "0.0.3"); err == nil || !strings.Contains(out, "its GitHub Release is not made") {
+		t.Fatalf("a publish with gh signed out: err %v\n%s", err, out)
+	}
+	r.env = env
+	pushes := r.lisa()
+	want := "mirrored-release: GitHub has no Release v0.0.3 with a SHA256SUMS (https://github.com/flakerimi/weft/releases/download/v0.0.3/SHA256SUMS is not there), and the next push takes 0.0.3 off https://weft.base.al, so installing 0.0.3 would stop working; run scripts/github-release.sh 0.0.3 first."
+	for _, args := range [][]string{{"0.0.4"}, {"--dry-run", "0.0.4"}} {
+		out, err := r.run("publish-site.sh", args...)
+		if err == nil || lastLine(out) != want {
+			t.Fatalf("%v: err %v, output\n%s", args, err, out)
+		}
+	}
+	if r.lisa() != pushes || strings.Contains(r.fakeFile("built"), "0.0.4") {
+		t.Fatalf("the refused publish built or pushed: %s", r.lisa())
+	}
+	// GitHub not answering proves nothing: said apart, and nothing is pushed.
+	r.env = append(append([]string{}, env...), "GITHUB_DOWN=1")
+	out, err := r.run("publish-site.sh", "0.0.4")
+	if err == nil || lastLine(out) != "mirrored-release: cannot reach https://github.com/flakerimi/weft/releases/download/v0.0.3/SHA256SUMS (no answer), so cannot tell whether GitHub has release 0.0.3 whole; run it again when GitHub answers." {
+		t.Fatalf("GitHub down: err %v, output\n%s", err, out)
+	}
+	r.env = env
+	if r.lisa() != pushes {
+		t.Fatalf("lisa ran: %s", r.lisa())
+	}
+	if out, err := r.run("github-release.sh", "0.0.3"); err != nil {
+		t.Fatalf("github-release.sh 0.0.3: %v\n%s", err, out)
+	}
+	if out, err := r.run("publish-site.sh", "0.0.4"); err != nil {
+		t.Fatalf("publish 0.0.4 once 0.0.3 is at GitHub: %v\n%s", err, out)
+	}
+}
+
+// mirrored-release.sh passes only a Release with the checksums the site
+// serves and every file they list; each other case is one sentence that says
+// what to do.
+func TestMirroredRelease(t *testing.T) {
+	skipWindows(t)
+	r := newFakeRepo(t)
+	const site, hub = "https://weft.base.al", "https://github.com/flakerimi/weft/releases/download/v0.0.2"
+	if out, err := r.run("mirrored-release.sh", site, "0.0.2"); err != nil || out != "" {
+		t.Fatalf("a whole mirror: err %v, output %q", err, out)
+	}
+	// The Release checked is in the repository the site's server sends to,
+	// whatever WEFT_GITHUB_REPO names (here, one that does not exist).
+	script, _ := os.ReadFile("../../scripts/mirrored-release.sh")
+	server, _ := os.ReadFile("../../site-src/main.go")
+	if !strings.Contains(string(script), "\nrepo=flakerimi/weft\n") || !strings.Contains(string(server), `"https://github.com/flakerimi/weft/releases/download/v"`) {
+		t.Fatal("scripts/mirrored-release.sh and site-src/main.go do not name the same repository, flakerimi/weft")
+	}
+	refused := func(want string, args ...string) {
+		t.Helper()
+		out, err := r.run("mirrored-release.sh", args...)
+		if err == nil || out != "mirrored-release: "+want {
+			t.Fatalf("%v: err %v, output %q\nwant %q", args, err, out, "mirrored-release: "+want)
+		}
+	}
+	refused("give the site and a version like 0.0.1; usage: scripts/mirrored-release.sh URL VERSION.", site, "0.0.2; rm x")
+	refused("give the site and a version like 0.0.1; usage: scripts/mirrored-release.sh URL VERSION.")
+	// The site does not serve it: nothing to compare with.
+	refused("cannot read "+site+"/releases/0.0.1/SHA256SUMS, so cannot tell whether GitHub has release 0.0.1 whole; run it again when the site answers.", site, "0.0.1")
+	why := ", and the next push takes 0.0.2 off " + site + ", so installing 0.0.2 would stop working; "
+	tarball := filepath.Join(r.fake, "github/v0.0.2/weft_linux_amd64.tar.gz")
+	os.Rename(tarball, tarball+".away")
+	refused("the GitHub Release v0.0.2 lacks weft_linux_amd64.tar.gz, which its SHA256SUMS lists"+why+"add it first: gh release upload v0.0.2 site/releases/0.0.2/weft_linux_amd64.tar.gz --repo flakerimi/weft.", site, "0.0.2")
+	os.Rename(tarball+".away", tarball)
+	// An archive of the right name and other bytes (another build, an upload cut short) is not the release.
+	os.WriteFile(tarball, []byte("tarball of 0.0"), 0o644)
+	refused("the GitHub Release v0.0.2 holds a weft_linux_amd64.tar.gz that is not the one its SHA256SUMS lists (another build, or cut short)"+why+"replace it first: gh release upload v0.0.2 site/releases/0.0.2/weft_linux_amd64.tar.gz --clobber --repo flakerimi/weft.", site, "0.0.2")
+	os.WriteFile(tarball, []byte("tarball of 0.0.2\n"), 0o644)
+	// The checksums are compared byte for byte, a newline at the end included.
+	sums := filepath.Join(r.fake, "github/v0.0.2/SHA256SUMS")
+	os.WriteFile(sums, []byte(sumsOf("0.0.2")+"\n"), 0o644)
+	refused("the GitHub Release v0.0.2 has other checksums than "+site+" serves for 0.0.2"+why+"make that Release hold the files of site/releases/0.0.2 first.", site, "0.0.2")
+	os.WriteFile(sums, []byte("another-build  weft_linux_amd64.tar.gz\n"), 0o644)
+	refused("the GitHub Release v0.0.2 has other checksums than "+site+" serves for 0.0.2"+why+"make that Release hold the files of site/releases/0.0.2 first.", site, "0.0.2")
+	os.Rename(sums, sums+".away")
+	refused("GitHub has no Release v0.0.2 with a SHA256SUMS ("+hub+"/SHA256SUMS is not there)"+why+"run scripts/github-release.sh 0.0.2 first.", site, "0.0.2")
+	os.Rename(sums+".away", sums)
+	os.WriteFile(sums, []byte(sumsOf("0.0.2")), 0o644)
+	// An answer that is neither the file nor "no such file" proves nothing, and no answer neither.
+	env := r.env
+	r.env = append(append([]string{}, env...), "GITHUB_STATUS=503")
+	refused("cannot reach "+hub+"/SHA256SUMS (HTTP 503), so cannot tell whether GitHub has release 0.0.2 whole; run it again when GitHub answers.", site, "0.0.2")
+	r.env = append(append([]string{}, env...), "GITHUB_DOWN=1")
+	refused("cannot reach "+hub+"/SHA256SUMS (no answer), so cannot tell whether GitHub has release 0.0.2 whole; run it again when GitHub answers.", site, "0.0.2")
 }
 
 // The static site cannot come back: Lisa keeps the weft app a container.
@@ -1175,8 +1358,9 @@ func TestPublishSiteStaticRefuses(t *testing.T) {
 	}
 }
 
-// A rollback re-pushes a kept tree, but only one that still serves every
-// published release.
+// A rollback re-pushes a kept tree, which serves its own release: a later
+// version published since does not stop it (GitHub has that one), nor does a
+// published release site/releases no longer has.
 func TestRollbackSite(t *testing.T) {
 	skipWindows(t)
 	r := newFakeRepo(t)
@@ -1198,12 +1382,16 @@ func TestRollbackSite(t *testing.T) {
 	}
 	refused("rollback: give a version", "0.0.3\" -X x")
 	refused("rollback: site/pushed/0.0.9 holds no pushed tree", "0.0.9")
-	// 0.0.3's tree has no 0.0.4, which is published: pushing it would drop that.
-	refused("rollback: the tree kept for 0.0.3 does not serve the published release 0.0.4", "0.0.3")
-	// published-releases.sh check runs first.
+	// The release the tree serves must be as site/releases has it.
+	os.Rename(filepath.Join(r.root, "site/releases/0.0.4"), filepath.Join(r.tmp, "0.0.4"))
+	refused("rollback: the tree kept for 0.0.4 does not serve the release 0.0.4 as site/releases/0.0.4 has it", "0.0.4")
+	os.Rename(filepath.Join(r.tmp, "0.0.4"), filepath.Join(r.root, "site/releases/0.0.4"))
+	// An older published release that is no longer here stops nothing.
 	os.Rename(filepath.Join(r.root, "site/releases/0.0.1"), filepath.Join(r.tmp, "0.0.1"))
-	refused("published-releases: site/releases lacks the published release(s) 0.0.1", "0.0.4")
-	os.Rename(filepath.Join(r.tmp, "0.0.1"), filepath.Join(r.root, "site/releases/0.0.1"))
+	// The release the site serves now, 0.0.4, leaves it: GitHub must have it.
+	os.Rename(filepath.Join(r.fake, "github/v0.0.4"), filepath.Join(r.tmp, "v0.0.4"))
+	refused("mirrored-release: GitHub has no Release v0.0.4 with a SHA256SUMS", "0.0.3")
+	os.Rename(filepath.Join(r.tmp, "v0.0.4"), filepath.Join(r.fake, "github/v0.0.4"))
 
 	// A dry run names the tree and pushes nothing.
 	if out, err := r.run("rollback-site.sh", "--dry-run", "0.0.4"); err != nil || !strings.Contains(out, "site/pushed/0.0.4") {
@@ -1213,8 +1401,7 @@ func TestRollbackSite(t *testing.T) {
 		t.Fatalf("a dry run ran lisa: %s", r.lisa())
 	}
 
-	// Once 0.0.4 is no longer listed (its push was never verified), 0.0.3 may come back.
-	os.WriteFile(filepath.Join(r.root, "site/releases.txt"), []byte("0.0.1\n0.0.2\n0.0.3\n"), 0o644)
+	// 0.0.3 comes back though 0.0.4 was published after it.
 	out, err := r.run("rollback-site.sh", "0.0.3")
 	if err != nil {
 		t.Fatalf("rollback: %v\n%s", err, out)
@@ -1225,19 +1412,25 @@ func TestRollbackSite(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(r.fake, "latest")); strings.TrimSpace(string(b)) != "0.0.3" {
 		t.Fatalf("the site serves %q", b)
 	}
+	if got := r.read("site/releases.txt"); got != "0.0.1\n0.0.2\n0.0.3\n0.0.4\n" {
+		t.Fatalf("a rollback changed releases.txt to %q", got)
+	}
 }
 
 // A tree kept before releases moved out of the binary (as 0.0.3's was) has
 // them in its embedded build, site-src/dist/releases; it rolls back the same.
+// Such a tree, like any kept before the site sent older releases to GitHub,
+// serves only what it holds: it must hold every published release, so one
+// published since stops the rollback.
 func TestRollbackSiteToATreeThatEmbedsItsReleases(t *testing.T) {
 	skipWindows(t)
 	r := newFakeRepo(t)
 	tree := filepath.Join(r.root, "site/pushed/0.0.2")
 	for name, data := range map[string]string{
 		"Dockerfile": "RUN go build -ldflags \"-X github.com/flakerimi/weft.Version=0.0.2\" ./site-src\n",
-		"site-src/dist/releases/0.0.1/SHA256SUMS":              "sums of 0.0.1\n",
+		"site-src/dist/releases/0.0.1/SHA256SUMS":              sumsOf("0.0.1"),
 		"site-src/dist/releases/0.0.1/weft_linux_amd64.tar.gz": "tarball of 0.0.1\n",
-		"site-src/dist/releases/0.0.2/SHA256SUMS":              "sums of 0.0.2\n",
+		"site-src/dist/releases/0.0.2/SHA256SUMS":              sumsOf("0.0.2"),
 		"site-src/dist/releases/0.0.2/weft_linux_amd64.tar.gz": "tarball of 0.0.2\n",
 	} {
 		os.MkdirAll(filepath.Dir(filepath.Join(tree, name)), 0o755)
@@ -1249,11 +1442,30 @@ func TestRollbackSiteToATreeThatEmbedsItsReleases(t *testing.T) {
 	if got := lastLine(r.lisa()); got != "server push --name weft "+tree {
 		t.Fatalf("rollback pushed %q", got)
 	}
-	// And one that lacks a published release is refused, as a new tree is.
-	os.WriteFile(filepath.Join(tree, "site-src/dist/releases/0.0.1/SHA256SUMS"), []byte("other\n"), 0o644)
+	// And one whose own release changed is refused, as a new tree is.
+	os.WriteFile(filepath.Join(tree, "site-src/dist/releases/0.0.2/SHA256SUMS"), []byte("other\n"), 0o644)
 	out, err := r.run("rollback-site.sh", "0.0.2")
-	if err == nil || out != "rollback: the tree kept for 0.0.2 does not serve the published release 0.0.1 as site/releases has it, so pushing it would drop or change that release; publish a new version with scripts/publish-site.sh instead." {
+	if err == nil || out != "rollback: the tree kept for 0.0.2 does not serve the release 0.0.2 as site/releases/0.0.2 has it, so pushing it would change a release its users have checksums for; publish a new version with scripts/publish-site.sh instead." {
 		t.Fatalf("err %v, output %q", err, out)
+	}
+	os.WriteFile(filepath.Join(tree, "site-src/dist/releases/0.0.2/SHA256SUMS"), []byte(sumsOf("0.0.2")), 0o644)
+	// 0.0.3 is published since: this tree's server would answer 404 for it.
+	pushes := r.lisa()
+	os.WriteFile(filepath.Join(r.root, "site/releases.txt"), []byte("0.0.1\n0.0.2\n0.0.3\n"), 0o644)
+	out, err = r.run("rollback-site.sh", "0.0.2")
+	if err == nil || out != "rollback: the tree kept for 0.0.2 is from before the site sent older releases to GitHub, and does not serve the release 0.0.3 as site/releases has it, so installing 0.0.3 would stop working; publish a new version with scripts/publish-site.sh instead." {
+		t.Fatalf("a legacy tree after a later publish: err %v, output %q", err, out)
+	}
+	// The same for a release the site serves now that the list missed, though
+	// GitHub has it: this tree's server would not send anyone there.
+	os.WriteFile(filepath.Join(r.root, "site/releases.txt"), []byte("0.0.1\n0.0.2\n"), 0o644)
+	r.serves(t, "0.0.6", true)
+	out, err = r.run("rollback-site.sh", "0.0.2")
+	if err == nil || out != "rollback: the tree kept for 0.0.2 is from before the site sent older releases to GitHub, and does not serve the release 0.0.6 as site/releases has it, so installing 0.0.6 would stop working; publish a new version with scripts/publish-site.sh instead." {
+		t.Fatalf("a legacy tree and an unlisted live release: err %v, output %q", err, out)
+	}
+	if r.lisa() != pushes {
+		t.Fatalf("lisa ran: %s", r.lisa())
 	}
 }
 
