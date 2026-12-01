@@ -3,8 +3,9 @@
 // clockwise (up to six colours, --weft-chart-1 to -6), with each part named
 // beside it with its value and its share, and an optional line in the
 // middle. An svg image named by `label`, which takes focus: the arrow keys,
-// a pointer, or a press on touch mark a part and say it; a hidden table
-// carries the data. It redraws in place as its parts change.
+// a pointer, or a press on touch mark a part and say it, on its slice or on
+// its name beside the ring (a slice can be too thin to press); a hidden
+// table carries the data. It redraws in place as its parts change.
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useWeft } from '../adaptive/context.ts'
 import { useWidth } from '../adaptive/useWidth.ts'
@@ -117,9 +118,14 @@ function onKey(e: KeyboardEvent) {
   e.preventDefault()
   show(next)
 }
-/** A pointer over a slice marks it; only a press says it, so a mouse crossing the ring is quiet. */
+/**
+ * A pointer over a slice, or over a part's name beside the ring, marks the
+ * part; only a press says it, so a mouse crossing the ring is quiet. A part
+ * with no slice has nothing to mark.
+ */
 function over(i: number, e: PointerEvent) {
   const k = drawn.value.indexOf(i)
+  if (k < 0) return
   if (e.type === 'pointerdown') show(k)
   else active.value = k
 }
@@ -148,17 +154,19 @@ const isActive = (i: number) => active.value !== null && drawn.value[active.valu
       <p v-if="empty" class="weft-chart__empty">{{ t.empty }}</p>
       <p v-else-if="total" class="weft-donut__total">{{ total }}</p>
     </div>
-    <ul v-if="!empty" class="weft-donut__legend" aria-hidden="true">
-      <li v-for="(p, i) in parts" :key="i" :data-series="p.series" :data-active="isActive(i) ? '' : undefined">
+    <ul v-if="!empty" class="weft-donut__legend" aria-hidden="true" @pointerleave="leave">
+      <li v-for="(p, i) in parts" :key="i" :data-series="p.series" :data-active="isActive(i) ? '' : undefined" @pointerenter="over(i, $event)" @pointerdown="over(i, $event)">
         <span class="weft-chart__swatch" /><span class="weft-donut__name">{{ p.label }}</span><b>{{ p.value }}</b><span class="weft-donut__share">{{ p.share }}</span>
       </li>
     </ul>
-    <table v-if="!empty" class="weft-visually-hidden">
-      <caption>{{ label }}</caption>
-      <tbody>
-        <tr v-for="(p, i) in parts" :key="i"><th scope="row">{{ p.label }}</th><td>{{ p.value }}</td><td>{{ p.share }}</td></tr>
-      </tbody>
-    </table>
+    <div v-if="!empty" class="weft-chart__data weft-visually-hidden">
+      <table>
+        <caption>{{ label }}</caption>
+        <tbody>
+          <tr v-for="(p, i) in parts" :key="i"><th scope="row">{{ p.label }}</th><td>{{ p.value }}</td><td>{{ p.share }}</td></tr>
+        </tbody>
+      </table>
+    </div>
     <p v-if="!empty" :id="hintId" class="weft-visually-hidden">{{ t.keys }}</p>
     <p class="weft-chart__said weft-visually-hidden" aria-live="polite">{{ said }}</p>
   </div>

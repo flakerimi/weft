@@ -4,7 +4,7 @@ purpose: The parts of one whole as a ring, each named with its value and share.
 use: To show how one total divides among a few parts (orders by channel, storage by kind, accounts by plan), from an array or live data.
 avoid: To compare amounts that are not parts of a whole, use BarChart; for a trend, LineChart; past six parts, fold the smallest into "Other" or use a Table.
 adapts:
-  input: On touch a press on a slice marks its part and says it (a slice too thin to press is reached by the arrow keys); with a pointer the part under it is marked, and the mark goes when the pointer leaves.
+  input: On touch a press on a slice, or on the part's name beside the ring (44 px tall there), marks the part and says it; with a pointer the part under it is marked, and the mark goes when the pointer leaves.
   surface: Nothing changes in behaviour; its labels follow the surface's type scale.
   width: The ring sits beside its parts; when its own box is narrow (under 640 px) the parts go under it. CSS does it from `data-width`, so the server's markup serves every width.
 ---
@@ -30,7 +30,8 @@ The chart takes focus. The **arrow keys** move from part to part round the
 ring, **Home** and **End** go to the first and the last, and **Escape**
 clears the mark. The part marked stands out, the others step back, and it
 is said in a live region ("Online: 310, 62%") when the keys or a press
-move to it; `labels.keys` is the hint that the arrow keys move between
+move to it, on its slice or on its name beside the ring, which is how a
+slice too thin to press is chosen; `labels.keys` is the hint that the arrow keys move between
 points.
 
 Its parts can change in place: it redraws without remounting. Nothing is

@@ -50,7 +50,7 @@ describe('Sparkline', () => {
 
   it('carries a hidden table of its values, in order', async () => {
     await spark({ values: [1200, 1450] })
-    const table = $('table.weft-visually-hidden')
+    const table = $('.weft-chart__data.weft-visually-hidden > table')
     expect($('caption', table).textContent).toBe('Sign-ups this week')
     expect($$('tbody tr', table).map((tr) => [...tr.children].map((c) => `${c.tagName}:${c.textContent}`))).toEqual([
       ['TH:1', 'TD:1,200'],

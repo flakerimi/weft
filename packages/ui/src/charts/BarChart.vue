@@ -131,18 +131,20 @@ const { active, point, leave, onKey, clear, said } = useChartCursor(() => model.
         >{{ tick.text }}</span>
       </div>
     </div>
-    <table v-if="!model.empty" class="weft-visually-hidden">
-      <caption>{{ label }}</caption>
-      <thead>
-        <tr><td /><th v-for="(name, s) in model.columns" :key="s" scope="col">{{ name }}</th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="(row, k) in model.rows" :key="k">
-          <th scope="row">{{ row.x }}</th>
-          <td v-for="(value, s) in row.values" :key="s">{{ value }}</td>
-        </tr>
-      </tbody>
-    </table>
+    <div v-if="!model.empty" class="weft-chart__data weft-visually-hidden">
+      <table>
+        <caption>{{ label }}</caption>
+        <thead>
+          <tr><td /><th v-for="(name, s) in model.columns" :key="s" scope="col">{{ name }}</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="(row, k) in model.rows" :key="k">
+            <th scope="row">{{ row.x }}</th>
+            <td v-for="(value, s) in row.values" :key="s">{{ value }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <p v-if="!model.empty" :id="hintId" class="weft-visually-hidden">{{ t.keys }}</p>
     <p class="weft-chart__said weft-visually-hidden" aria-live="polite">{{ said }}</p>
   </div>

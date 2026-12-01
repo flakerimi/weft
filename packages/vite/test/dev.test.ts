@@ -439,7 +439,9 @@ describe('devSite', { timeout: 120_000 }, () => {
     for (const file of ['components/Counter.vue', 'content/posts.json']) {
       messages.length = 0
       writeFileSync(join(root, file), file.endsWith('.json') ? '["first", "third"]\n' : '<template><b>reloaded</b></template>\n')
-      expect(await until(() => reloads(messages).length > 0), file).toBe(true)
+      // 45 s for the watcher's report: what is tested is what the server sends
+      // for a change, and on a busy machine the report alone took over 20 s.
+      expect(await until(() => reloads(messages).length > 0, 45_000), file).toBe(true)
       // And no update in place, before or after it (a custom event, such as plugin-vue's file-changed, does nothing).
       await pause(300)
       expect(messages.filter((m) => m.type !== 'custom').map((m) => m.type), file).toEqual(['full-reload'])
@@ -524,13 +526,16 @@ describe('devSite', { timeout: 120_000 }, () => {
 
   /**
    * Writes content/posts.json every 60 ms, never pausing for the quiet
-   * period, until a reload comes (for at most about 10 s) and three times
+   * period, until a reload comes (for at most a minute) and three times
    * after it; then expects the first reload within about a second of the
-   * first change the server took, and one after the writes stop.
+   * first change the server took, and one after the writes stop. A minute,
+   * since what is tested is the wait after a change is taken, not how soon
+   * the watcher reports one: on a busy machine it reported, of 160 writes
+   * in 10 s, a handful, seconds apart, and the first after the writes ended.
    */
   async function writeOn(root: string, messages: HMRMessage[]) {
     const start0 = Date.now()
-    for (let i = 0, after = 0; i < 160 && after < 3; i++) {
+    for (let i = 0, after = 0; Date.now() - start0 < 60_000 && after < 3; i++) {
       writeFileSync(join(root, 'content/posts.json'), `["first", "write ${i}"]\n`)
       if (reloads(messages).length > 0) after++
       await pause(60)

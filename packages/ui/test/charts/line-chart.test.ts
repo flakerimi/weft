@@ -41,7 +41,7 @@ describe('LineChart', () => {
 
   it('carries a hidden table of its data: a row per month, a column per series', async () => {
     await chart()
-    const table = $('table.weft-visually-hidden')
+    const table = $('.weft-chart__data.weft-visually-hidden > table')
     expect($('caption', table).textContent).toBe('Sales by month')
     expect($$('thead th', table).map((th) => [th.getAttribute('scope'), th.textContent])).toEqual([
       ['col', 'Online'],

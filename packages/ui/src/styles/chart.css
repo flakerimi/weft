@@ -82,7 +82,11 @@
 /* The line in the middle lies over the ring's box: a pointer goes through it to the slices. */
 .weft-donut__total { pointer-events: none; position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 2.6em; color: var(--weft-color-text, CanvasText); font-weight: var(--weft-weight-heading, 600); text-align: center; }
 .weft-donut__legend { display: grid; gap: var(--weft-space-2, 8px); margin: 0; padding: 0; list-style: none; color: var(--weft-color-text, CanvasText); }
-.weft-donut__legend li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 4em; align-items: center; gap: var(--weft-space-2, 8px); }
+/* A chart's table of its data, hidden from sight. A table is as wide as its text whatever width it is given, so
+   it is this box round it that is cut to a pixel (.weft-visually-hidden): a long name cannot widen the page. */
+.weft-chart__data { max-inline-size: 1px; }
+/* A name is pressed to mark its part, so it is as tall as a hit target: 44 px on touch. */
+.weft-donut__legend li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 4em; align-items: center; gap: var(--weft-space-2, 8px); min-block-size: var(--weft-hit-min, 24px); }
 .weft-donut__legend li[data-active] .weft-donut__name { font-weight: var(--weft-weight-heading, 600); }
 .weft-donut__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .weft-donut__share { color: var(--weft-color-text-muted, GrayText); text-align: end; }
