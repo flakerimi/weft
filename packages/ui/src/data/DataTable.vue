@@ -378,16 +378,38 @@ const liveTopics = computed(() => (mounted.value ? [props.live ?? []].flat().map
 let unsubscribe: (() => void) | undefined
 let subscribing = 0
 let rereading: ReturnType<typeof setTimeout> | undefined
-function reread() {
-  rereading ??= setTimeout(() => {
+let quietInflight = false
+let rereadPending = false
+function scheduleReread() {
+  rereading ??= setTimeout(async () => {
     rereading = undefined
-    void table.value?.refresh({ quiet: true })
+    quietInflight = true
+    rereadPending = false
+    try {
+      await table.value?.refresh({ quiet: true })
+    } finally {
+      quietInflight = false
+      if (rereadPending && liveTopics.value) {
+        rereadPending = false
+        scheduleReread()
+      }
+    }
   }, 300)
+}
+function reread() {
+  if (quietInflight) {
+    rereadPending = true
+    return
+  }
+  scheduleReread()
 }
 watch(liveTopics, (topics) => {
   const mine = ++subscribing
   unsubscribe?.()
   unsubscribe = undefined
+  clearTimeout(rereading)
+  rereading = undefined
+  rereadPending = false
   if (!topics) return
   import('../live/load.ts').then(
     (m) => {
@@ -400,6 +422,7 @@ onScopeDispose(() => {
   subscribing++
   unsubscribe?.()
   clearTimeout(rereading)
+  rereadPending = false
 })
 
 function columnFormat(column: TableColumn<T>): 'image' | 'file' | undefined {

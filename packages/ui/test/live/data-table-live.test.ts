@@ -141,6 +141,34 @@ describe('DataTable live', () => {
     expect(list).toHaveBeenCalledTimes(1)
   })
 
+  it('coalesces notifications while a slow quiet read is in flight, renders its answer while events keep arriving, and schedules one trailing refresh', async () => {
+    const m = await table({ live: 'products' })
+    expect(names(m.el)[0]).toBe('Item 01')
+
+    list.mockImplementation(async (q: TableQuery): Promise<TableResult<Product>> => {
+      const sorted = [...rows].sort((a, b) => (q.sort === '-name' ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name)))
+      const start = (q.page - 1) * q.per_page
+      const snapshot = { items: sorted.slice(start, start + q.per_page), total: sorted.length }
+      await new Promise((r) => setTimeout(r, 550))
+      return snapshot
+    })
+    list.mockClear()
+
+    vi.useFakeTimers()
+    const seenMidway: string[] = []
+    for (let i = 1; i <= 10; i++) {
+      rows[0] = { ...rows[0]!, name: `Item 00-v${i}` }
+      FakeSource.last.send('products.updated', `b1-${i}`, { id: 1 })
+      await vi.advanceTimersByTimeAsync(300)
+      seenMidway.push(names(m.el)[0]!)
+    }
+    // While events 1..10 arrived every 300 ms and each read took 550 ms, completed reads rendered their changed rows instead of starving on 'Item 01'.
+    expect(seenMidway.some((s) => s.startsWith('Item 00-v'))).toBe(true)
+    // Let the in-flight read and its single trailing 300 ms refresh finish.
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(names(m.el)[0]).toBe('Item 00-v10')
+  })
+
   it('opens no stream without live', async () => {
     await table()
     expect(FakeSource.made).toHaveLength(0)
