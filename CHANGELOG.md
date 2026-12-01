@@ -7,7 +7,7 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 0.0.12 have no GitHub Release: they were published at weft.base.al, and
 `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## Unreleased
+## 0.0.28
 
 - Files and live data (0.4.0, W6).
 - `warp`: commit hooks (`warp.WithCommitHooks`, `warp.AfterCommit`, `warp.AfterCommitFor`, `warp.AfterTx`, `warp.AfterTxFor`), `warp.PermissionOf`, `warp.Streaming` and `warp.IsStreamingRequest` (exempting streaming and upload routes from `middleware`'s `REQUEST_TIMEOUT`, default `30s`, and ending open streams at once on stop while regular requests drain), `warp.Lookup`, and `auth.Check` for permission checks outside a route.
