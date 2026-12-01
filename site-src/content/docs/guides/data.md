@@ -287,7 +287,7 @@ func (s *Store[T]) DeleteBefore(ctx context.Context, field string, t time.Time) 
 func Resource[T any](app *warp.App, path string, store *Store[T], opts ...ResourceOption)
 func Each(opts ...warp.RouteOption) ResourceOption
 func PerAction(fn func(action string) []warp.RouteOption) ResourceOption
-func ByAction() ResourceOption // names the routes list, show… whatever the module's name
+func ByAction() ResourceOption
 ```
 
 The sections above say what each does; the [Go package reference](../reference/go.md) has `warp`'s.
