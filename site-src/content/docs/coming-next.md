@@ -53,6 +53,7 @@ The login works today, with four roles, sessions, invitations, sign-up, password
 
 - S3 storage (`STORAGE=s3`), signed URLs and image resizing;
 - a shared event bus across several server instances.
+- a press on a part's name beside a `DonutChart` to mark it: today touch reaches a part by its slice only, so one thinner than a finger's point is reached by the arrow keys, and read beside the ring and in the table.
 
 ## More modules
 
