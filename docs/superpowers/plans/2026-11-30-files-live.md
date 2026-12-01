@@ -293,8 +293,9 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
 - Consumes: the field's `format` (`image` or `file`), `accept`, `max` and `upload` (its POST path), as `Describe` gives them (Task 4).
 - Produces:
   - **`uploadFile(url: string, file: File, opts?: { signal?: AbortSignal; onProgress?: (fraction: number) => void }): Promise<FileRef>`**, where `FileRef = { id: number; name: string; type: string; size: number; url?: string }`. It uses `XMLHttpRequest`, which can report upload progress, as same-origin multipart. A non-2xx answer rejects with the `ApiError` shape `DataTable` already reads.
-  - **`EntityDialog`:**
-    - draws an `image` or `file` field as a single `FileUpload`, with its `accept` and `max-size`, and `upload` set to `uploadFile` on the rule's `upload` path;
+  - **`useFileFields()`:** a page whose table or dialog has `image` or `file` fields calls it once, as `useDateFields()` is called for dates, so a page without them carries none of `FileUpload`'s CSS. Without the call, a file field draws a read-only line with the file's name, and warns once in dev. (Call, Fable, 2026-12-01: `/components/data-table` would otherwise pass its budget.) `weft scaffold` writes the call (Task 9).
+  - **`EntityDialog`, once `useFileFields()` is called:**
+    - draws an `image` or `file` field as a single `FileUpload`, with its `accept` and `max-size`, and `upload` set to `uploadFile` on the resource's upload path (`RouteInfo.Uploads`);
     - the field's state becomes `{ id }` once uploaded;
     - the record's current file is shown and can be removed, which sends `null`;
     - an unchanged file field isn't sent in a PATCH.
@@ -326,7 +327,8 @@ Each task goes through a review (Fable's reviewer, plus Codex's second review) b
     - a topic added or removed reopens it with `last` set to the last id seen;
     - it's closed when the last user unmounts;
     - it does nothing on the server.
-    - On a 401 or 403 it calls `sessionEnded()` and stops.
+    - On a 401 or 403 it calls `sessionEnded()` and stops. On any other failure (`EventSource` never retries a non-200, such as a 503 past the stream cap) it reopens after a backoff of 1, 2, 4, then 8 s at most, with `last` set to the last id seen.
+    - It reopens with `last=` only when it opens a new `EventSource`; the stream itself prefers the browser's `Last-Event-ID` (Task 3's review, I2).
   - **`useLiveSeries(topic: string, pick: (e: LiveEvent) => number | null, opts?: { max?: number }): { points: Readonly<Ref<{ t: number; v: number }[]>> }`.** `max` defaults to 100, and `pick` returning `null` skips the event.
   - **`DataTable`'s `live?: string | string[]`:** on an event or a `reset`, it re-reads the current page, at most once per 300 ms, keeping the page, sort and selection.
 
