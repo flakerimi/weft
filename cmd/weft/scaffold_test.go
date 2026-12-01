@@ -313,7 +313,13 @@ func TestScaffoldDateAppBuilds(t *testing.T) {
 	if code, out, errs := scaffold(t, "bin", "title", "--plural", "storage"); code != 0 {
 		t.Fatalf("weft scaffold bin --plural storage: exit %d: %s%s", code, out, errs)
 	}
-	// A relation to it reads the client's group by the module's name.
+	// A relation to it reads the client's group by the module's own name,
+	// whatever app/modules.go imports the package as.
+	modPath := filepath.Join(app, "app", "modules.go")
+	renamed, _ := os.ReadFile(modPath)
+	if err := os.WriteFile(modPath, bytes.ReplaceAll(renamed, []byte("eventsapp"), []byte("calendarpkg")), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if code, out, errs := scaffold(t, "ticket", "title:string:required", "event:belongs_to:nullable"); code != 0 {
 		t.Fatalf("weft scaffold ticket event:belongs_to: exit %d: %s%s", code, out, errs)
 	}
@@ -324,7 +330,7 @@ func TestScaffoldDateAppBuilds(t *testing.T) {
 		t.Errorf("app/events/routes.go is not the module eventsapp with data.ByAction():\n%s", routes)
 	}
 	modules, _ := os.ReadFile(filepath.Join(app, "app", "modules.go"))
-	for _, want := range []string{"eventsapp \"myapp/app/events\"", "eventsapp.Module(),", "storageapp \"myapp/app/storage\"", "storageapp.Module(),"} {
+	for _, want := range []string{"calendarpkg \"myapp/app/events\"", "calendarpkg.Module(),", "storageapp \"myapp/app/storage\"", "storageapp.Module(),"} {
 		if !strings.Contains(string(modules), want) {
 			t.Errorf("app/modules.go lacks %q:\n%s", want, modules)
 		}

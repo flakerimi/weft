@@ -963,7 +963,7 @@ func planScaffold(appDir string, s scaffoldSpec) (*scaffoldPlan, error) {
 		return nil, err
 	}
 	r.ModuleName = used
-	r.TargetAPIs = aliasedModules(src, module+"/app/")
+	r.TargetAPIs = namedModules(appDir)
 	r.API = camel(used) // weft gen names the client's group by the module
 	if err := checkRelationTargets(appDir, src, &s, r); err != nil {
 		return nil, err
@@ -1613,20 +1613,33 @@ func (tag reflectStructTag) Lookup(key string) (value string, ok bool) {
 	return "", false
 }
 
-// aliasedModules gives, for each package under prefix that app/modules.go
-// imports by another name than its own (events as eventsapp), its folder and
-// the client's group of that name. A relation to such a resource reads
-// api.eventsapp, as weft gen names the group by the module.
-func aliasedModules(src []byte, prefix string) map[string]string {
-	f, err := parser.ParseFile(token.NewFileSet(), "app/modules.go", src, parser.ImportsOnly)
-	if err != nil {
-		return nil
-	}
+// moduleNameRe finds what a module's Name returns, as weft scaffold writes it.
+var moduleNameRe = regexp.MustCompile(`(?m)^func \([^)]*\) Name\(\) string \{\s*return "([^"]+)"\s*\}`)
+
+// namedModules gives, for each package folder under app/ whose module names
+// itself otherwise than its folder (events as eventsapp), the folder and the
+// client's group of that name. weft gen names a group by the module's own
+// Name, whatever app/modules.go imports the package as, so a relation to
+// such a resource reads api.eventsapp.
+func namedModules(appDir string) map[string]string {
 	out := map[string]string{}
-	for _, imp := range f.Imports {
-		p, _ := strconv.Unquote(imp.Path.Value)
-		if folder, ok := strings.CutPrefix(p, prefix); ok && imp.Name != nil && imp.Name.Name != folder {
-			out[folder] = camel(imp.Name.Name)
+	folders, _ := os.ReadDir(filepath.Join(appDir, "app"))
+	for _, d := range folders {
+		if !d.IsDir() {
+			continue
+		}
+		files, _ := filepath.Glob(filepath.Join(appDir, "app", d.Name(), "*.go"))
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(file)
+			if err != nil {
+				continue
+			}
+			if m := moduleNameRe.FindSubmatch(src); m != nil && string(m[1]) != d.Name() {
+				out[d.Name()] = camel(string(m[1]))
+			}
 		}
 	}
 	return out
