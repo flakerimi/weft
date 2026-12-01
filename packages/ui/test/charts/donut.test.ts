@@ -75,6 +75,28 @@ describe('DonutChart', () => {
     }
   })
 
+  it('gives a tiny part its own stretch of the ring wherever it comes, the next slice starting where it ends', async () => {
+    const ends = (d: string) => {
+      const points = [...d.matchAll(/(-?[\d.]+) (-?[\d.]+)(?=A|$)/g)].map((m) => `${m[1]} ${m[2]}`)
+      return [points[0]!, points.at(-1)!]
+    }
+    for (const items of [
+      [{ label: 'Rare', value: 1 }, { label: 'Most', value: 99_999_999 }],
+      [{ label: 'Most', value: 99_999_999 }, { label: 'Rare', value: 1 }],
+      [{ label: 'A', value: 1 }, { label: 'B', value: 1 }, { label: 'Most', value: 99_999_999 }],
+    ]) {
+      await chart({ items })
+      const ds = slices() as string[]
+      // Each slice starts where the one before it ends, and the last ends at the top: none lies on another.
+      for (let i = 1; i < ds.length; i++) expect(ends(ds[i]!)[0], JSON.stringify(items)).toBe(ends(ds[i - 1]!)[1])
+      expect(ends(ds.at(-1)!)[1]).toBe('50 8')
+      // And each has a length: it starts and ends on two points.
+      for (const d of ds) expect(ends(d)[0] === ends(d)[1] && d.match(/A/g)!.length === 1, d).toBe(false)
+      unmount!()
+      unmount = undefined
+    }
+  })
+
   it('says "No data" for no parts, a zero total, or nothing finite, and draws nothing', async () => {
     for (const items of [[], [{ label: 'A', value: 0 }], [{ label: 'A', value: NaN }, { label: 'B', value: -3 }]]) {
       await chart({ items })

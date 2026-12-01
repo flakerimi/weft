@@ -53,18 +53,24 @@ const parts = computed(() => {
   const share = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 })
   const drawn = (v: number) => Number.isFinite(v) && v > 0
   const sum = props.items.reduce((n, item) => n + (drawn(item.value) ? item.value : 0), 0)
+  // What each part is drawn as: its share, or half a degree when it is less,
+  // the room for those taken from the larger parts in proportion, so the
+  // slices fill the ring exactly and none lies on another.
+  const shares = props.items.map((item) => (drawn(item.value) && sum ? item.value / sum : 0))
+  const small = shares.filter((p) => p > 0 && p < MIN).length * MIN
+  const large = shares.reduce((n, p) => n + (p >= MIN ? p : 0), 0)
+  const shown = shares.map((p) => (p <= 0 ? 0 : p < MIN ? MIN : large ? (p * (1 - small)) / large : p))
   let from = 0
   return props.items.map((item, i) => {
     if (!drawn(item.value) || !sum) return { label: item.label, series: seriesColor(i), value: '', share: '', d: '' }
-    const part = item.value / sum
-    // Drawn at least half a degree wide, so the smallest part has a length.
-    const to = from + Math.max(part, MIN)
+    const part = shares[i]!
+    const to = from + shown[i]!
     // An arc that starts and ends on one point draws nothing, and one that
     // all but closes the ring rounds to that: past half the ring a slice is
     // two arcs through its middle, each under a half circle.
     const arc = (end: number) => `A${R} ${R} 0 0 1 ${on(end)}`
-    const d = part > 0.5 ? `M${on(from)}${arc(from + (to - from) / 2)}${arc(to)}` : `M${on(from)}${arc(to)}`
-    from += part
+    const d = shown[i]! > 0.5 ? `M${on(from)}${arc(from + (to - from) / 2)}${arc(to)}` : `M${on(from)}${arc(to)}`
+    from = to
     // A share the percent rounds to none or to all is not that: it says so.
     let text = share.format(part)
     if (text === share.format(0)) text = `<${share.format(0.001)}`

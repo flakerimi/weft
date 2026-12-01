@@ -61,7 +61,7 @@ component uses. Neither is counted in the rows below.
 | DateRangePicker | 25.75 | — | 2.73 | 28.47 |
 | Dialog | 8.07 | 0.70 | 2.27 | 10.34 |
 | Divider | 0.47 | — | 0.34 | 0.81 |
-| DonutChart | 2.64 | — | 1.43 | 4.06 |
+| DonutChart | 2.70 | — | 1.43 | 4.13 |
 | Drawer | 6.94 | 0.70 | 2.29 | 9.24 |
 | DropdownMenu | 15.05 | 0.70 | 2.34 | 17.39 |
 | EmptyState | 2.36 | 0.69 | 1.60 | 3.96 |
