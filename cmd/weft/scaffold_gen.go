@@ -44,6 +44,29 @@ func (r *resource) usesTime() bool {
 	return false
 }
 
+func (r *resource) usesFile() bool {
+	for _, f := range r.Fields {
+		if f.isFile() {
+			return true
+		}
+	}
+	return false
+}
+
+func (f scaffoldField) sampleUploadBytes() (name, dataExpr string) {
+	if f.Type == "file" && f.Accept != "" {
+		first, _, _ := strings.Cut(f.Accept, "|")
+		first = strings.ToLower(strings.TrimSpace(first))
+		switch {
+		case first == "application/pdf":
+			return "sample.pdf", `[]byte("%PDF-1.4\n%%EOF\n")`
+		case strings.HasPrefix(first, "text/"):
+			return "sample.txt", `[]byte("hello\n")`
+		}
+	}
+	return "sample.png", "samplePNG"
+}
+
 func (r *resource) model() ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(wrap("// ", fmt.Sprintf("Package %s keeps the %s: the model, kept in the %s table, and its six routes under /api/%s. weft scaffold wrote it; it is yours to change.", r.Plural, human(r.Plural), r.Plural, r.Plural)))
@@ -139,6 +162,7 @@ func (r *resource) story() ([]byte, error) {
 	}
 	pf := r.Fields[patch]
 	usesTime := pf.Type == "date" || pf.Type == "datetime"
+	usesFile := r.usesFile()
 	pkg, typ, api := r.Plural, r.Plural+"."+r.Type, "/api/"+r.Plural
 
 	seedTargets := r.SeedOrder
@@ -167,7 +191,14 @@ func (r *resource) story() ([]byte, error) {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "package %s_test\n\nimport (\n", pkg)
-	b.WriteString("\t\"net/http\"\n\t\"path/filepath\"\n\t\"slices\"\n\t\"strconv\"\n\t\"testing\"\n")
+	if usesFile {
+		b.WriteString("\t\"bytes\"\n\t\"mime/multipart\"\n")
+	}
+	b.WriteString("\t\"net/http\"\n")
+	if usesFile {
+		b.WriteString("\t\"net/http/httptest\"\n")
+	}
+	b.WriteString("\t\"path/filepath\"\n\t\"slices\"\n\t\"strconv\"\n\t\"testing\"\n")
 	if usesTime {
 		b.WriteString("\t\"time\"\n")
 	}
@@ -176,8 +207,15 @@ func (r *resource) story() ([]byte, error) {
 		b.WriteString("\t\"github.com/flakerimi/weft/warp/auth/authtest\"\n")
 	}
 	fmt.Fprintf(&b, "\t\"github.com/flakerimi/weft/warp/data\"\n\t\"github.com/flakerimi/weft/warp/warptest\"\n\n\t%q\n\t%q\n\n\t_ \"modernc.org/sqlite\"\n)\n\n", r.Module+"/app", r.Module+"/app/"+pkg)
+	if usesFile {
+		b.WriteString("// samplePNG is a 1x1 PNG for testing image and file fields.\nvar samplePNG = []byte{\n\t0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,\n\t0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',\n\t0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,\n\t0x00, 0x00, 0x00, 0x0a, 'I', 'D', 'A', 'T', 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4,\n\t0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,\n}\n\n")
+		b.WriteString("// upload sends one file to path as multipart/form-data and returns the pending data.File.\nfunc upload(t *testing.T, c *warptest.Client, path, name string, content []byte) data.File {\n\tt.Helper()\n\tvar buf bytes.Buffer\n\tmw := multipart.NewWriter(&buf)\n\tpart, err := mw.CreateFormFile(\"file\", name)\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := part.Write(content); err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif err := mw.Close(); err != nil {\n\t\tt.Fatal(err)\n\t}\n\treq := httptest.NewRequest(http.MethodPost, \"http://warptest.local\"+path, &buf)\n\treq.Header.Set(\"Origin\", \"http://warptest.local\")\n\treq.Header.Set(\"Content-Type\", mw.FormDataContentType())\n\tvar out data.File\n\tc.Do(req).Want(http.StatusCreated).JSON(&out)\n\treturn out\n}\n\n")
+	}
 	b.WriteString("// start starts the app's modules over a database file of the test's own.\nfunc start(t *testing.T) *warptest.Client {\n\tt.Helper()\n\treturn warptest.New(t, map[string]string{\n")
 	b.WriteString("\t\t\"DB_DRIVER\": \"sqlite\",\n\t\t\"DB_URL\": \"file:\" + filepath.Join(t.TempDir(), \"data\", \"test.db\"),\n")
+	if usesFile {
+		b.WriteString("\t\t\"STORAGE_DIR\": filepath.Join(t.TempDir(), \"data\", \"files\"),\n")
+	}
 	if r.Auth {
 		b.WriteString("\t\t\"AUTH_SECRET\": \"a secret for tests that is long enough to sign\",\n\t\t\"AUTH_OWNER_EMAIL\": \"owner@example.com\",\n")
 	}
@@ -208,6 +246,14 @@ func (r *resource) story() ([]byte, error) {
 		fmt.Fprintf(&b, "\tc.Post(%q, %s).Want(http.StatusCreated).JSON(&%s)\n", "/api/"+target, seedBody, v)
 	}
 	fmt.Fprintf(&b, "\n\tvar first, second %s\n", typ)
+	for _, f := range r.Fields {
+		if f.isFile() {
+			name, dataExpr := f.sampleUploadBytes()
+			upPath := "/api/files/" + r.Plural + "/" + f.jsonName()
+			fmt.Fprintf(&b, "\tup0_%s := upload(t, c, %q, %q, %s)\n", f.Name, upPath, name, dataExpr)
+			fmt.Fprintf(&b, "\tup1_%s := upload(t, c, %q, %q, %s)\n", f.Name, upPath, name, dataExpr)
+		}
+	}
 	fmt.Fprintf(&b, "\tc.Post(%q, %s).Want(http.StatusCreated).JSON(&first)\n", api, r.body(all, 0))
 	fmt.Fprintf(&b, "\tc.Post(%q, %s).Want(http.StatusCreated).JSON(&second)\n", api, r.body(all, 1))
 	b.WriteString("\tif first.ID == 0 || second.ID == 0 || first.ID == second.ID || first.CreatedAt.IsZero() {\n\t\tt.Fatalf(\"POST answered %+v and %+v\", first, second)\n\t}\n")
@@ -219,6 +265,9 @@ func (r *resource) story() ([]byte, error) {
 			fmt.Fprintf(&b, "\tif first.%s == nil || first.%s.ID != seed_%s.ID {\n\t\tt.Fatalf(\"first.%s = %%+v, want id %%d\", first.%s, seed_%s.ID)\n\t}\n", refGo, refGo, target, refGo, refGo, target)
 		case "has_many":
 			fmt.Fprintf(&b, "\tif first.%s == nil || len(first.%s) != 0 {\n\t\tt.Fatalf(\"first.%s = %%v, want []\", first.%s)\n\t}\n", f.goName(), f.goName(), f.goName(), f.goName())
+		case "image", "file":
+			fmt.Fprintf(&b, "\tif first.%s == nil || first.%s.ID != up0_%s.ID || first.%s.URL == \"\" {\n\t\tt.Fatalf(\"first.%s = %%+v, want id %%d with a URL\", first.%s, up0_%s.ID)\n\t}\n", f.goName(), f.goName(), f.Name, f.goName(), f.goName(), f.goName(), f.Name)
+			fmt.Fprintf(&b, "\tc.Get(first.%s.URL).Want(http.StatusOK)\n", f.goName())
 		}
 	}
 	b.WriteString("\n")
@@ -237,7 +286,7 @@ func (r *resource) story() ([]byte, error) {
 	}
 	lists := []list{{"?sort=id", "[]int64{first.ID, second.ID}"}, {"?sort=-id", "[]int64{second.ID, first.ID}"}}
 	for k, f := range r.Fields {
-		if relationTypes[f.Type] || f.listTags() == "sort" || f.Type == "enum" || f.Type == "bool" {
+		if relationTypes[f.Type] || f.isFile() || f.listTags() == "sort" || f.Type == "enum" || f.Type == "bool" {
 			continue
 		}
 		q := all[k][1].query
@@ -268,6 +317,11 @@ func (r *resource) story() ([]byte, error) {
 
 	field := "changed." + pf.goName()
 	fmt.Fprintf(&b, "\t// Only %s changes.\n\tvar changed %s\n", pf.jsonName(), typ)
+	if pf.isFile() {
+		name, dataExpr := pf.sampleUploadBytes()
+		upPath := "/api/files/" + r.Plural + "/" + pf.jsonName()
+		fmt.Fprintf(&b, "\tup2_%s := upload(t, c, %q, %q, %s)\n", pf.Name, upPath, name, dataExpr)
+	}
 	fmt.Fprintf(&b, "\tc.Patch(%q+idOf(first), map[string]any{%q: %s}).Want(http.StatusOK).JSON(&changed)\n", api+"/", pf.jsonName(), all[patch][2].lit)
 	fmt.Fprintf(&b, "\tif %s || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {\n\t\tt.Errorf(\"PATCH %s answered %%+v\", changed)\n\t}\n", all[patch][2].differs(field), pf.jsonName())
 	fmt.Fprintf(&b, "\tvar shown %s\n\tc.Get(%q + idOf(first)).Want(http.StatusOK).JSON(&shown)\n", typ, api+"/")
@@ -296,6 +350,15 @@ func (r *resource) story() ([]byte, error) {
 		fmt.Fprintf(&b, "\t\t\"update\": anon.Patch(%q+idOf(first), map[string]any{%q: %s}),\n", api+"/", pf.jsonName(), all[patch][0].lit)
 		fmt.Fprintf(&b, "\t\t\"remove\": anon.Delete(%q + idOf(first)),\n", api+"/")
 		b.WriteString("\t} {\n\t\tif e := r.Want(http.StatusUnauthorized).Error(); e.Code != \"unauthorized\" {\n\t\t\tt.Errorf(\"%s without a session: %+v\", name, e)\n\t\t}\n\t}\n")
+		for _, f := range r.Fields {
+			if f.isFile() {
+				if f.Public {
+					fmt.Fprintf(&b, "\tanon.Get(first.%s.URL).Want(http.StatusOK)\n", f.goName())
+				} else {
+					fmt.Fprintf(&b, "\tif e := anon.Get(first.%s.URL).Want(http.StatusUnauthorized).Error(); e.Code != \"unauthorized\" {\n\t\tt.Errorf(\"GET %s without a session: %%+v\", e)\n\t}\n", f.goName(), f.jsonName())
+				}
+			}
+		}
 	}
 	b.WriteString("}\n")
 	return format.Source([]byte(b.String()))
@@ -333,6 +396,7 @@ func (r *resource) tableVue() string {
 	hasM2M := false
 	used := map[string]bool{}
 	times := false // a column is a date or a datetime, written with wireTimeText
+	files := false // a field is an image or a file, drawn with FileUpload
 	// A belongs_to warp/auth's users, named by name or email, which the
 	// session may or may not read.
 	var userField *scaffoldField
@@ -347,6 +411,9 @@ func (r *resource) tableVue() string {
 	for _, f := range r.Fields {
 		if f.Type == "has_many" {
 			continue
+		}
+		if f.isFile() {
+			files = true
 		}
 		if f.Type == "belongs_to" || f.Type == "many_to_many" {
 			target := f.targetTable()
@@ -381,7 +448,10 @@ func (r *resource) tableVue() string {
 		if f.Type == "text" {
 			continue // long text is read on the record's page
 		}
-		col := "{ key: " + name + ", label: " + lbl + ", sortable: true"
+		col := "{ key: " + name + ", label: " + lbl
+		if !f.isFile() {
+			col += ", sortable: true"
+		}
 		switch f.Type {
 		case "int", "float":
 			col += ", align: 'end', format: number"
@@ -434,6 +504,9 @@ func (r *resource) tableVue() string {
 	}
 	if times {
 		values = append(values, "useDateFields")
+	}
+	if files {
+		values = append(values, "useFileFields")
 	}
 	if userField != nil {
 		values = append(values, "useSession")
@@ -493,6 +566,9 @@ func (r *resource) tableVue() string {
 	if times {
 		b.WriteString("// The dialog's date and time controls: a DatePicker, and an InputTime beside it.\nuseDateFields()\n\n")
 	}
+	if files {
+		b.WriteString("// The dialog's image and file controls: a FileUpload per field.\nuseFileFields()\n\n")
+	}
 	if used["number"] {
 		b.WriteString("const number = (v: unknown) => (v == null ? '' : (v as number).toLocaleString())\n")
 	}
@@ -551,6 +627,7 @@ func (r *resource) tableVue() string {
 	if r.Auth {
 		fmt.Fprintf(&t, "    perm=%q\n", r.Plural)
 	}
+	fmt.Fprintf(&t, "    live=%q\n", r.Plural)
 	if len(filters) > 0 {
 		t.WriteString("    :filter-defs=\"filterDefs\"\n")
 	}
@@ -677,6 +754,8 @@ func (r *resource) viewVue() string {
 			show = "yesNo(record." + f.jsonName() + ")"
 		case "date", "datetime":
 			show = "wireTimeText(record." + f.jsonName() + ", '" + f.Type + "')"
+		case "image", "file":
+			show = "record." + f.jsonName() + "?.name ?? ''"
 		}
 		fmt.Fprintf(&v, "        <span>%s: {{ %s }}</span>\n", capital(human(f.Name)), show)
 	}

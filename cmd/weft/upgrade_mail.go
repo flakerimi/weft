@@ -15,6 +15,9 @@ import (
 const (
 	mailPackage       = "github.com/flakerimi/weft/warp/mail"
 	middlewarePackage = "github.com/flakerimi/weft/warp/middleware"
+	eventsPackage     = "github.com/flakerimi/weft/warp/events"
+	storagePackage    = "github.com/flakerimi/weft/warp/storage"
+	livePackage       = "github.com/flakerimi/weft/warp/live"
 )
 
 // errCannotAddMail is what weft upgrade says of an app/modules.go that lists

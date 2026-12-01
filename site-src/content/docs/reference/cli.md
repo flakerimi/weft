@@ -1,7 +1,7 @@
 ---
 title: CLI
 description: Every command, flag and error of weft, and the installer's settings.
-order: 35
+order: 37
 ---
 
 What is planned and not built is under [Coming next](../coming-next.md). The page build's own commands, which `weft` runs, are in [Page tools](page-tools.md).
@@ -157,7 +157,7 @@ orders    table        missing   table
 
 ### weft upgrade
 
-Moves an app to the Weft version of the `weft` you run: it rewrites `weft.version` in `package.json`, changing no other byte, moves `go.mod`'s require of Warp's module to that release, dropping a replace into `./.weft/go` (another is kept, and named), unpacks that version's packages into `.weft/`, and runs `pnpm install` and `go mod download`. It prints `Moved <name> from Weft <a> to <b>`, or `<name> is already on Weft <b>`. The app's `AGENTS.md` is kept; the new template's is written to `.weft/AGENTS.md`, and a line says to compare them. It never moves an app backwards: an app on a newer Weft is refused (exit 1), saying to run `weft update`; `0.0.0-dev` is older than any release. `--no-install` skips `pnpm install` and `go mod download`.
+Moves an app to the Weft version of the `weft` you run: it rewrites `weft.version` in `package.json`, changing no other byte, moves `go.mod`'s require of Warp's module to that release, dropping a replace into `./.weft/go` (another is kept, and named), unpacks that version's packages into `.weft/`, and runs `pnpm install` and `go mod download`. It prints `Moved <name> from Weft <a> to <b>`, or `<name> is already on Weft <b>`. The app's `AGENTS.md` is kept; the new template's is written to `.weft/AGENTS.md`, and a line says to compare them. For an app whose `app/modules.go` lacks `events.Module()`, `storage.Module()` or `live.Module()`, it prints a note saying to list them if you want files and live data, and never edits `app/modules.go` for them. It never moves an app backwards: an app on a newer Weft is refused (exit 1), saying to run `weft update`; `0.0.0-dev` is older than any release. `--no-install` skips `pnpm install` and `go mod download`.
 
 #### Upgrading from 0.0.24
 

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -92,6 +93,14 @@ func TestScaffoldTypes(t *testing.T) {
 		"brand:belongs_to:nullable": {"*int64", `json:"brand_id" data:"sort,filter,belongs_to=brands"`},
 		"tags:many_to_many":         {"[]int64", `json:"tag_ids" data:"many_to_many=tags"`},
 		"products:has_many":         {"[]int64", `json:"product_ids" warp:"readonly" data:"has_many=products"`},
+		"cover:image":               {"*data.File", `json:"cover" data:"image"`},
+		"cover:image:required":      {"*data.File", `json:"cover" warp:"required" data:"image"`},
+		"cover:image:nullable":      {"*data.File", `json:"cover" data:"image"`},
+		"cover:image:public":        {"*data.File", `json:"cover" data:"image,public"`},
+		"cover:image:max=5MB":       {"*data.File", `json:"cover" data:"image,max=5MB"`},
+		"cv:file":                   {"*data.File", `json:"cv" data:"file"`},
+		"cv:file:required:public":   {"*data.File", `json:"cv" warp:"required" data:"file,public"`},
+		"cv:file:accept=application/pdf|text/plain:max=500KB:public": {"*data.File", `json:"cv" data:"file,accept=application/pdf|text/plain,max=500KB,public"`},
 	} {
 		s, err := parseScaffold([]string{"thing", "name", arg, "--api"})
 		if err != nil {
@@ -109,7 +118,7 @@ func TestScaffoldTypes(t *testing.T) {
 func TestScaffoldRefuses(t *testing.T) {
 	t.Chdir(t.TempDir())
 	usage := "usage is weft scaffold <name> <field[:type[:modifier...]]>... [--plural <word>] [--api]."
-	types := "use string, text, email, url, int, float, bool, date, datetime, enum=a,b, belongs_to, has_many or many_to_many"
+	types := "use string, text, email, url, int, float, bool, date, datetime, image, file, enum=a,b, belongs_to, has_many or many_to_many"
 	for _, c := range []struct {
 		args []string
 		code int
@@ -176,10 +185,18 @@ func TestScaffoldRefuses(t *testing.T) {
 		{[]string{"product", "name", "--nope"}, 2, "weft scaffold: flag provided but not defined: -nope; " + usage},
 		{[]string{"product", "name", "--plural"}, 2, "weft scaffold: flag needs an argument: -plural; " + usage},
 		// Types of later milestones: exit 1, and the milestone named.
-		{[]string{"product", "photo:image"}, 1, `weft scaffold: field "photo" has type "image", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`},
-		{[]string{"product", "manual:file:nullable"}, 1, `weft scaffold: field "manual" has type "file", and file attachments land in Weft 0.4.0 (W6); use a scalar type for now.`},
 		{[]string{"product", "extra:json"}, 1, `weft scaffold: field "extra" has type "json", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
 		{[]string{"product", "title:translated"}, 1, `weft scaffold: field "title" has type "translated", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
+		// Image and file modifier refusals: exit 2 before writing any file.
+		{[]string{"product", "name", "cover:image:unique"}, 2, `weft scaffold: field "cover" is an image, and unique is for string, email, url, enum, int and float; remove :unique.`},
+		{[]string{"product", "name", "cv:file:unique"}, 2, `weft scaffold: field "cv" is a file, and unique is for string, email, url, enum, int and float; remove :unique.`},
+		{[]string{"product", "name", "cover:image:min=1"}, 2, `weft scaffold: field "cover" is an image, and min= is for string, text, email, url, int and float; remove :min=1.`},
+		{[]string{"product", "name", "cover:image:max=0"}, 2, `weft scaffold: field "cover" has max=0; for an image, write a positive size in B, KB or MB, such as max=5MB.`},
+		{[]string{"product", "name", "cover:image:accept=image/png"}, 2, `weft scaffold: field "cover" is an image, which accepts PNG, JPEG, GIF and WebP; remove :accept=image/png or use file.`},
+		{[]string{"product", "name:string:public"}, 2, `weft scaffold: field "name" is a string, and public is for image and file; remove :public.`},
+		{[]string{"product", "name:string:accept=text/plain"}, 2, `weft scaffold: field "name" is a string, and accept= is for file; remove :accept=text/plain.`},
+		{[]string{"product", "name", "cv:file:accept=application/pdf,text/plain"}, 2, `weft scaffold: field "cv" has accept=application/pdf,text/plain; write MIME types separated by |, such as accept=application/pdf|text/plain.`},
+		{[]string{"product", "name", "cv:file:accept=pdf"}, 2, `weft scaffold: field "cv" has accept=pdf; write a MIME type such as accept=application/pdf.`},
 		// Relation JSON-key collisions and resources with no text field: exit 2 before writing any file.
 		{[]string{"ticket", "title:string", "tag_ids:string", "tags:many_to_many", "--api"}, 2, `weft scaffold: fields "tag_ids" and "tags" would both use the JSON key "tag_ids"; rename one.`},
 		{[]string{"ticket", "title:string", "category_id:int", "category:belongs_to", "--api"}, 2, `weft scaffold: fields "category_id" and "category" would both use the JSON key "category_id"; rename one.`},
@@ -301,6 +318,74 @@ func TestScaffoldDateAppBuilds(t *testing.T) {
 	}
 	if code, out, errs := build(t); code != 0 {
 		t.Fatalf("weft build: exit %d: %s%s", code, out, errs)
+	}
+}
+
+// Image and file fields: the model has *data.File with data:"image..." and
+// data:"file...", the table calls useFileFields(), adds non-sortable columns
+// and live="<plural>", the view shows the file's name, and in a created app
+// the story test uploads a 1x1 PNG and passes.
+func TestScaffoldImageAndFileFields(t *testing.T) {
+	files, _ := planned(t, templateModules, true, "product", "name:string:required", "cover:image:max=5MB", "cv:file:public:accept=application/pdf|image/png")
+	model := files["app/products/model.go"]
+	for _, want := range []string{
+		"Cover *data.File `json:\"cover\" data:\"image,max=5MB\"`",
+		"Cv    *data.File `json:\"cv\" data:\"file,accept=application/pdf|image/png,public\"`",
+	} {
+		if !strings.Contains(model, want) {
+			t.Errorf("model.go lacks %q:\n%s", want, model)
+		}
+	}
+	table := files["web/components/ProductsTable.vue"]
+	for _, want := range []string{
+		"import { sessionEnded, useFileFields, type EntityFieldConfig, type TableColumn } from '@weft/ui'",
+		"\nuseFileFields()\n",
+		"{ key: 'cover', label: 'Cover' },",
+		"{ key: 'cv', label: 'Cv' },",
+		"{ name: 'cover', label: 'Cover' },",
+		"{ name: 'cv', label: 'Cv' },",
+		"live=\"products\"",
+	} {
+		if !strings.Contains(table, want) {
+			t.Errorf("ProductsTable.vue lacks %q:\n%s", want, table)
+		}
+	}
+	view := files["web/components/ProductView.vue"]
+	for _, want := range []string{
+		"<span>Cover: {{ record.cover?.name ?? '' }}</span>",
+		"<span>Cv: {{ record.cv?.name ?? '' }}</span>",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("ProductView.vue lacks %q:\n%s", want, view)
+		}
+	}
+	story := files["app/products/products_test.go"]
+	for _, want := range []string{
+		"var samplePNG = []byte{",
+		"func upload(t *testing.T, c *warptest.Client, path, name string, content []byte) data.File",
+		`up0_cover := upload(t, c, "/api/files/products/cover", "sample.png", samplePNG)`,
+		`up0_cv := upload(t, c, "/api/files/products/cv", "sample.pdf", []byte("%PDF-1.4\n%%EOF\n"))`,
+		`c.Get(first.Cover.URL).Want(http.StatusOK)`,
+		`anon.Get(first.Cv.URL).Want(http.StatusOK)`,
+		`anon.Get(first.Cover.URL).Want(http.StatusUnauthorized)`,
+	} {
+		if !strings.Contains(story, want) {
+			t.Errorf("products_test.go lacks %q:\n%s", want, story)
+		}
+	}
+
+	if testing.Short() {
+		return
+	}
+	app := scaffoldedApp(t)
+	if code, out, errs := scaffold(t, "product", "name:string:required", "cover:image:max=5MB", "cv:file:public"); code != 0 {
+		t.Fatalf("weft scaffold: exit %d: %s%s", code, out, errs)
+	}
+	if test := goIn(t, app, "test", "-count=1", "-tags", "dev", "./..."); !strings.Contains(test, "ok  \tmyapp/app/products") {
+		t.Errorf("go test did not run the story:\n%s", test)
+	}
+	if out, err := exec.Command("pnpm", "typecheck").CombinedOutput(); err != nil {
+		t.Fatalf("pnpm typecheck: %v\n%s", err, out)
 	}
 }
 
@@ -1187,7 +1272,7 @@ func TestScaffoldedPagesInBrowser(t *testing.T) {
 	if code, out, errs := scaffold(t, "tag", "name:string:required:unique"); code != 0 {
 		t.Fatalf("weft scaffold tag: exit %d: %s%s", code, out, errs)
 	}
-	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required", "tags:many_to_many", "launch_on:date", "ends_at:datetime", "user:belongs_to:nullable"); code != 0 {
+	if code, out, errs := scaffold(t, "product", "name:string:required:unique", "price:float:min=0", "sale:float:nullable", "status:enum=draft,live:required", "tags:many_to_many", "launch_on:date", "ends_at:datetime", "user:belongs_to:nullable", "cover:image:max=5MB"); code != 0 {
 		t.Fatalf("weft scaffold product: exit %d: %s%s", code, out, errs)
 	}
 	if out, err := exec.Command("pnpm", "typecheck").CombinedOutput(); err != nil {
@@ -1196,7 +1281,8 @@ func TestScaffoldedPagesInBrowser(t *testing.T) {
 	if code, out, errs := build(t); code != 0 {
 		t.Fatalf("weft build: exit %d: %s%s", code, out, errs)
 	}
-	url, token, _ := startApp(t, filepath.Join(app, "myapp"), app)
+	bin := filepath.Join(app, "myapp"+exeSuffix(runtime.GOOS))
+	url, token, _ := startApp(t, bin, app)
 	for path, want := range map[string]string{
 		"/products":    `<weft-island data-id="ProductsTable"`,
 		"/products/42": `data-weft-route="/products/:id"`,
@@ -1211,7 +1297,7 @@ func TestScaffoldedPagesInBrowser(t *testing.T) {
 	}
 	// The script is the test's own, kept beside it in cmd/weft/testdata.
 	script := filepath.Join(repoCmdWeft, "testdata", "scaffold-browser.mjs")
-	cmd := exec.Command("node", script, browser, url, url+"/setup#token="+token, t.TempDir())
+	cmd := exec.Command("node", script, browser, url, url+"/setup#token="+token, t.TempDir(), bin)
 	cmd.Dir = app
 	t.Logf("drove the scaffolded pages:\n%s", driveBrowser(t, cmd, "the scaffolded pages in "+browser))
 }

@@ -102,6 +102,14 @@ const send = (method, params = {}) => new Promise((resolve, reject) => {
 await send('Runtime.enable')
 await send('Page.enable')
 await send('Network.enable')
+await send('DOM.enable')
+
+const lampPng = join(out, 'lamp.png')
+writeFileSync(lampPng, Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489' +
+  '0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+))
 
 const helpers = `
   window.__t = {
@@ -153,6 +161,12 @@ async function type(expr, text) {
 async function click(expr) {
   if (!(await evaluate(`(() => { const el = ${expr}; if (!el) return false; el.click(); return true })()`))) await fail(`nothing to click: ${expr}`)
 }
+async function chooseFile(selector, filePath) {
+  const { root } = await send('DOM.getDocument')
+  const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector })
+  if (!nodeId) await fail(`no file input matching ${selector}`)
+  await send('DOM.setFileInputFiles', { nodeId, files: [filePath] })
+}
 const step = (s) => console.log(`- ${s}`)
 const password = 'a password for the owner'
 
@@ -186,12 +200,17 @@ async function create(name, price, status) {
   await type(`__t.byLabel('Price', __t.dialog())`, String(price))
   await click(`[...__t.dialog().querySelectorAll('label')].find((l) => l.textContent.trim() === '${status}')`)
 }
-step('create Lamp, 30, live')
+step('create Lamp, 30, live, with an image')
 await go(`${base}/products`)
 await waitFor('the table', `__t.live('ProductsTable') && __t.text().includes('No products')`)
 await create('Lamp', 30, 'Live')
+await chooseFile('[role=dialog] input[type=file]', lampPng)
+await waitFor('the image uploaded', `__t.dialog().querySelector('[data-status="done"]')`)
 await click(`__t.button('Create', __t.dialog())`)
-await waitFor('Lamp in the table', `!__t.dialog() && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp') && __t.text().includes('30.00')`)
+await waitFor('Lamp in the table with its thumbnail', `!__t.dialog() && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp') && __t.text().includes('30.00') && !!document.querySelector('img.weft-table__thumb[alt="lamp.png"]')`)
+const lampImageUrl = await evaluate(`document.querySelector('img.weft-table__thumb[alt="lamp.png"]')?.getAttribute('src')`)
+if (!lampImageUrl || (await evaluate(`fetch(${JSON.stringify(lampImageUrl)}).then((r) => r.status)`)) !== 200) await fail(`signed-in GET ${lampImageUrl} was not 200`)
+if ((await fetch(`${base}${lampImageUrl}`)).status !== 401) await fail(`signed-out GET ${lampImageUrl} was not 401`)
 await shot('products-lamp')
 
 step('a second Lamp is refused on the name field')
@@ -260,12 +279,20 @@ step('its page, and pages for ids that are not')
 const href = await evaluate(`[...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Lamp').getAttribute('href')`)
 const id = href.split('/').pop()
 await go(base + href)
-await waitFor('the product', `__t.text().includes('Lamp') && __t.text().includes('42.00') && __t.text().includes('live')`)
+await waitFor('the product with its image', `__t.text().includes('Lamp') && __t.text().includes('42.00') && __t.text().includes('live') && !!document.querySelector('img[alt="lamp.png"]')`)
 await shot('product-page')
 for (const path of ['/products/999', `/products/0x${Number(id).toString(16)}`, `/products/${id}.0`, `/products/00${id}`]) {
   await go(base + path)
   await waitFor(`not found at ${path}`, `__t.text().includes('No product has that id.')`)
 }
+
+step('the live products table updates when a product is created and deleted')
+await go(`${base}/products`)
+await waitFor('the table', `__t.live('ProductsTable') && __t.text().includes('42.00')`)
+const stool = await evaluate(`fetch('/api/products', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Stool', price: 15, status: 'live' }) }).then((r) => r.json())`)
+await waitFor('Stool in the live table within 2 s', `[...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Stool')`, 2000)
+await evaluate(`fetch('/api/products/${stool.id}', { method: 'DELETE' })`)
+await waitFor('Stool removed from the live table within 2 s', `![...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Stool')`, 2000)
 
 step('delete Lamp, after confirming')
 await go(`${base}/products`)

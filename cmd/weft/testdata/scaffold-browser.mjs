@@ -15,15 +15,26 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const [browserPath, base, setupLink, out] = process.argv.slice(2)
+const [browserPath, base, setupLink, out, appBin] = process.argv.slice(2)
 if (!out) {
-  console.error('usage: node scaffold-browser.mjs <browser> <base url> <setup link> <out folder>')
+  console.error('usage: node scaffold-browser.mjs <browser> <base url> <setup link> <out folder> [<app binary>]')
   process.exit(2)
 }
 const origin = new URL(base).origin
+const appPort = new URL(base).port
 const profile = join(out, 'profile')
 mkdirSync(profile, { recursive: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+let restartedServer
+process.on('exit', () => { try { restartedServer?.kill('SIGKILL') } catch {} })
+
+// A 1x1 PNG for testing the cover:image field.
+const coverPng = join(out, 'cover.png')
+writeFileSync(coverPng, Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489' +
+  '0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+))
 
 // Port 0: the browser picks a free port and writes it to DevToolsActivePort.
 // Its own output goes to browser.log in the out folder, and is shown when it
@@ -108,6 +119,7 @@ const send = (method, params = {}) => new Promise((resolve, reject) => {
 await send('Runtime.enable')
 await send('Page.enable')
 await send('Network.enable')
+await send('DOM.enable')
 // A zone whose clocks go back an hour on 2026-11-01, so 1:30 AM comes twice.
 await send('Emulation.setTimezoneOverride', { timezoneId: 'America/New_York' })
 
@@ -170,6 +182,12 @@ async function press(expr, key) {
 async function click(expr) {
   if (!(await evaluate(`(() => { const el = ${expr}; if (!el) return false; el.click(); return true })()`))) await fail(`nothing to click: ${expr}`)
 }
+async function chooseFile(selector, filePath) {
+  const { root } = await send('DOM.getDocument')
+  const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector })
+  if (!nodeId) await fail(`no file input matching ${selector}`)
+  await send('DOM.setFileInputFiles', { nodeId, files: [filePath] })
+}
 const step = (s) => console.log(`- ${s}`)
 const password = 'a password for the owner'
 const dialogButton = (label) => `__t.button('${label}', __t.dialog())`
@@ -192,7 +210,7 @@ await shot('products-empty')
 const ownerEmail = await evaluate(`fetch('/api/auth/me').then((r) => r.json()).then((u) => u.name === '' && u.email)`)
 if (!ownerEmail) await fail('the owner has a name, or /api/auth/me did not answer')
 
-step('New product: Lamp, 30, live, with tag Lighting, the owner its user')
+step('New product: Lamp, 30, live, with tag Lighting, the owner its user, and a cover')
 await click(`__t.button('New product')`)
 await waitFor('the dialog', `__t.dialog() && __t.byLabel('Name', __t.dialog())`)
 await sleep(200)
@@ -206,8 +224,14 @@ await click(`__t.byLabel('Tags', __t.dialog())`)
 await click(`__t.byLabel('User', __t.dialog())`)
 await waitFor('the users list', `[...document.querySelectorAll('[role=option]')].some((o) => o.textContent.includes('${ownerEmail}'))`)
 await click(`[...document.querySelectorAll('[role=option]')].find((o) => o.textContent.includes('${ownerEmail}'))`)
+await chooseFile('[role=dialog] input[type=file]', coverPng)
+await waitFor('the cover uploaded', `__t.dialog().querySelector('[data-status="done"]')`)
 await click(submitIn)
-await waitFor('Lamp in the table, its user by email', `!__t.dialog() && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp') && __t.text().includes('${ownerEmail}')`)
+await waitFor('Lamp in the table, its user by email, and its cover thumbnail', `!__t.dialog() && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp') && __t.text().includes('${ownerEmail}') && !!document.querySelector('img.weft-table__thumb[alt="cover.png"]')`)
+const coverUrl = await evaluate(`document.querySelector('img.weft-table__thumb[alt="cover.png"]')?.getAttribute('src')`)
+if (!coverUrl || !coverUrl.startsWith('/api/files/products/')) await fail(`unexpected cover URL: ${coverUrl}`)
+if ((await evaluate(`fetch(${JSON.stringify(coverUrl)}).then((r) => r.status)`)) !== 200) await fail(`signed-in GET ${coverUrl} was not 200`)
+if ((await fetch(`${base}${coverUrl}`)).status !== 401) await fail(`signed-out GET ${coverUrl} was not 401`)
 await shot('products-lamp')
 
 step('a second Lamp is refused on the name field')
@@ -290,10 +314,78 @@ if (!sameInstant(afterCancel)) await fail(`ends_at read back as ${afterCancel} a
 
 step("Lamp's page")
 await click(`[...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Lamp')`)
-await waitFor('the record page with its tag', `/^\\/products\\/[1-9][0-9]*$/.test(location.pathname) && __t.live('ProductView') && __t.text().includes('Price: 43') && __t.text().includes('Tags: Lighting') && __t.text().includes('User: ${ownerEmail}')`)
+await waitFor('the record page with its tag and cover', `/^\\/products\\/[1-9][0-9]*$/.test(location.pathname) && __t.live('ProductView') && __t.text().includes('Price: 43') && __t.text().includes('Tags: Lighting') && __t.text().includes('User: ${ownerEmail}') && __t.text().includes('Cover: cover.png')`)
 await shot('product-lamp')
 await go(`${base}/products/0x2a`)
 await waitFor('no record for an id that only looks like one', `__t.text().includes('No product has that id.')`)
+
+step('in a second tab, the products table shows a product created in the first within 2 s')
+await go(`${base}/products`)
+await waitFor('the table', `__t.live('ProductsTable') && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp')`)
+const { targetId: tab2Id } = await send('Target.createTarget', { url: `${base}/products` })
+const { sessionId: tab2Session } = await send('Target.attachToTarget', { targetId: tab2Id, flatten: true })
+const sendTab2 = (method, params = {}) => new Promise((resolve, reject) => {
+  const id = ++seq
+  waiting.set(id, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)))
+  ws.send(JSON.stringify({ id, method, params, sessionId: tab2Session }))
+})
+await sendTab2('Runtime.enable')
+const evalTab2 = async (expr) => {
+  const r = await sendTab2('Runtime.evaluate', { expression: `(async () => { ${helpers}; return (${expr}) })()`, awaitPromise: true, returnByValue: true })
+  return r.result?.value
+}
+for (const end = Date.now() + 10000; Date.now() < end; await sleep(50)) {
+  if (await evalTab2(`__t.live('ProductsTable') && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp')`)) break
+}
+await sleep(200)
+const stoolStatus = await evaluate(`fetch('/api/products', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Stool', price: 15, status: 'live' }) }).then((r) => r.status)`)
+if (stoolStatus !== 201) await fail(`creating Stool in tab 1 answered ${stoolStatus}`)
+let sawStool = false
+for (const end = Date.now() + 2000; Date.now() < end; await sleep(50)) {
+  if (await evalTab2(`[...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Stool')`)) {
+    sawStool = true
+    break
+  }
+}
+if (!sawStool) await fail('the second tab did not show Stool within 2 s')
+await send('Target.closeTarget', { targetId: tab2Id })
+await waitFor('Stool in the first tab too', `[...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Stool')`, 2000)
+
+if (appBin) {
+  step('after the server restarts, the table re-reads once, via reset')
+  const stoolId = await evaluate(`fetch('/api/products?q=Stool').then((r) => r.json()).then((l) => l.items[0].id)`)
+  const countListGets = () => requests.filter((r) => r.method === 'GET' && r.url.includes('/api/products?')).length
+  const listBeforeRestart = countListGets()
+  // Stop the running Go server on appPort and start a new instance of appBin on the same port.
+  const lsof = spawn('lsof', ['-ti', `tcp:${appPort}`, '-sTCP:LISTEN'])
+  let pids = ''
+  for await (const chunk of lsof.stdout) pids += chunk
+  for (const pid of pids.trim().split(/\s+/).filter(Boolean)) {
+    try { process.kill(Number(pid), 'SIGTERM') } catch {}
+  }
+  for (const end = Date.now() + 5000; Date.now() < end; await sleep(50)) {
+    try { await fetch(`${base}/api/hello`, { signal: AbortSignal.timeout(200) }) } catch { break }
+  }
+  restartedServer = spawn(appBin, [], { env: { ...process.env, PORT: appPort }, stdio: 'ignore' })
+  for (const end = Date.now() + 10000; Date.now() < end; await sleep(50)) {
+    try {
+      if ((await fetch(`${base}/api/hello`, { signal: AbortSignal.timeout(500) })).status === 200) break
+    } catch {}
+  }
+  for (const end = Date.now() + 10000; Date.now() < end && countListGets() <= listBeforeRestart; await sleep(100)) {}
+  await sleep(500)
+  const listAfterRestart = countListGets()
+  if (listAfterRestart !== listBeforeRestart + 1) {
+    await fail(`expected 1 table re-read via reset after restart, got ${listAfterRestart - listBeforeRestart}`)
+  }
+  const delStool = await evaluate(`fetch('/api/products/${stoolId}', { method: 'DELETE' }).then((r) => r.status)`)
+  if (delStool !== 204) await fail(`DELETE Stool answered ${delStool}`)
+  await waitFor('Stool removed from the table', `![...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Stool')`)
+} else {
+  const stoolId = await evaluate(`fetch('/api/products?q=Stool').then((r) => r.json()).then((l) => l.items[0].id)`)
+  await evaluate(`fetch('/api/products/${stoolId}', { method: 'DELETE' })`)
+  await waitFor('Stool removed from the table', `![...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Stool')`)
+}
 
 step('Delete Lamp')
 await go(`${base}/products`)

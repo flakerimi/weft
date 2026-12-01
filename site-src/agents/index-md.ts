@@ -66,9 +66,9 @@ export function commandsNotYet(comingNext: string): string[] {
  * use today. A test checks each against Coming next and the catalogue.
  */
 export const NOT_YET: { see: string; missing: string; instead: string }[] = [
-  { see: 'Login and permissions', missing: "An avatar on a user, and changing a user's email", instead: 'keep a picture in a field of your own; for a new address, invite it and remove the old account' },
+  { see: 'Login and permissions', missing: "An avatar on a user, and changing a user's email", instead: 'keep a picture in an `image` field of your own; for a new address, invite it and remove the old account' },
   { see: 'Data', missing: 'An explicit `join=<table_name>` option for two `many_to_many` relations to the same table', instead: 'use one `many_to_many` relation per pair of tables, or keep a second link table as a model of its own with two `belongs_to` fields' },
-  { see: 'Attachments and live data', missing: 'Attachments, `useLive` and the charts', instead: 'use `FileUpload` with a handler of your own mounted with `app.Handle`, and `StatCard`' },
+  { see: 'Attachments and live data', missing: 'S3 storage (`STORAGE=s3`), signed URLs, image resizing, a shared event bus across instances, and the charts (`LineChart`, `AreaChart`, `BarChart`, `DonutChart`, `Sparkline`)', instead: 'use local `storage.Module()`, one server instance with `events.Module()` and `live.Module()`, and `StatCard`' },
   { see: 'App routes', missing: 'A client-side router and `layouts/`', instead: 'each page is a document of its own; share a layout as a component the pages use' },
 ]
 

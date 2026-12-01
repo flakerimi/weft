@@ -1,10 +1,10 @@
 ---
 title: Go package
 description: Everything the warp package exports, with its signature, and the root package's Version.
-order: 37
+order: 39
 ---
 
-Look up here everything `github.com/flakerimi/weft/warp` (standard library only) exports, with its signature and what it does. The packages beside it list theirs in their guides: [data](../guides/data.md#everything-it-exports), [auth and authtest](../guides/login.md#everything-it-exports), [mail and mailtest](../guides/mail.md#everything-it-exports), [middleware](../guides/middleware.md) and [warptest](../guides/warp.md#everything-warptest-exports). See also [Warp](../guides/warp.md), [Typed routes](../guides/routes.md) and [Serving from Go](../guides/go-serving.md).
+Look up here everything `github.com/flakerimi/weft/warp` (standard library only) exports, with its signature and what it does. The packages beside it list theirs in their guides: [data](../guides/data.md#everything-it-exports), [auth and authtest](../guides/login.md#everything-it-exports), [mail and mailtest](../guides/mail.md#everything-it-exports), [middleware](../guides/middleware.md), [storage](../guides/files.md#everything-it-exports), [events and live](../guides/live.md#everything-they-export) and [warptest](../guides/warp.md#everything-warptest-exports). See also [Warp](../guides/warp.md), [Typed routes](../guides/routes.md) and [Serving from Go](../guides/go-serving.md).
 
 ## App
 
@@ -199,7 +199,7 @@ One registered route, as `Routes` lists it. `Module` is the module whose `Regist
 func Validate(v any) error
 ```
 
-Checks `v`, a struct or a pointer to one, against the `warp` tags of its fields, and of the structs inside it: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b` and `date`; `unique` is the store's, and `readonly` checks nothing. It returns nil, or an `*Error` from `Invalid` naming each field that fails, keyed as `address.city`, `lines.0.sku` or `by_name.x.sku`. A pointer that is not nil was sent: every rule applies to what it points at, even a zero, but `required` passes. At most 100 fields are listed, with 16 KiB of keys in all, counted before JSON escaping, so the answer stays under about 100 KB, and none longer than 1 KiB, in field, index and sorted key order; the walk stops when the 100 or the 16 KiB are spent. When one is left out the message is `More fields need attention than are listed; the first N are listed.`, or `More fields need attention than can be listed.` with no `fields`. A value with a pointer cycle is not supported. Typed routes call it on every input.
+Checks `v`, a struct or a pointer to one, against the `warp` tags of its fields, and of the structs inside it: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b` and `date`; `unique` is the store's, and `readonly` checks nothing. It returns nil, or an `*Error` from `Invalid` naming each failing field (`address.city`, `lines.0.sku`, `by_name.x.sku`). A non-nil pointer was sent: every rule applies to what it points at, even a zero, while `required` passes. At most 100 fields and 16 KiB of keys are listed (none longer than 1 KiB), in field, index and sorted key order (`More fields need attention than are listed; the first N are listed.`, or `More fields need attention than can be listed.` with no `fields`). Pointer cycles are not supported. Typed routes call it on every input.
 
 ## Error
 

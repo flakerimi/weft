@@ -158,7 +158,7 @@ A store's methods are called with the handler's context:
 | `DeleteBy(ctx, field, value)` | `Delete` for each record whose field equals `value`, or 409 for all |
 | `DeleteBefore(ctx, field, t)` | The same, for a time field before `t` |
 
-`db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. Cancelling the request stops the wait for the write lock, or the running statement, and rolls back. When a transaction meets a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`), which the caller may retry. While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. For a model `Good` whose `Validate` method compares `Price` and `Sale`, a custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
+`db.Tx(ctx, fn)` runs `fn` in a transaction, committing on `nil` and rolling back otherwise. Store calls and nested `Tx` calls on `fn`'s context join it. Cancelling the request stops the wait for the write lock, or the running statement, and rolls back. On a busy lock or deadlock, `Tx` rolls back and returns 503 (`warp.Unavailable`). While stopping, new `Tx` calls return 503 (`warp/data: the app is stopping.`), and `Stop` waits for in-flight transactions up to its deadline. For a model `Good` whose `Validate` method compares `Price` and `Sale`, a custom `PATCH` route lays sent fields over the stored record inside `Tx` ([Typed routes](routes.md#one-struct-for-create-and-update)):
 
 ```go
 type PriceIn struct {
