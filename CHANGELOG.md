@@ -9,7 +9,7 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## Unreleased
+## 1.1.1
 
 From the reviews of the whole the owner asked for after 1.1.0: general, security and UI/UX.
 
