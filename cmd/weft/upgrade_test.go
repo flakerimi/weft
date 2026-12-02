@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -362,5 +363,73 @@ func Modules() []warp.Module {
 	}
 	if pkg := readFile(t, "package.json"); strings.Contains(pkg, "eslint") {
 		t.Errorf("package.json was given the lint rules by upgrade:\n%s", pkg)
+	}
+}
+
+// An app made from a template is moved as that template's app: weft upgrade
+// brings back no file the template left out (the dashboard's and the SaaS's
+// front pages have no AccountLinks, and their /password is there), writes the
+// template's own AGENTS.md into .weft to compare with, and does not tell an
+// app with no database to list the modules that need one. The template's
+// name is kept in package.json; an app 1.1.0 made, which kept none, is known
+// by the sentence its AGENTS.md has.
+func TestUpgradeKeepsATemplatesShape(t *testing.T) {
+	for _, c := range []struct {
+		template string
+		agents   []string
+		not      []string
+	}{
+		{"dashboard", []string{"weft create --dashboard`", "`orders`"}, []string{"`hello`"}},
+		{"saas", []string{"weft create --saas`", "`hello`"}, nil},
+		{"blank", []string{"weft create --blank`", "with no database and no login"}, []string{"`login.vue` signs in", "`data/` | The SQLite database"}},
+		{"docs", []string{"weft create --docs`", "web/content/docs/"}, []string{"`login.vue` signs in"}},
+	} {
+		for _, recorded := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s recorded %v", c.template, recorded), func(t *testing.T) {
+				inTempDir(t, "work")
+				if code, _, errs := create(t, "myapp", "--no-install", "--"+c.template, "--owner", "link"); code != 0 {
+					t.Fatalf("exit %d: %s", code, errs)
+				}
+				pkg := readFile(t, "myapp/package.json")
+				if !strings.Contains(pkg, `"template":"`+c.template+`"`) {
+					t.Fatalf("package.json does not keep the template's name:\n%s", pkg)
+				}
+				if !recorded {
+					// As 1.1.0 made it: the name only in AGENTS.md's sentence.
+					if err := os.WriteFile("myapp/package.json", []byte(strings.Replace(pkg, `,"template":"`+c.template+`"`, "", 1)), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := writeAppVersion("myapp", "1.1.0"); err != nil {
+					t.Fatal(err)
+				}
+				t.Chdir("myapp")
+				setVersion(t, "1.1.1")
+				code, out, errs := runCmd("upgrade", "--no-install")
+				if code != 0 || errs != "" {
+					t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+				}
+				if want := "Moved myapp from Weft 1.1.0 to 1.1.1\n" + agentsKept("1.1.1"); out != want {
+					t.Errorf("stdout %q, want %q: nothing is added, and nothing more is said", out, want)
+				}
+				if exists(t, filepath.Join("web", "components", "AccountLinks.vue")) {
+					t.Error("AccountLinks.vue, which the template leaves out, was written")
+				}
+				theirs := readFile(t, filepath.Join(".weft", "AGENTS.md"))
+				for _, want := range c.agents {
+					if !strings.Contains(theirs, want) {
+						t.Errorf(".weft/AGENTS.md has no %q:\n%.600s", want, theirs)
+					}
+				}
+				for _, not := range c.not {
+					if strings.Contains(theirs, not) {
+						t.Errorf(".weft/AGENTS.md has %q, which is another template's", not)
+					}
+				}
+				if strings.Contains(theirs, "[[") || !strings.Contains(theirs, "Weft 1.1.1 is unpacked") {
+					t.Errorf(".weft/AGENTS.md is not rendered for 1.1.1:\n%.300s", theirs)
+				}
+			})
+		}
 	}
 }

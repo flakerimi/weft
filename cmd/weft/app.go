@@ -18,9 +18,10 @@ import (
 )
 
 // appConfig is what an app's package.json records: its name, and under "weft"
-// the Weft version and the theme.
+// the Weft version, the theme, and the template weft create made it from
+// (none is the default, app).
 type appConfig struct {
-	Name, Version, Theme string
+	Name, Version, Theme, Template string
 }
 
 // readApp reads the name and the "weft" object of dir/package.json.
@@ -33,8 +34,9 @@ func readApp(dir string) (appConfig, error) {
 	var pkg struct {
 		Name string `json:"name"`
 		Weft *struct {
-			Version string `json:"version"`
-			Theme   string `json:"theme"`
+			Version  string `json:"version"`
+			Theme    string `json:"theme"`
+			Template string `json:"template"`
 		} `json:"weft"`
 	}
 	if err := json.Unmarshal(data, &pkg); err != nil {
@@ -46,7 +48,7 @@ func readApp(dir string) (appConfig, error) {
 	if pkg.Weft.Version == "" {
 		return appConfig{}, fmt.Errorf("%s has no weft.version; add \"version\": %q, this weft's version, to its \"weft\" object", file, weft.Version)
 	}
-	return appConfig{Name: pkg.Name, Version: pkg.Weft.Version, Theme: pkg.Weft.Theme}, nil
+	return appConfig{Name: pkg.Name, Version: pkg.Weft.Version, Theme: pkg.Weft.Theme, Template: pkg.Weft.Template}, nil
 }
 
 // writeAppVersion sets weft.version in dir/package.json and changes no other

@@ -259,9 +259,15 @@ func createCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "weft create: pnpm install did not finish; run pnpm install in %s to finish.\n", name)
 			return 1
 		}
-		if err := step(stdout, stderr, "Fetching Warp, the Go module, from GitHub", true, func(stdout, stderr io.Writer) error {
-			return fetchModule(name, stdout, stderr)
-		}); err != nil {
+		// A development weft's app replaces the module with a folder: nothing is fetched, and nothing is said.
+		fetch := func(stdout, stderr io.Writer) error { return fetchModule(name, stdout, stderr) }
+		var err error
+		if localModule(weft.Version) {
+			err = fetch(stdout, stderr)
+		} else {
+			err = step(stdout, stderr, "Fetching Warp, the Go module, from GitHub", true, fetch)
+		}
+		if err != nil {
 			// weft create again would be refused, the folder being there:
 			// weft dev or weft build in it fetches the module again.
 			var fe *fetchError
