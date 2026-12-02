@@ -1,6 +1,7 @@
 ---
 title: Pages and islands
 description: Add pages and routes, set the head, and make parts of a page interactive.
+side: weft
 order: 20
 ---
 

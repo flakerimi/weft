@@ -1,6 +1,7 @@
 ---
 title: The adaptive model
 description: How Weft's components adapt to touch or pointer, landing or app, and the width they have.
+side: weft
 order: 35
 ---
 

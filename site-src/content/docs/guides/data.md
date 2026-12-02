@@ -1,6 +1,7 @@
 ---
 title: Data
 description: Records in SQLite, PostgreSQL and MySQL through warp/data - a model, its table made at start, soft delete, relations, the routes of a resource, lists with paging, sorting, search and filters, db.Migrate, weft db, transactions and SQL of your own.
+side: warp
 order: 25
 ---
 

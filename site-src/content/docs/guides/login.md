@@ -1,6 +1,7 @@
 ---
 title: Login
 description: The auth module - the owner's setup link, sessions kept in a table, four roles with permissions, API keys, useSession, perm and Guard in Vue, the limits on guessing, and what it does not protect against.
+side: warp
 order: 26
 ---
 
