@@ -1,8 +1,8 @@
 # The first hour (1.1.0)
 
-**Goal:** what the owner met in the first hour with 1.0, recorded in `feedback.md`, built as one release.
+**Goal:** what the owner met in the first hour with 1.0, recorded in `docs/feedback.md`, built as one release.
 
-**Spec:** `feedback.md` at the repository's root (the owner's words, item by item) and `docs/roadmap.md`, "1.1.0: the first hour". The owner approved the whole on 2026-12-02 ("lets do what i asked, including templates … then i go full test again"). Design calls below are Fable's, taken under the standing order to decide them, except where a line says otherwise.
+**Spec:** `docs/feedback.md` (the owner's words, item by item) and `docs/roadmap.md`, "1.1.0: the first hour". The owner approved the whole on 2026-12-02 ("lets do what i asked, including templates … then i go full test again"). Design calls below are Fable's, taken under the standing order to decide them, except where a line says otherwise.
 
 ## Global Constraints
 

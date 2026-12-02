@@ -176,7 +176,7 @@ stands", above, says which promises hold in full and which do not yet.
 
 ### 1.1.0: the first hour
 
-What the owner met in the first hour with 1.0, recorded in `feedback.md` and
+What the owner met in the first hour with 1.0, recorded in `docs/feedback.md` and
 built as one release (2026-12-02): a new app whose owner can sign in, with a
 password made for that app; `weft create` with templates (`blank`, `landing`,
 `docs`, `dashboard`, `saas`) and a help that explains it; and a CLI that names

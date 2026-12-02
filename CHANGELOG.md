@@ -11,7 +11,7 @@ installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
 ## 1.1.0
 
-From the owner's first hour with 1.0, item by item (`feedback.md`). Everything here is an addition; what changed in a sentence a script may read is said where it changed.
+From the owner's first hour with 1.0, item by item (`docs/feedback.md`). Everything here is an addition; what changed in a sentence a script may read is said where it changed.
 
 **A new app can be signed in to.** It could not, without finding a link in the log.
 
