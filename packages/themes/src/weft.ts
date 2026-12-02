@@ -3,8 +3,9 @@ import type { Theme } from './tokens.ts'
 /**
  * weft.base.al's theme, from the approved design (docs/design/site-2026-11-21,
  * its raised surface white since the second pass, site-2026-11-21-v2):
- * an indigo ink on a cool ground, saffron for the thread, Bricolage Grotesque
- * for text and JetBrains Mono for code. The fonts are named, not shipped: a
+ * an indigo ink on a cool ground, saffron for the thread, Rubik for text (the
+ * owner's choice of 2026-12-02, in place of the design's Bricolage Grotesque)
+ * and JetBrains Mono for code. The fonts are named, not shipped: a
  * site that uses this theme serves them itself.
  */
 export const weft: Theme = {
@@ -23,7 +24,7 @@ export const weft: Theme = {
     danger: '#F2A09A', warning: '#E2A11B', success: '#6CCB94', info: '#86B6EE', focus: '#E2A11B',
   },
   font: {
-    sans: "'Bricolage Grotesque Variable', system-ui, sans-serif",
+    sans: "'Rubik Variable', system-ui, sans-serif",
     mono: "'JetBrains Mono Variable', ui-monospace, monospace",
     weightBody: 400, weightHeading: 700, weightTitle: 600,
   },

@@ -13,7 +13,7 @@ A theme is one stylesheet of `--weft-*` custom properties, with a light set and 
 | --- | --- |
 | `neutral` | The default: greys, a blue primary, Inter |
 | `lisa` | Generated from the LisaOS token contract: olive, Rubik |
-| `weft` | weft.base.al's: indigo on a cool ground, saffron, Bricolage Grotesque |
+| `weft` | weft.base.al's: indigo on a cool ground, saffron, Rubik |
 | `synthwave` | neon pink and cyan on deep violet, pale lilac in light, Space Grotesk |
 | `editor` | a warm charcoal code editor with candy accents, paper in light, JetBrains Mono for everything |
 | `sandstorm` | sand, dune ochre and dusty terracotta, deep umber at dusk, rounder corners, Quicksand |
@@ -77,10 +77,10 @@ Self-host every font, with no font CDN. Point `@font-face` at a package's file. 
 
 ```css
 @font-face {
-  font-family: 'Bricolage Grotesque Variable';
+  font-family: 'Rubik Variable';
   font-display: swap;
-  font-weight: 200 800;
-  src: url('@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-opsz-normal.woff2') format('woff2-variations');
+  font-weight: 300 900;
+  src: url('@fontsource-variable/rubik/files/rubik-latin-wght-normal.woff2') format('woff2-variations');
 }
 ```
 

@@ -13,7 +13,7 @@ On this page you pick a theme for your site, switch between light and dark, and 
 
 - `neutral`, the default: greys and a blue primary, Inter for text.
 - `lisa`, generated from the LisaOS token contract: olive, Rubik.
-- `weft`, this site's: indigo on a cool ground, saffron, Bricolage Grotesque.
+- `weft`, this site's: indigo on a cool ground, saffron, Rubik.
 - `synthwave`: neon pink and cyan on deep violet, pale lilac in light, Space Grotesk.
 - `editor`: a warm charcoal code editor with candy accents, paper in light, JetBrains Mono for everything.
 - `sandstorm`: sand, dune ochre and dusty terracotta, deep umber at dusk, rounder corners, Quicksand.

@@ -9,7 +9,7 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## Unreleased
+## 1.1.0
 
 From the owner's first hour with 1.0, item by item (`feedback.md`). Everything here is an addition; what changed in a sentence a script may read is said where it changed.
 
@@ -38,6 +38,7 @@ From the owner's first hour with 1.0, item by item (`feedback.md`). Everything h
 **The site names the two halves.** weft.base.al, not the `weft` command:
 
 - `/weft` is a landing for the frontend and `/warp` one for the backend, each with the home page's hero and its own picture in the weave's place; `/docs` opens on a front that groups every page under Start, Weft, Warp and Reference. The header is Weft, Warp, Docs, For agents, and the home page says which half is which.
+- The `weft` theme's text face is Rubik, in place of Bricolage Grotesque (`font.sans` is `'Rubik Variable', system-ui, sans-serif`). A site that uses the theme and serves Bricolage itself falls back to the system font until it serves Rubik: `@fontsource-variable/rubik`, as the theme skill shows. The site's own file is 35 KB where Bricolage's was 75 KB.
 - The components' gallery is at `/weft/components`. `/components` and `/components/<slug>` are sent on to it (308); `/components/<slug>.json`, `parity.md`, `sizes.md` and `/catalog.json` are where they were.
 
 ## 1.0.1

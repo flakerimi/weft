@@ -248,12 +248,12 @@ func TestNotFoundPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := string(b)
-	for _, want := range []string{`<a class="site-skip" href="#main">`, `<nav class="site-nav" aria-label="Site">`, `class="weft-footer`, `font-family:Bricolage Grotesque`} {
+	for _, want := range []string{`<a class="site-skip" href="#main">`, `<nav class="site-nav" aria-label="Site">`, `class="weft-footer`, `font-family:Rubik Variable`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("the not-found page has no %s", want)
 		}
 	}
-	if !regexp.MustCompile(`<link rel="preload" href="/assets/bricolage-grotesque-[^"]+\.woff2" as="font"`).MatchString(html) {
+	if !regexp.MustCompile(`<link rel="preload" href="/assets/rubik-latin-[^"]+\.woff2" as="font"`).MatchString(html) {
 		t.Error("the not-found page does not preload the site's font")
 	}
 	if n := strings.Count(html, "<main"); n != 1 || !regexp.MustCompile(`<main [^>]*id="main"`).MatchString(html) {
@@ -815,8 +815,8 @@ func TestDocsFontsAreSelfHosted(t *testing.T) {
 			t.Errorf("%s is not in the build, cached for good", f[1])
 		}
 	}
-	if len(fonts) != 2 || !strings.Contains(names[0], "bricolage-grotesque-latin") || !strings.Contains(names[1], "jetbrains-mono-latin") {
-		t.Errorf("the docs preload %v, want Bricolage Grotesque and JetBrains Mono", names)
+	if len(fonts) != 2 || !strings.Contains(names[0], "rubik-latin") || !strings.Contains(names[1], "jetbrains-mono-latin") {
+		t.Errorf("the docs preload %v, want Rubik and JetBrains Mono", names)
 	}
 	// Nor does it load or link anything on another site, but for the footer's
 	// two links: the repository, public since 2026-11-26, and Basecode LLC's site.
@@ -882,18 +882,18 @@ func TestLabelsPointAtSomething(t *testing.T) {
 	}
 }
 
-// The site's type: Bricolage Grotesque from the same file as before the
-// second pass (weight and optical size; no width axis), its headings
-// narrowed by letter-spacing alone, nothing asking for a width the font
-// does not have; and headings inside a picture of a component (marked
-// data-site-picture) keep their component's look.
+// The site's type: Rubik, the owner's choice of 2026-12-02 in place of the
+// design's Bricolage Grotesque, from its Latin weight file, with no width
+// axis: its headings are narrowed by letter-spacing alone, nothing asking
+// for a width the font does not have; and headings inside a picture of a
+// component (marked data-site-picture) keep their component's look.
 func TestSiteType(t *testing.T) {
 	fonts, err := os.ReadFile("styles/fonts.css")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(fonts), "bricolage-grotesque-latin-opsz-normal.woff2") || strings.Contains(string(fonts), "font-stretch") {
-		t.Error("styles/fonts.css does not load Bricolage's latin opsz file as before the second pass")
+	if !strings.Contains(string(fonts), "rubik-latin-wght-normal.woff2") || strings.Contains(string(fonts), "bricolage") || strings.Contains(string(fonts), "font-stretch") {
+		t.Error("styles/fonts.css does not load Rubik's Latin weight file, and that alone, for the site's text")
 	}
 	entries, err := os.ReadDir("styles")
 	if err != nil {
