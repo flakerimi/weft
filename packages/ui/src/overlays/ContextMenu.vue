@@ -107,8 +107,15 @@ function swallowClick() {
     event.stopPropagation()
     event.preventDefault()
   }
+  // And the mousedown before that click, which would move focus to what is
+  // under the finger (the backdrop, so nothing) and out of the menu.
+  const keepFocus = (event: MouseEvent) => event.preventDefault()
   document.addEventListener('click', swallow, { capture: true, once: true })
-  setTimeout(() => document.removeEventListener('click', swallow, { capture: true }), CLICK_WAIT)
+  document.addEventListener('mousedown', keepFocus, { capture: true, once: true })
+  setTimeout(() => {
+    document.removeEventListener('click', swallow, { capture: true })
+    document.removeEventListener('mousedown', keepFocus, { capture: true })
+  }, CLICK_WAIT)
 }
 </script>
 
