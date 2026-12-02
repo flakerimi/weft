@@ -29,16 +29,23 @@ const (
 	cyan  style = "36"
 )
 
-// sayTerminal reports whether w is a terminal that takes colour; a test puts
-// its own in its place. NO_COLOR, set to anything, and TERM=dumb turn colour
-// and the spinner off, as they do in other tools.
+// sayTerminal reports whether w is a terminal, where a person reads the
+// steps; a test puts its own in its place.
 var sayTerminal = func(w io.Writer) bool {
 	// What errorWriter wraps is a terminal, or it would not have wrapped it.
 	if _, ok := w.(*prefixPainter); ok {
 		return true
 	}
 	f, ok := w.(*os.File)
-	return ok && isTerminal(f) && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+	return ok && isTerminal(f)
+}
+
+// sayColour reports whether w is a terminal that takes escape codes: colour,
+// and a line drawn again in place. NO_COLOR, set to anything, and TERM=dumb
+// turn both off, as they do in other tools; the steps are then plain lines.
+// A test puts its own in its place.
+var sayColour = func(w io.Writer) bool {
+	return sayTerminal(w) && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 }
 
 // sayNow is the clock steps are timed by; a test puts its own in its place.
@@ -47,7 +54,7 @@ var sayNow = time.Now
 // paint is text in a style when w is a terminal that takes colour, and text
 // as it is when not.
 func paint(w io.Writer, s style, text string) string {
-	if !sayTerminal(w) {
+	if !sayColour(w) {
 		return text
 	}
 	return "\x1b[" + string(s) + "m" + text + "\x1b[0m"
@@ -79,8 +86,9 @@ var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"
 // goes (pnpm install) is given the terminal itself, so its tool draws as it
 // does when run by hand, between the two lines.
 //
-// Off a terminal it runs the step with the streams as they are and says
-// nothing.
+// On a terminal that takes no escape codes (NO_COLOR, TERM=dumb) every step
+// is those two lines, plain. Off a terminal it runs the step with the
+// streams as they are and says nothing.
 func step(stdout, stderr io.Writer, label string, quiet bool, run func(stdout, stderr io.Writer) error) error {
 	if !sayTerminal(stderr) {
 		return run(stdout, stderr)
@@ -93,7 +101,9 @@ func step(stdout, stderr io.Writer, label string, quiet bool, run func(stdout, s
 		}
 		fmt.Fprintf(stderr, "%s %s %s\n", paint(stderr, colour, mark), label, paint(stderr, dim, "("+took(sayNow().Sub(start))+")"))
 	}
-	if !quiet {
+	// Without escape codes no line can turn: a quiet step is two plain lines
+	// too, and its tool writes between them.
+	if !quiet || !sayColour(stderr) {
 		fmt.Fprintf(stderr, "%s %s…\n", paint(stderr, cyan, "→"), label)
 		err := run(raw(stdout), raw(stderr))
 		done(err)
@@ -197,7 +207,7 @@ func spin(w io.Writer, label string, start time.Time) (stop func()) {
 // "weft <command>:" a sentence begins with is drawn red, so the sentence is
 // seen among a tool's output. Anywhere else it is w itself.
 func errorWriter(w io.Writer) io.Writer {
-	if !sayTerminal(w) {
+	if !sayColour(w) {
 		return w
 	}
 	return &prefixPainter{w: w}

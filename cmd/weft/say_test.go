@@ -22,9 +22,50 @@ func fakeClock(t *testing.T, d time.Duration) {
 // asTerminal makes every writer a terminal that takes colour, or none.
 func asTerminal(t *testing.T, on bool) {
 	t.Helper()
-	old := sayTerminal
+	old, oldColour := sayTerminal, sayColour
 	sayTerminal = func(io.Writer) bool { return on }
-	t.Cleanup(func() { sayTerminal = old })
+	sayColour = func(io.Writer) bool { return on }
+	t.Cleanup(func() { sayTerminal, sayColour = old, oldColour })
+}
+
+// colourRule is sayColour as the command has it, before any test puts its
+// own in its place.
+var colourRule = sayColour
+
+// NO_COLOR and TERM=dumb take the colour and the turning line away and leave
+// the steps: on such a terminal each is two plain lines, with its tool's
+// output between them as it comes, and no escape code anywhere.
+func TestStepsWithoutColour(t *testing.T) {
+	asTerminal(t, true)
+	sayColour = colourRule // the rule itself, over writers that are terminals
+	fakeClock(t, 2*time.Second)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	var out, errs bytes.Buffer
+	if got := paint(&errs, green, "Created"); got != "\x1b[32mCreated\x1b[0m" {
+		t.Fatalf("with neither variable set, paint gave %q", got)
+	}
+	for _, env := range [][2]string{{"NO_COLOR", "1"}, {"TERM", "dumb"}} {
+		t.Run(env[0], func(t *testing.T) {
+			t.Setenv(env[0], env[1])
+			for _, quiet := range []bool{true, false} {
+				errs.Reset()
+				err := step(&out, &errs, "Building the Go", quiet, func(_, stderr io.Writer) error {
+					io.WriteString(stderr, "main.go:3: undefined: x\n")
+					return errors.New("exit status 1")
+				})
+				if got, want := errs.String(), "→ Building the Go…\nmain.go:3: undefined: x\n✗ Building the Go (2.0s)\n"; err == nil || got != want {
+					t.Errorf("quiet %v:\n got %q\nwant %q", quiet, got, want)
+				}
+			}
+			if got := paint(&errs, green, "Created"); got != "Created" {
+				t.Errorf("paint gave %q", got)
+			}
+			if w := errorWriter(&errs); w != io.Writer(&errs) {
+				t.Error("errors are still coloured")
+			}
+		})
+	}
 }
 
 // Off a terminal a step runs with the streams as they are and adds nothing:

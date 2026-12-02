@@ -33,7 +33,7 @@ From the owner's first hour with 1.0, item by item (`feedback.md`). Everything h
 
 - `weft create` with no name, or `--help`, explains itself: what it makes, every template, every flag, examples. `weft create` alone used to answer one line, `give exactly one name; usage is …`; it now begins `weft create: give the app a name, as in weft create myapp.` (exit 2, as before), and `--help` prints the same text on standard output where it printed `Usage is …`.
 - On a terminal each slow step of `create`, `build`, `gen`, `dev` and `upgrade` is named as it starts and timed when it ends (`✓ Building the Go to write the typed client (4.2s)`), and a step whose tool is quiet turns with the seconds passing, so the wait after pnpm's `Done in 2.5s` no longer looks stuck.
-- Colour, on a terminal: `weft <command>:` in red before what went wrong, `Created` and `Built` in green, the next command and addresses in cyan. `NO_COLOR` (set to anything) or `TERM=dumb` turns colour and the turning mark off. Where output is not a terminal (a pipe, a file, CI, `--json`) nothing is added: not a step line, not an escape code.
+- Colour, on a terminal: `weft <command>:` in red before what went wrong, `Created` and `Built` in green, the next command and addresses in cyan. `NO_COLOR` (set to anything) or `TERM=dumb` turns colour and the turning mark off, and leaves each step as two plain lines. Where output is not a terminal (a pipe, a file, CI, `--json`) nothing is added: not a step line, not an escape code.
 
 ## 1.0.1
 
