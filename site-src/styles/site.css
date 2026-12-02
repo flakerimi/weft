@@ -6,7 +6,6 @@
   --site-saffron: var(--weft-color-warning);
   --site-mark-height: 26px;
   min-height: 100vh;
-  font-optical-sizing: auto;
   background: var(--weft-color-bg);
 }
 /* Headings are set tighter than text, except in a picture of a component

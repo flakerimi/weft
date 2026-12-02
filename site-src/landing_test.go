@@ -118,6 +118,7 @@ func TestLandingPage(t *testing.T) {
 		got = append(got, text(m[1]))
 	}
 	want := []string{
+		"One system, two halves.",
 		"Screens you’d ship, made from the parts on this site.",
 		"Write a component once. It adapts.",
 		"One binary, nothing left to do per request.",
@@ -679,8 +680,8 @@ func TestLandingScreens(t *testing.T) {
 		}
 		caption := element(tile, `<figcaption`)
 		for _, name := range s.components {
-			if !strings.Contains(caption, `href="/components/`+slugOf(name)+`"`) {
-				t.Errorf("%s: the caption does not link %s to /components/%s", s.scene, name, slugOf(name))
+			if !strings.Contains(caption, `href="/weft/components/`+slugOf(name)+`"`) {
+				t.Errorf("%s: the caption does not link %s to /weft/components/%s", s.scene, name, slugOf(name))
 			}
 		}
 	}

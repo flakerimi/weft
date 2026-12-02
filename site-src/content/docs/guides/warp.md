@@ -1,6 +1,7 @@
 ---
 title: Warp, the Go side
 description: An app and its modules, what a module needs from another, configuration from .env, a proxy in front, cross-site requests, and testing.
+side: warp
 order: 22
 ---
 

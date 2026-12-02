@@ -1,6 +1,7 @@
 ---
 title: Middleware
 description: The middleware module - security headers on every answer, one log line per request, a per-request timeout on non-streaming routes, and a rate limit per client on the API.
+side: warp
 order: 29
 ---
 

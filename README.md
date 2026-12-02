@@ -14,7 +14,7 @@
 
 ```sh
 curl -fsSL https://weft.base.al/install | sh
-weft create myapp      # an app: Vue pages and a Go API
+weft create myapp      # an app: Vue pages and a Go API (--landing, --docs, --dashboard, --saas, --blank for other starts)
 cd myapp && weft dev   # run it while you work
 weft build             # one binary that serves both
 weft update            # later: move to the newest release

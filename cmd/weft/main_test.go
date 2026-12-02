@@ -45,11 +45,11 @@ func TestHelp(t *testing.T) {
 }
 
 // -h and --help ask for a command's usage: it is printed on stdout, with
-// exit 0, not reported as a wrong flag.
+// exit 0, not reported as a wrong flag. weft create's is longer
+// (TestCreateHelp).
 func TestCommandHelp(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, c := range []struct{ command, usage string }{
-		{"create", "Usage is weft create <name> [--module <path>] [--theme neutral|lisa|weft|synthwave|editor|sandstorm] [--no-install].\n"},
 		{"build", "Usage is weft build [-o <file>].\n"},
 		{"dev", "Usage is weft dev [--port n].\n"},
 		{"gen", "Usage is weft gen.\n"},

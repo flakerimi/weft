@@ -171,7 +171,11 @@ func gen(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := writeTypes(appDir, stdout, stderr); err != nil {
 		return fail(stderr, "gen", err)
 	}
-	wrote, err := genTypes(ctx, "gen", appDir, stderr)
+	var wrote bool
+	err := step(stdout, stderr, "Building the Go to write the typed client", true, func(_, stderr io.Writer) (err error) {
+		wrote, err = genTypes(ctx, "gen", appDir, stderr)
+		return err
+	})
 	if errors.Is(err, errKeptClient) {
 		return fail(stderr, "gen", err)
 	}
@@ -470,7 +474,7 @@ func describeApp(ctx context.Context, command, appDir, bin string, within time.D
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(), "WARP_DESCRIBE=1", "PORT="+strconv.Itoa(port), "HOST=127.0.0.1")
 	out := &cappedBuffer{max: describeMax, over: cancel}
-	cmd.Stdout, cmd.Stderr = out, stderr
+	cmd.Stdout, cmd.Stderr = out, raw(stderr)
 	cmd.WaitDelay = time.Second
 	if runtime.GOOS == "windows" {
 		cmd.Cancel = func() error { stopGroup(cmd); return nil }

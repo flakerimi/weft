@@ -21,7 +21,7 @@ useHead({ title: 'Not found — Weft', description: 'Nothing lives at this addre
       <ul class="not-found__links">
         <li><Link to="/">The front page</Link></li>
         <li><Link to="/docs">The docs</Link>, from installing Weft to serving a site from Go</li>
-        <li><Link to="/components">The components</Link>, each with its examples and API</li>
+        <li><Link to="/weft/components">The components</Link>, each with its examples and API</li>
         <li><Link to="/skills">For agents</Link>: skills, llms.txt and the catalogue</li>
       </ul>
     </Page>

@@ -11,7 +11,7 @@ const props = defineProps<{
 }>()
 
 const items: NavItem[][] = [
-  [{ label: 'All components', to: '/components', active: !props.current }],
+  [{ label: 'All components', to: '/weft/components', active: !props.current }],
   ...groups.map((g) => [
     { type: 'label' as const, label: g.label },
     ...g.components.map((c) => ({ label: c.name, to: c.path, active: c.name === props.current })),

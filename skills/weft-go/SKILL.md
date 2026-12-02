@@ -42,31 +42,31 @@ func (module) Register(app *warp.App) error {
 }
 ```
 
-- 200, `Post` 201, `warp.Status(200)` to change it; `warp.None` reads nothing, or answers 204.
+- 200, `Post` 201, `warp.Status(200)` changes it; `warp.None` reads nothing, or answers 204.
 - Each exported input field takes one tag: `json` (POST, PUT, PATCH body), `body:"json"` (whole body on one struct field), `query` (text, bool, numbers, pointer, `[]string`, `map[string]string` for `filter[k]`) or `path` (`{name}`).
-- Body is `application/json` (else 415), with no unknown field (400).
+- Body is `application/json` (else 415), no unknown field (400).
 - Rules: `required`, `email`, `url`, `min=N`, `max=N`, `enum=a|b`, `unique` (store check), `readonly` (never read). All but `required` pass an empty value; a non-nil pointer was sent. On `Patch` rules run on sent fields (`warp.Sent`). Failure is 422. `Validate(ctx) error` checks across fields.
 - Give colliding routes (`GET /products`, `GET /products/{id}`) a `warp.Name`. Mistakes are in `app.Err()`; `Serve` refuses to start.
 - `warp.Request(ctx)` is the request, `warp.ResponseHeader(ctx)` the answer headers. `app.Handle("GET /export.csv", h)` mounts a plain handler; `app.WrapAll(mw)` wraps every request, `app.Wrap(mw)` `/api`, `warp.With(mw)` one route.
 
 ## Errors and configuration
 
-Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `warp.BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooLarge`, `UnsupportedMedia`, `Invalid(fields)` (422), `TooMany` (429) or `Unavailable` (503); any other error logs and answers 500 `internal`. `warp.WriteError` writes one from a plain handler.
+Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `warp.BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooLarge`, `UnsupportedMedia`, `Invalid(fields)` (422), `TooMany` (429) or `Unavailable` (503); any other logs and answers 500 `internal`. `warp.WriteError` writes one from a plain handler.
 
-`warp.FromEnv()` reads `.env`, then the environment, which wins: `PORT` (8080), `HOST`, `MAX_BODY_MB` (1), `APP_URL`, `TRUST_PROXY` (`on` behind a TLS proxy), `TRUSTED_ORIGINS`. Cross-site non-GET `/api` is 403. Read keys with `app.Config().Get` and `On`.
+`warp.FromEnv()` reads `.env`, then the environment, which wins: `PORT` (8080), `HOST`, `MAX_BODY_MB` (1), `APP_URL`, `TRUST_PROXY` (`on` behind a TLS proxy), `TRUSTED_ORIGINS`. Cross-site non-GET `/api` is 403. Read keys: `app.Config().Get`, `On`.
 
 ## Data, login and types
 
-- `weft create` lists `middleware`, `data`, `mail`, `events`, `storage`, `auth`, `live` and `hello` (`DB_DRIVER=sqlite|postgres|mysql`, `DB_URL` in `.env`; import the driver in `main.go`). A model embeds `data.Record` (or `data.SoftRecord`); `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives `list`, `all`, `show`, `create`, `update`, `remove`. `data:"sort,filter,search"` opens `?sort=-price&q=lamp&filter[status]=live`; `belongs_to=<table>`, `many_to_many=<table>` and `has_many=<table>` wire relations. `db.Migrate(...)` runs explicit steps (`data.AddForeignKey`, rename, drop); `weft db` diffs the database against the models.
+- `weft create` lists `middleware`, `data`, `mail`, `events`, `storage`, `auth`, `live` and `hello` (`DB_DRIVER=sqlite|postgres|mysql`, `DB_URL` in `.env`; import the driver in `main.go`). A model embeds `data.Record` (or `data.SoftRecord`); `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives `list`, `all`, `show`, `create`, `update`, `remove`. `data:"sort,filter,search"` opens `?sort=-price&q=lamp&filter[status]=live`; `belongs_to=<table>`, `many_to_many=<table>` and `has_many=<table>` wire relations. `db.Migrate(...)` runs steps (`data.AddForeignKey`, rename, drop); `weft db` diffs it against the models.
 - `*data.File` (`data:"image,max=5MB"` or `data:"file,accept=application/pdf,public"`) stores files via `storage.Module()` (`STORAGE_DIR`, `STORAGE_MAX_MB`) at `/api/files/`.
 - `events.Module()` delivers store (`<table>.created`, `.updated`, `.deleted`, `.changed`) and custom (`events.For(app).Topic`, `On`, `Emit`) events after commit; `live.Module()` streams them at `GET /api/live` (`useLive`, `useLiveSeries`, `DataTable` `live`).
-- `auth.Module()` after data and mail: `AUTH_SECRET`, `AUTH_OWNER_EMAIL`; first start logs `<APP_URL>/setup#token=…`. Four roles; invitations via `mail` (`MAIL=smtp` or stderr). `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
-- `weft scaffold item title done:bool cover:image` writes `app/items/`, `app/modules.go` and pages (`--api` for Go only). [Types](https://weft.base.al/docs/reference/scaffold).
-- `weft dev` and `weft build` run `weft gen`, writing `web/.weft-types/api.ts`: `api.<module>.<name>()`, `ApiError`, and `schema` for `Form`.
+- `auth.Module()` after data and mail: `AUTH_SECRET`, `AUTH_OWNER_EMAIL`; first start logs `<APP_URL>/setup#token=…`, or makes the owner from `AUTH_OWNER_PASSWORD`. Four roles; invitations via `mail` (`MAIL=smtp` or stderr). `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
+- `weft scaffold item title done:bool cover:image` writes `app/items/`, `app/modules.go` and pages (`--api`: Go only). [Types](https://weft.base.al/docs/reference/scaffold).
+- `weft dev` and `weft build` write `web/.weft-types/api.ts` (`weft gen`): `api.<module>.<name>()`, `ApiError`, and `schema` for `Form`.
 
 ## Testing a module
 
-Test `app.Handler()` with `httptest` after checking `app.Err()`; `app.Start(ctx)` a module that migrates or starts. `warptest.New(t, vars, modules...)` starts the app with a client that keeps cookies; `authtest.Owner(t, c)` signs it in, `authtest.As(t, c, role)` a fork.
+Test `app.Handler()` with `httptest` after checking `app.Err()`; `app.Start(ctx)` a module that migrates or starts. `warptest.New(t, vars, modules...)` starts the app with a client that keeps cookies; `authtest.Owner(t, c)` signs in, `authtest.As(t, c, role)` a fork.
 
 ## What Serve answers
 
@@ -94,4 +94,4 @@ Built with `-trimpath -ldflags "-s -w"` and `CGO_ENABLED=0` unless set. A `FROM 
 
 ## Not yet
 
-Planned, not built (https://weft.base.al/docs/coming-next): S3, signed URLs, image resizing, shared event bus; `jobs`, `i18n`, CORS, `docs`; `weft deploy`.
+Not built yet (https://weft.base.al/docs/coming-next): S3, signed URLs, image resizing, shared event bus; `jobs`, `i18n`, CORS, `docs`; `weft deploy`.

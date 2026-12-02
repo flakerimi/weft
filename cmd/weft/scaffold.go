@@ -1172,11 +1172,6 @@ func isModuleList(lit *ast.CompositeLit, warpName string) bool {
 	return ok && warpName != "" && x.Name == warpName && sel.Sel.Name == "Module"
 }
 
-type targetSampleField struct {
-	name string
-	lit  string
-}
-
 func checkRelationTargets(appDir string, modulesSrc []byte, s *scaffoldSpec, r *resource) error {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "app/modules.go", modulesSrc, parser.SkipObjectResolution)

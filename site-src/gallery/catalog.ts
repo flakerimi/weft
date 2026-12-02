@@ -1,4 +1,4 @@
-// What the /components pages show, read once when the page build loads this
+// What the /weft/components pages show, read once when the page build loads this
 // module: the catalogue, checked against the example files (a stale one
 // fails the build), and each example's source from its own file,
 // highlighted as the docs' code is. Server only.
@@ -24,7 +24,7 @@ export interface GalleryExample {
 }
 
 export interface GalleryComponent extends Omit<CatalogEntry, 'examples'> {
-  /** Its page: /components/<slug>. */
+  /** Its page: /weft/components/<slug>. */
   slug: string
   path: string
   examples: GalleryExample[]
@@ -48,7 +48,7 @@ export const components: GalleryComponent[] = await Promise.all(
     return {
       ...entry,
       slug,
-      path: `/components/${slug}`,
+      path: `/weft/components/${slug}`,
       json,
       examples: await Promise.all(
         entry.examples.map(async (e) => {
@@ -74,6 +74,6 @@ export const groups = groupsOf(components)
 /** A component by its page's slug. */
 export function componentBySlug(slug: string): GalleryComponent {
   const c = components.find((x) => x.slug === slug)
-  if (!c) throw new Error(`gallery: no component has the page /components/${slug}.`)
+  if (!c) throw new Error(`gallery: no component has the page /weft/components/${slug}.`)
   return c
 }

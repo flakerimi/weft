@@ -365,7 +365,7 @@ func TestGalleryExampleHeadingsKeepTheirOwnLook(t *testing.T) {
 	b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false})
 	examples := 0
 	for _, path := range allPages(t, d) {
-		if path != "/components" && !strings.HasPrefix(path, "/components/") {
+		if path != "/weft/components" && !strings.HasPrefix(path, "/weft/components/") {
 			continue
 		}
 		b.open(srv.URL + path)
@@ -462,8 +462,8 @@ func TestOverlayLinksFromAnExampleAreNotPrefetched(t *testing.T) {
 
 	b.doing, b.deadline = "emulating 1280 px", time.Now().Add(pageTimeout)
 	b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false})
-	b.open(srv.URL + "/components/sheet")
-	b.doing, b.deadline = "hovering on /components/sheet", time.Now().Add(pageTimeout)
+	b.open(srv.URL + "/weft/components/sheet")
+	b.doing, b.deadline = "hovering on /weft/components/sheet", time.Now().Add(pageTimeout)
 	b.until(`document.querySelector('.gallery-toolbar[data-ready]')`)
 
 	b.hover(`.site-nav a[href="/skills"]`)
@@ -516,7 +516,7 @@ func TestCopyButtonsCopy(t *testing.T) {
 		{"/", ".landing-install .copy-button", `document.querySelector('.landing-install .copy-command__text').textContent`},
 		// The hero's prompt for agents, whole, however much of it its box shows.
 		{"/", ".landing-prompt .copy-button", jsString(agentPrompt(t))},
-		{"/components/button", ".copy-code .copy-button", `document.getElementById(document.querySelector('.copy-code .copy-button').getAttribute('aria-controls')).textContent`},
+		{"/weft/components/button", ".copy-code .copy-button", `document.getElementById(document.querySelector('.copy-code .copy-button').getAttribute('aria-controls')).textContent`},
 	} {
 		b.open(srv.URL + c.path)
 		b.doing, b.deadline = "copying on "+c.path, time.Now().Add(pageTimeout)
@@ -571,7 +571,7 @@ func TestLandingDatePickerOpensOnDemand(t *testing.T) {
 	}
 }
 
-// The /components filter hides, as you type, every card whose name and
+// The /weft/components filter hides, as you type, every card whose name and
 // purpose (the card's heading and text) do not hold each word, and every
 // group left with none, and says how many are shown.
 func TestGalleryFilterMatchesNameAndPurpose(t *testing.T) {
@@ -581,8 +581,8 @@ func TestGalleryFilterMatchesNameAndPurpose(t *testing.T) {
 	defer srv.Close()
 	b.doing, b.deadline = "emulating 1280 px", time.Now().Add(pageTimeout)
 	b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false})
-	b.open(srv.URL + "/components")
-	b.doing, b.deadline = "filtering /components", time.Now().Add(pageTimeout)
+	b.open(srv.URL + "/weft/components")
+	b.doing, b.deadline = "filtering /weft/components", time.Now().Add(pageTimeout)
 	b.until(`document.querySelector('.gallery-filter[data-ready]')`)
 	b.eval(`(document.querySelector('.gallery-filter input').focus(), true)`, new(bool))
 	b.call(b.session, "Input.insertText", map[string]any{"text": "date range"})

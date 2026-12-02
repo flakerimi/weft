@@ -81,7 +81,7 @@ describe('llms.txt', () => {
     expect(body).toContain(`- [catalog.json](${SITE}/catalog.json): `)
     for (const c of catalog.components) {
       const slug = slugOf(c.name)
-      expect(body).toContain(`- [${c.name}](${SITE}/components/${slug}): ${c.purpose} ([JSON](${SITE}/components/${slug}.json))\n`)
+      expect(body).toContain(`- [${c.name}](${SITE}/weft/components/${slug}): ${c.purpose} ([JSON](${SITE}/components/${slug}.json))\n`)
     }
   })
 

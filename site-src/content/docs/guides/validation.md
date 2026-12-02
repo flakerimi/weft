@@ -1,6 +1,7 @@
 ---
 title: Validation and errors
 description: The rules a typed route's input is checked by, checks across fields, and the one error shape every failure is answered in.
+side: warp
 order: 24
 ---
 

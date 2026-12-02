@@ -9,10 +9,15 @@ useHead({ title: 'Choose a password', description: 'Set the password a mailed li
 <template>
   <div data-weft-surface="app">
     <ShopHeader />
-    <Page title="Choose a password" description="Set the password a mailed link is for.">
-      <Section>
-        <Island when="load" :component="PasswordForm" />
-      </Section>
-    </Page>
+    <!-- A form is easier to read in a narrow column than across the page. -->
+    <Container style="--weft-page-max: 30rem">
+      <Page title="Choose a password" description="Set the password a mailed link is for.">
+        <Section>
+          <Card>
+            <Island when="load" :component="PasswordForm" />
+          </Card>
+        </Section>
+      </Page>
+    </Container>
   </div>
 </template>

@@ -175,9 +175,10 @@ func TestThemeStylesheets(t *testing.T) {
 			t.Errorf("%s: its font is %s, not the Latin file of its @fontsource-variable package in the build, cached for good", theme.name, font)
 		}
 		// Linked only when picked: no page preloads it, in its head or its Early Hints, or inlines the theme.
+		// Lisa's face, Rubik, is the site's own since 2026-12-02: every page preloads that file for itself.
 		for path, hints := range m.Hints {
 			for _, h := range hints {
-				if strings.Contains(h, fontFiles[theme.name]) {
+				if theme.name != "lisa" && strings.Contains(h, fontFiles[theme.name]) {
 					t.Errorf("%s preloads %s", path, font)
 				}
 			}
@@ -199,7 +200,8 @@ func TestThemeStylesheets(t *testing.T) {
 			}
 			css += string(linked)
 		}
-		for _, leak := range []string{"data-site-theme", "Space Grotesk", "Quicksand", "space-grotesk", "quicksand", "inter-latin", "rubik-latin"} {
+		// Rubik is the site's own face since 2026-12-02 (and Lisa's), so its file is on every page.
+		for _, leak := range []string{"data-site-theme", "Space Grotesk", "Quicksand", "space-grotesk", "quicksand", "inter-latin"} {
 			if strings.Contains(css, leak) {
 				t.Errorf("%s: its CSS has %s; a theme's CSS and fonts load only when it is picked", p.Path, leak)
 			}

@@ -1,5 +1,5 @@
 // The weft theme is weft.base.al's: the colours of the approved design
-// (docs/design/site-2026-11-21), Bricolage Grotesque and JetBrains Mono.
+// (docs/design/site-2026-11-21), with Rubik for text since 2026-12-02, and JetBrains Mono.
 import { expect, it } from 'vitest'
 import { contrast } from '../src/contrast.ts'
 import { themeToCss } from '../src/to-css.ts'
@@ -31,8 +31,8 @@ it('raises surfaces one step above the surface, white in light', () => {
   }
 })
 
-it('sets Bricolage Grotesque for text and JetBrains Mono for code', () => {
-  expect(weft.font.sans).toMatch(/^'Bricolage Grotesque Variable', /)
+it('sets Rubik for text and JetBrains Mono for code', () => {
+  expect(weft.font.sans).toMatch(/^'Rubik Variable', /)
   expect(weft.font.mono).toMatch(/^'JetBrains Mono Variable', /)
 })
 

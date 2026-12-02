@@ -1,6 +1,7 @@
 ---
 title: The adaptive model
 description: How Weft's components adapt to touch or pointer, landing or app, and the width they have.
+side: weft
 order: 35
 ---
 
@@ -54,7 +55,7 @@ The server cannot know the input or the width. So:
 
 - the theme's CSS follows `(pointer: coarse)` from the first paint, and a page that never loads a script still has 44 px targets on a phone;
 - components read the input as `pointer` until they have mounted, then switch, so a phone hydrates the markup the server drew;
-- components that style from `[data-width]` in CSS register one small inline pre-paint script (`<script data-weft-prepaint>`, [`Grid`'s page](/components/grid) has its exact text) that sets `data-width` from each element's own width before the first paint, and on resize, without hydration;
+- components that style from `[data-width]` in CSS register one small inline pre-paint script (`<script data-weft-prepaint>`, [`Grid`'s page](/weft/components/grid) has its exact text) that sets `data-width` from each element's own width before the first paint, and on resize, without hydration;
 - components whose layout follows the viewport pick it with CSS media queries until they mount.
 
 Which components adapt to the width on a page that is never hydrated, and how:

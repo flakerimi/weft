@@ -295,6 +295,17 @@ func check(msg Message) (*mail.Address, error) {
 	return to, nil
 }
 
+// Logged reports whether mail is printed to standard error and not sent
+// (MAIL=log, the default), so a page can say where a link it promised is.
+func (m *Mailer) Logged() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.s.driver == "log"
+}
+
 // Kept returns the last 20 messages the log driver printed, oldest first:
 // what mailtest reads. Under smtp it is empty.
 func (m *Mailer) Kept() []Message {

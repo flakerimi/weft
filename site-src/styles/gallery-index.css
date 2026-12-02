@@ -1,4 +1,4 @@
-/* The /components index: a filter, then each group's cards. */
+/* The /weft/components index: a filter, then each group's cards. */
 .gallery-filter { display: grid; gap: 6px; max-inline-size: 26rem; margin-block-start: 8px; }
 .gallery-filter:not([data-ready]) { opacity: 0.5; }
 .gallery-filter__count { min-block-size: 1.5em; font-size: 0.875rem; color: var(--weft-color-text-muted); }

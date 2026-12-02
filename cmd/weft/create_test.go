@@ -219,10 +219,137 @@ func TestCreateWritesApp(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	if out != "Set AUTH_OWNER_EMAIL in "+filepath.Join("myapp", ".env")+" to the owner's email address; it is owner@example.com until you do.\nCreated myapp. Next: cd myapp && weft dev\n" {
+	// With no terminal to ask on, and no --owner: the setup link, said plainly, last.
+	if out != "Created myapp.\n  The owner: weft dev logs \"Set up the owner at …\" with a link at its first start; open it to choose the password. The owner's address is owner@example.com (AUTH_OWNER_EMAIL in "+filepath.Join("myapp", ".env")+").\n  Next: cd myapp && weft dev\n" {
 		t.Errorf("stdout %q", out)
 	}
 	assertCreated(t, "myapp")
+}
+
+// weft create says how the owner signs in: with a password it makes for
+// this app alone, kept in .env and said once at the end, or by the setup
+// link. --owner names the address, or the link; on a terminal it asks. No
+// two apps get the same password, and none is typed where it would be shown.
+func TestCreateOwner(t *testing.T) {
+	inTempDir(t, "work")
+	env := func(app string) map[string]string { return envLines(readFile(t, filepath.Join(app, ".env"))) }
+	old := gitEmail
+	gitEmail = func() string { return "ana@example.org" }
+	t.Cleanup(func() { gitEmail = old })
+	// The lines that end a create whose owner has a password, which is read back from them.
+	signIn := func(out, app, email string) string {
+		t.Helper()
+		before := "Created " + app + ".\n  Sign in at /login as " + email + " with the password "
+		after := " (made for this app and kept as AUTH_OWNER_PASSWORD in " + filepath.Join(app, ".env") + "; change it at /account).\n  Next: cd " + app + " && weft dev\n"
+		i := strings.Index(out, before)
+		if i < 0 || !strings.HasSuffix(out, after) {
+			t.Fatalf("%s: stdout %q, want it to end %q<password>%q", app, out, before, after)
+		}
+		password := out[i+len(before) : len(out)-len(after)]
+		if !regexp.MustCompile(`^[a-z2-7]{4}(-[a-z2-7]{4}){3}$`).MatchString(password) {
+			t.Fatalf("%s: the password is %q, want four groups of four", app, password)
+		}
+		if e := env(app); e["AUTH_OWNER_EMAIL"] != email || e["AUTH_OWNER_PASSWORD"] != password {
+			t.Errorf("%s/.env has the owner %q with %q, want %q with %q", app, e["AUTH_OWNER_EMAIL"], e["AUTH_OWNER_PASSWORD"], email, password)
+		}
+		return password
+	}
+	link := func(out, app, email string) {
+		t.Helper()
+		e := env(app)
+		if _, has := e["AUTH_OWNER_PASSWORD"]; has || e["AUTH_OWNER_EMAIL"] != email || !strings.HasSuffix(out, "Created "+app+".\n"+ownerLines(app, owner{email: email})+"  Next: cd "+app+" && weft dev\n") || !strings.Contains(out, "weft dev logs") {
+			t.Errorf("%s by the link: stdout %q, .env %v", app, out, e)
+		}
+	}
+
+	// --owner <email> in a script: the output, which may be kept, says where the password is and never what it is.
+	code, out, errs := create(t, "one", "--no-install", "--owner", "Me@Example.com")
+	first := env("one")["AUTH_OWNER_PASSWORD"]
+	if want := "Created one.\n  Sign in at /login as Me@Example.com with the password made for this app, which is AUTH_OWNER_PASSWORD in " + filepath.Join("one", ".env") + "; change it at /account.\n  Next: cd one && weft dev\n"; code != 0 || out != want || errs != "" {
+		t.Fatalf("--owner Me@Example.com: exit %d, stdout %q, stderr %q, want %q", code, out, errs, want)
+	}
+	if !regexp.MustCompile(`^[a-z2-7]{4}(-[a-z2-7]{4}){3}$`).MatchString(first) || strings.Contains(out+errs, first) || env("one")["AUTH_OWNER_EMAIL"] != "Me@Example.com" {
+		t.Fatalf("one/.env has the password %q, and the output is %q", first, out)
+	}
+	code, out, _ = create(t, "two", "--no-install", "--owner", "link")
+	if code != 0 {
+		t.Fatalf("--owner link: exit %d", code)
+	}
+	link(out, "two", "owner@example.com")
+	for _, bad := range []string{"me", "default", "Ana <ana@example.org>", "a@b c"} {
+		code, _, errs = create(t, "three", "--no-install", "--owner", bad)
+		if want := "weft create: --owner is " + strconv.Quote(bad) + "; give the owner's email address, who gets a password made for this app, or link, for the setup link weft dev logs.\n"; code != 2 || errs != want {
+			t.Errorf("--owner %s: exit %d, stderr %q, want %q", bad, code, errs, want)
+		}
+		if exists(t, "three") {
+			t.Fatal("a refused create left a folder")
+		}
+	}
+	// With no terminal and no --owner there is no one to ask: the link, as before.
+	code, out, _ = create(t, "plain", "--no-install")
+	if code != 0 {
+		t.Fatalf("no terminal: exit %d", code)
+	}
+	link(out, "plain", "owner@example.com")
+
+	// Asked on a terminal. Enter alone takes the address git has.
+	answer := func(lines string) { createInput = strings.NewReader(lines) }
+	t.Cleanup(func() { createInput = nil })
+	question := func(app, address string) string {
+		return "The owner of " + app + " is its first account, and signs in with a password made for this app. Whose is it?\n  1. " + address + " (Enter)\n  2. another address\n  3. decide later: weft dev logs a link that sets the owner up\nChoose 1, 2 or 3: "
+	}
+	answer("\n")
+	code, out, _ = create(t, "four", "--no-install")
+	if code != 0 || !strings.HasPrefix(out, question("four", "ana@example.org")+"Created four.\n") {
+		t.Fatalf("Enter: exit %d, stdout %q", code, out)
+	}
+	if second := signIn(out, "four", "ana@example.org"); second == first {
+		t.Errorf("two apps got the same password %q", second)
+	}
+	// Another address: asked again for what is not one.
+	answer("2\nnot an address\nMe@Example.com\n")
+	code, out, _ = create(t, "five", "--no-install")
+	if want := "The owner's email address: That is not an email address; write one such as you@example.com.\nThe owner's email address: Created five.\n"; code != 0 || !strings.Contains(out, want) {
+		t.Errorf("another address: exit %d, stdout %q", code, out)
+	}
+	signIn(out, "five", "Me@Example.com")
+	answer("3\n")
+	code, out, _ = create(t, "six", "--no-install")
+	if code != 0 {
+		t.Fatalf("3: exit %d", code)
+	}
+	link(out, "six", "owner@example.com")
+	// What is neither is asked again; the end of input is the link, and never a hang.
+	answer("9\nx\n1\n")
+	code, out, _ = create(t, "seven", "--no-install")
+	if code != 0 || strings.Count(out, "Choose 1, 2 or 3: ") != 3 {
+		t.Errorf("9, x, 1: exit %d, stdout %q", code, out)
+	}
+	signIn(out, "seven", "ana@example.org")
+	answer("")
+	code, out, _ = create(t, "eight", "--no-install")
+	if code != 0 {
+		t.Fatalf("no answer: exit %d", code)
+	}
+	link(out, "eight", "owner@example.com")
+	answer("2\n")
+	code, out, _ = create(t, "nine", "--no-install")
+	if code != 0 {
+		t.Fatalf("2 and no address: exit %d", code)
+	}
+	link(out, "nine", "owner@example.com")
+
+	// Git has no address, or one that is not an address: the placeholder, said to be one.
+	for i, none := range []string{"", "not an address"} {
+		gitEmail = func() string { return none }
+		app := []string{"ten", "eleven"}[i]
+		answer("1\n")
+		code, out, _ = create(t, app, "--no-install")
+		if code != 0 || !strings.HasPrefix(out, question(app, "owner@example.com, a placeholder to change in "+filepath.Join(app, ".env"))) {
+			t.Errorf("git says %q: exit %d, stdout %q", none, code, out)
+		}
+		signIn(out, app, "owner@example.com")
+	}
 }
 
 // envLines reads the KEY=value lines of a .env, leaving comments out.
@@ -308,11 +435,83 @@ func TestCreateRefusesReservedName(t *testing.T) {
 	}
 }
 
+// weft create explains itself: --help prints, on stdout with exit 0, what
+// the command makes, every template and every flag, with examples; with no
+// name it says a name is missing and prints the same on stderr, exit 2.
+// Nothing is made either way.
+func TestCreateHelp(t *testing.T) {
+	inTempDir(t, "work")
+	var help string
+	for _, flag := range []string{"-h", "--help"} {
+		code, out, errs := runCmd("create", flag)
+		if code != 0 || errs != "" || !strings.HasPrefix(out, "weft create <name> [flags]\n\nMakes a Weft app in a new folder named <name>") {
+			t.Fatalf("weft create %s: exit %d, stdout %q, stderr %q", flag, code, out, errs)
+		}
+		help = out
+	}
+	// After a name and other flags too, as people type it.
+	if code, out, _ := runCmd("create", "myapp", "--landing", "--help"); code != 0 || out != help {
+		t.Errorf("weft create myapp --landing --help: exit %d, stdout %q", code, out)
+	}
+	for _, tmpl := range appTemplates {
+		if !strings.Contains(help, "\n  --"+tmpl.name+" ") || !strings.Contains(help, tmpl.summary+"\n") {
+			t.Errorf("the help does not list the %s template with %q:\n%s", tmpl.name, tmpl.summary, help)
+		}
+	}
+	for _, want := range []string{"--template <name>", "--theme <name>", "--module <path>", "--owner <email>|link", "--no-install", "\nExamples\n  weft create myapp\n", "neutral (the default), lisa, weft, synthwave, editor or sandstorm"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help has no %q:\n%s", want, help)
+		}
+	}
+	for _, line := range strings.Split(help, "\n") {
+		if len([]rune(line)) > 100 {
+			t.Errorf("a line of the help is %d characters, which wraps in a terminal: %q", len([]rune(line)), line)
+		}
+	}
+	if strings.Contains(help, "\x1b") {
+		t.Error("the help has colour off a terminal")
+	}
+
+	code, out, errs := runCmd("create")
+	if code != 2 || out != "" || errs != "weft create: give the app a name, as in weft create myapp.\n\n"+help {
+		t.Errorf("weft create: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if entries, _ := os.ReadDir("."); len(entries) != 0 {
+		t.Errorf("wrote %v", entries)
+	}
+}
+
+// A template is named by --template or by the flag of its name, once; a
+// name that is none, or two of them, is refused before anything is written.
+func TestCreateTemplateFlag(t *testing.T) {
+	inTempDir(t, "work")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--template", "shop"}, "weft create: \"shop\" is not a template; use app, blank, landing, docs, dashboard or saas.\n"},
+		{[]string{"--landing", "--docs"}, "weft create: landing and docs are 2 templates; give one.\n"},
+		{[]string{"--template", "blank", "--saas"}, "weft create: blank and saas are 2 templates; give one.\n"},
+	} {
+		code, _, errs := create(t, append([]string{"site", "--no-install"}, c.args...)...)
+		if code != 2 || errs != c.want {
+			t.Errorf("%v: exit %d, stderr %q, want %q", c.args, code, errs, c.want)
+		}
+	}
+	if entries, _ := os.ReadDir("."); len(entries) != 0 {
+		t.Errorf("wrote %v", entries)
+	}
+	// The same template said both ways is one template.
+	if code, _, errs := create(t, "site", "--no-install", "--template", "blank", "--blank"); code != 0 {
+		t.Errorf("--template blank --blank: exit %d: %s", code, errs)
+	}
+}
+
 // Tailwind is not set up by weft create, so the flag is unknown.
 func TestCreateRefusesTailwind(t *testing.T) {
 	inTempDir(t, "work")
 	code, _, errs := create(t, "shop", "--tailwind", "--no-install")
-	want := "weft create: flag provided but not defined: -tailwind; usage is weft create <name> [--module <path>] [--theme neutral|lisa|weft|synthwave|editor|sandstorm] [--no-install].\n"
+	want := "weft create: flag provided but not defined: -tailwind; usage is weft create <name> [--template app|blank|landing|docs|dashboard|saas] [--theme neutral|lisa|weft|synthwave|editor|sandstorm] [--module <path>] [--owner <email>|link] [--no-install].\n"
 	if code != 2 || errs != want {
 		t.Errorf("exit %d, stderr %q, want %q", code, errs, want)
 	}
@@ -699,7 +898,7 @@ func TestWriteTemplateWritesNoEmptyFolders(t *testing.T) {
 		"template/README.md":           {Data: []byte("x")},
 	}
 	dir := filepath.Join(t.TempDir(), "demo")
-	if err := writeTemplate(bundle, dir, templateData{Name: "demo"}); err != nil {
+	if err := writeTemplate(bundle, "template", dir, templateData{Name: "demo"}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, "app", "hello", "x.go")); err != nil || string(got) != "package demo\n" {
@@ -906,8 +1105,8 @@ func TestCreatedAppIsTheFrame(t *testing.T) {
 		}
 	}
 	// Signing up and resetting, through the mail the log driver prints.
-	if code, body := get(t, url+"/api/auth/settings"); code != 200 || strings.TrimSpace(body) != `{"registration":"open","api_keys":false}` {
-		t.Errorf("GET /api/auth/settings = %d %q", code, body)
+	if code, body := get(t, url+"/api/auth/settings"); code != 200 || strings.TrimSpace(body) != `{"registration":"open","api_keys":false,"setup":true,"mail_logged":true}` {
+		t.Errorf("GET /api/auth/settings = %d %q, want setup true: no owner yet", code, body)
 	}
 	if code, body, _ := postJSON(t, url+"/api/auth/setup", map[string]string{"token": token, "password": "the owner's password"}, ""); code != 201 {
 		t.Fatalf("setup = %d %s", code, body)
@@ -943,8 +1142,8 @@ func TestCreateWithoutTheModuleProxy(t *testing.T) {
 	if code != 1 || !strings.HasSuffix(errs, want) {
 		t.Errorf("exit %d, stderr %q, want it to end %q", code, errs, want)
 	}
-	if !strings.Contains(out, ownerLine("myapp")) {
-		t.Errorf("stdout %q lacks the owner line", out)
+	if !strings.Contains(out, ownerLines("myapp", owner{})) {
+		t.Errorf("stdout %q lacks the owner's lines", out)
 	}
 	if !exists(t, filepath.Join("myapp", "package.json")) {
 		t.Error("the app was not left in place")

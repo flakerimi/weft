@@ -1,6 +1,7 @@
 ---
 title: Working with an agent
 description: The lint rules of @weft/eslint-plugin and what each message means, weft check with its output and exit statuses, and weft mcp, which gives an agent the component catalogue and the checks over MCP.
+side: weft
 order: 37
 ---
 

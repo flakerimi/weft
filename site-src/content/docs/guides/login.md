@@ -1,6 +1,7 @@
 ---
 title: Login
 description: The auth module - the owner's setup link, sessions kept in a table, four roles with permissions, API keys, useSession, perm and Guard in Vue, the limits on guessing, and what it does not protect against.
+side: warp
 order: 26
 ---
 
@@ -15,6 +16,7 @@ An app `weft create` makes has all of this: `auth.Module()`, a fresh `AUTH_SECRE
 | `AUTH_SECRET` | The key that signs the session cookie: 32 bytes or more, random | none: the app does not start |
 | `AUTH_SESSION_DAYS` | How many days a sign-in lasts, 1 to 365 | `30` |
 | `AUTH_OWNER_EMAIL` | The owner's address | none: the app does not start |
+| `AUTH_OWNER_PASSWORD` | Makes the owner with this password at the first start, in place of the setup link | none: the link |
 | `AUTH_REGISTRATION` | Who may ask for an account: `invite`, `open` or `closed` ([Accounts](accounts.md#who-may-join)) | `invite` |
 | `API_KEYS` | `on` lets other programs sign in with a key | `off` |
 
@@ -23,6 +25,10 @@ A secret that is too short stops the app with `warp: module "auth" could not sta
 ## The owner
 
 While no user exists, the app logs a one-time link at each start, `Set up the owner at http://localhost:8080/setup#token=…`. It begins with `APP_URL` (see [Configuration](warp.md#configuration)); under `weft dev` that is the page server's address. The token is random, kept only in memory, made again at each start while no user exists, and useless once one does. It is after `#`, so it reaches no proxy's log and no `Referer`. The `/setup` page sends it with a password, 8 to 200 characters, to `setup`, which makes the user `AUTH_OWNER_EMAIL` with the role `owner` and signs them in. A wrong token is a 403, `This setup link is not valid; restart the app to get a new one.`, and the link once a user exists is a 403 that says `The owner is set up already; sign in at /login.`
+
+With `AUTH_OWNER_PASSWORD` in `.env`, 8 to 200 characters, an app with no user makes the owner itself when it starts, logs `Made the owner <email> with the password AUTH_OWNER_PASSWORD names; sign in at <APP_URL>/login, then take AUTH_OWNER_PASSWORD out of .env.` and logs no link; once a user exists the setting does nothing. `weft create` writes one it makes for the app, 80 random bits as four groups of four characters, and says it once; no password is shared between apps. Change it at `/account`, and take the line out of `.env`.
+
+While no user exists `GET /api/auth/settings` answers `"setup": true`, and the template's `/login` and front page say that no owner is set up yet and where the link is.
 
 ## Signing in and sessions
 

@@ -1,6 +1,7 @@
 ---
 title: Accounts
 description: People other than the owner - who may join, invitations, sign-up, password reset by a mailed link, and the routes that manage users.
+side: warp
 order: 27
 ---
 
@@ -16,7 +17,7 @@ On this page you learn how people other than the owner get an account: by an inv
 | `open` | Invitations, and anyone may ask for a sign-up link; they join as a `viewer` |
 | `closed` | Neither: users come from `auth.AddUser` and the setup link |
 
-Any other value stops the app: `AUTH_REGISTRATION is "maybe"; set it to open, invite or closed in .env.` `GET /api/auth/settings` answers `{"registration": "invite", "api_keys": false}`, which the login page reads to show a link to sign up.
+Any other value stops the app: `AUTH_REGISTRATION is "maybe"; set it to open, invite or closed in .env.` `GET /api/auth/settings` answers `{"registration": "invite", "api_keys": false, "setup": false, "mail_logged": true}` (`setup` while no user exists, `mail_logged` while mail is printed and not sent), which the login page reads to show a link to sign up.
 
 **`open` suits only an app whose records every account may read.** A `viewer` has `*:read`, so a stranger who signs up can read every record of every resource guarded by `auth.Per`. Leave it at `invite` unless that is what you want; an owner can raise a viewer's role on `/users`.
 
@@ -24,7 +25,7 @@ Any other value stops the app: `AUTH_REGISTRATION is "maybe"; set it to open, in
 
 Every link is `<APP_URL>/password#token=<token>`: 32 random bytes in base64url, after `#` so it reaches no proxy's log or `Referer`, kept only as its SHA-256, and good once. A reset lasts 1 hour, a sign-up 24 hours, an invitation 7 days. An address has one reset or sign-up link at a time, the newest, and one invitation. `POST /api/auth/token` with `{"token": …}` says what a link is for, `{"purpose": "invite", "email": …, "role": "member"}`, and `POST /api/auth/password` with the token and a password (8 to 200 characters) sets it and signs in, answering `Me`. A link that is unknown, used, past its time, or an invitation whose inviter is gone or now below the invited role, is 403 `This link is not valid any more; ask for a new one.`
 
-The `/password` page `weft create` writes reads the token, takes it out of the address, says what the link is for, and asks for the password.
+The `/password` page `weft create` writes reads the token, takes it out of the address, says what the link is for, and asks for the password. While mail is printed (`MAIL=log`), its `/register` and `/forgot` pages say that the link is in the app's log, which under `weft dev` is that terminal.
 
 ## Invitations
 

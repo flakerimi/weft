@@ -259,6 +259,112 @@ func TestSetupThenLogin(t *testing.T) {
 	})
 }
 
+// startErr starts an app with the login and returns why it did not start.
+func startErr(t *testing.T, vars map[string]string) string {
+	t.Helper()
+	app := warp.New(warp.ConfigFrom(vars))
+	app.Use(data.Module(), mail.Module(), auth.Module())
+	err := app.Start(context.Background())
+	if err == nil {
+		app.Stop(context.Background())
+		return ""
+	}
+	return strings.TrimPrefix(err.Error(), `warp: module "auth" could not start: `)
+}
+
+// settingsOf is what GET /api/auth/settings answers.
+func settingsOf(t *testing.T, c *warptest.Client) auth.Settings {
+	t.Helper()
+	var s auth.Settings
+	c.Fork().Get("/api/auth/settings").Want(200).JSON(&s)
+	return s
+}
+
+// With AUTH_OWNER_PASSWORD in .env an app that has no user makes its owner
+// when it starts, so /login works at once and no setup link is logged; once a
+// user exists the setting does nothing more.
+func TestOwnerMadeFromTheSetting(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		vars = authEnv(t, vars)
+		// Without it: the setup link, and the settings say setting up is still to do.
+		bare, _ := startAuth(t, authEnv(t, fresh(t, vars)))
+		if !settingsOf(t, bare).Setup {
+			t.Error("settings.setup is false while no user exists")
+		}
+		// Mail is printed until MAIL=smtp, and the settings say so, for the pages that promise a link.
+		if !settingsOf(t, bare).MailLogged {
+			t.Error("settings.mail_logged is false under MAIL=log")
+		}
+
+		vars["AUTH_OWNER_PASSWORD"] = "correct horse 9"
+		c, logged := startAuth(t, vars)
+		if want := "Made the owner owner@example.com with the password AUTH_OWNER_PASSWORD names; sign in at https://shop.example.com/login, then take AUTH_OWNER_PASSWORD out of .env.\n"; logged != want {
+			t.Fatalf("the app logged %q, want %q", logged, want)
+		}
+		if got := auth.SetupToken(c.App); got != "" {
+			t.Fatalf("SetupToken = %q, want none: the owner exists", got)
+		}
+		if settingsOf(t, c).Setup {
+			t.Error("settings.setup is true with an owner")
+		}
+		wantError(t, c.Fork().Post("/api/auth/setup", map[string]string{"token": "x", "password": authtest.Password}), 403, "forbidden", ownerSetUp)
+		var me auth.Me
+		login(c, ownerEmail, "correct horse 9").Want(200).JSON(&me)
+		if me.Email != ownerEmail || me.Role != "owner" {
+			t.Fatalf("signed in as %+v", me)
+		}
+		c.App.Stop(context.Background())
+
+		// A user exists: another password in the setting changes nothing, and nothing is logged.
+		vars["AUTH_OWNER_PASSWORD"] = "another password 7"
+		again, logged := startAuth(t, vars)
+		if logged != "" {
+			t.Fatalf("a restart with an owner logged %q", logged)
+		}
+		wantError(t, login(again.Fork(), ownerEmail, "another password 7"), 401, "unauthorized", "That email and password do not match.")
+		login(again, ownerEmail, "correct horse 9").Want(200)
+	})
+}
+
+// A password too short or too long is refused at start, in one sentence.
+// No password is known to every app: weft create makes one for each.
+func TestOwnerPasswordRefused(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		short := authEnv(t, fresh(t, vars))
+		short["AUTH_OWNER_PASSWORD"] = "seven77"
+		if got, want := startErr(t, short), "AUTH_OWNER_PASSWORD is shorter than 8 characters; set a longer one in .env, or take it out and set the owner up by the link the app logs."; got != want {
+			t.Errorf("a short password: %q, want %q", got, want)
+		}
+		long := authEnv(t, fresh(t, vars))
+		long["AUTH_OWNER_PASSWORD"] = strings.Repeat("x", 201)
+		if got, want := startErr(t, long), "AUTH_OWNER_PASSWORD is longer than 200 characters; set a shorter one in .env."; got != want {
+			t.Errorf("a long password: %q, want %q", got, want)
+		}
+	})
+}
+
+// The settings say setting up is still to do only while no user exists: an
+// app whose owner another process set up, after this one logged its link,
+// stops saying so, and forgets its link.
+func TestSettingsSetupFollowsTheUsers(t *testing.T) {
+	engines(t, func(t *testing.T, vars map[string]string) {
+		vars = authEnv(t, vars)
+		first, _ := startAuth(t, vars)
+		if !settingsOf(t, first).Setup {
+			t.Fatal("settings.setup is false while no user exists")
+		}
+		// A second process of the app, over the same database, sets the owner up.
+		second, _ := startAuth(t, vars)
+		authtest.Owner(t, second)
+		if settingsOf(t, first).Setup {
+			t.Error("settings.setup is still true in the first process once the second set the owner up")
+		}
+		if got := auth.SetupToken(first.App); got != "" {
+			t.Errorf("the first process kept its setup token %q", got)
+		}
+	})
+}
+
 func TestSetupNotOfferedOnceAUserExists(t *testing.T) {
 	engines(t, func(t *testing.T, vars map[string]string) {
 		vars = authEnv(t, vars)

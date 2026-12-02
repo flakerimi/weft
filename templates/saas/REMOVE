@@ -1,0 +1,2 @@
+# The front page is the landing page, whose header says who is signed in.
+web/components/AccountLinks.vue

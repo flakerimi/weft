@@ -1,0 +1,19 @@
+<script setup vapor lang="ts">
+// The bar at the top of every page, drawn on the server. On a narrow screen
+// the docs' sidebar is in the menu the Header opens.
+import type { NavItem } from '@weft/ui'
+
+defineProps<{
+  /** The docs' sidebar, for the menu of a narrow screen. */
+  items?: NavItem[][]
+}>()
+</script>
+
+<template>
+  <Header title="[[.Name]]" sticky>
+    <Link to="/docs" standalone>Docs</Link>
+    <template v-if="items" #menu>
+      <NavigationMenu :items="items" orientation="vertical" label="Docs" />
+    </template>
+  </Header>
+</template>

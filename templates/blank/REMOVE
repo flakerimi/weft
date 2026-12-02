@@ -1,0 +1,20 @@
+# The blank template is the default without the database and the login:
+# these files of the default are taken out.
+go.sum
+web/pages/login.vue
+web/pages/setup.vue
+web/pages/register.vue
+web/pages/forgot.vue
+web/pages/password.vue
+web/pages/account.vue
+web/pages/users.vue
+web/components/LoginForm.vue
+web/components/SetupForm.vue
+web/components/RegisterForm.vue
+web/components/ForgotForm.vue
+web/components/PasswordForm.vue
+web/components/AccountPanel.vue
+web/components/UsersPanel.vue
+web/components/AccountLinks.vue
+web/answers.ts
+web/session-check.ts

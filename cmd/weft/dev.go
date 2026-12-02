@@ -167,7 +167,13 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	bin := devBinary(appDir)
 	last, _ := files()
-	if !goBuild(ctx, "dev", appDir, bin, stderr) {
+	// The first build of the Go is the long wait of weft dev: it is a step.
+	if step(stdout, stderr, "Building the Go", true, func(_, stderr io.Writer) error {
+		if !goBuild(ctx, "dev", appDir, bin, stderr) {
+			return errors.New("the build failed")
+		}
+		return nil
+	}) != nil {
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -204,7 +210,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		cmd.Dir = appDir
 		cmd.Env = goServerEnv(os.Environ(), goPort, *port)
 		cmd.Stdin = apiIn
-		cmd.Stdout, cmd.Stderr = stdout, stderr
+		cmd.Stdout, cmd.Stderr = stdout, raw(stderr)
 		return startChild("the Go server", cmd)
 	}
 	api, err := goServer()
@@ -222,7 +228,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cmd.Stdin = pageIn
 	pageOut := &dropLine{w: stdout, prefix: []byte(pageURLLine)}
 	cmd.Stdout = pageOut
-	cmd.Stderr = stderr
+	cmd.Stderr = raw(stderr)
 	cmd.WaitDelay = time.Second
 	pages, err := startChild("the page server", cmd)
 	if err != nil {
@@ -303,7 +309,7 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	ready.Stop()
-	fmt.Fprintf(stdout, "weft dev: http://localhost:%d\n", *port)
+	fmt.Fprintf(stdout, "weft dev: %s\n", paint(stdout, cyan, fmt.Sprintf("http://localhost:%d", *port)))
 
 	// After a restart a Go server that stops by itself, as one that panics at
 	// start, is like a compile error: weft dev waits for the next save, with
@@ -417,7 +423,7 @@ func goBuild(ctx context.Context, command, appDir, bin string, stderr io.Writer)
 	setAside(bin)
 	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "dev", "-o", bin, ".")
 	cmd.Dir, cmd.Env = appDir, hostBuildEnv(os.Environ())
-	cmd.Stdout, cmd.Stderr = stderr, stderr
+	cmd.Stdout, cmd.Stderr = raw(stderr), raw(stderr)
 	// Stopped as a Ctrl-C would, so go stops the compilers it started; on
 	// Windows, which has none to send, go runs in a Job Object and it and
 	// what it started are killed.

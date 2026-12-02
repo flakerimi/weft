@@ -1,5 +1,5 @@
 <script setup vapor lang="ts">
-// /components: every component in the catalogue, by group, each a card with
+// /weft/components: every component in the catalogue, by group, each a card with
 // its first example drawn live by the server at its own size on a white
 // stage (inert, and with no script: an island in an example is drawn in
 // place), its name and its purpose. A
@@ -8,16 +8,16 @@
 // as it is, at /catalog.json, for agents.
 import { Island, Page, useHead } from '@weft/ui'
 import { useFile } from 'virtual:weft/files'
-import '../../styles/fonts.css'
-import '../../styles/shell.css'
-import '../../styles/gallery.css'
-import '../../styles/gallery-index.css'
-import { catalogText, components, groups, parityText, sizesText } from '../../gallery/catalog.ts'
-import GalleryFilter from '../../components/gallery/GalleryFilter.vue'
-import GalleryNav from '../../components/gallery/GalleryNav.vue'
-import GalleryTile from '../../components/gallery/GalleryTile.vue'
-import SiteFooter from '../../components/SiteFooter.vue'
-import SiteHeader from '../../components/SiteHeader.vue'
+import '../../../styles/fonts.css'
+import '../../../styles/shell.css'
+import '../../../styles/gallery.css'
+import '../../../styles/gallery-index.css'
+import { catalogText, components, groups, parityText, sizesText } from '../../../gallery/catalog.ts'
+import GalleryFilter from '../../../components/gallery/GalleryFilter.vue'
+import GalleryNav from '../../../components/gallery/GalleryNav.vue'
+import GalleryTile from '../../../components/gallery/GalleryTile.vue'
+import SiteFooter from '../../../components/SiteFooter.vue'
+import SiteHeader from '../../../components/SiteHeader.vue'
 
 const description = `${components.length} Vapor components for Vue that adapt to touch and pointer, landing and app, and the width they get.`
 useHead({ title: 'Components — Weft', description })
@@ -28,7 +28,7 @@ useFile('/components/sizes.md', sizesText)
 
 <template>
   <div class="site">
-    <SiteHeader current="components" path="/components" menu="components-nav" />
+    <SiteHeader current="components" path="/weft/components" menu="components-nav" />
     <div class="docs">
       <GalleryNav />
       <Page id="main" class="docs-page gallery-page gallery-index">

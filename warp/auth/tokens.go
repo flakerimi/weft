@@ -86,6 +86,12 @@ func (r invitationRow) invitation() Invitation {
 type Settings struct {
 	Registration string `json:"registration" warp:"enum=open|invite|closed"`
 	APIKeys      bool   `json:"api_keys"`
+	// Setup is true while the app has no user: the owner is still to be set
+	// up, by the link the app logged, so a sign-in page can say so.
+	Setup bool `json:"setup"`
+	// MailLogged is true while the app prints its mail to standard error and
+	// sends none (MAIL=log), so a page that promised a link can say where it is.
+	MailLogged bool `json:"mail_logged"`
 }
 
 // RegisterInput is what register takes: the address to mail a sign-up link.
@@ -145,8 +151,21 @@ func (m *module) mailRoutes() {
 }
 
 // settings answers AUTH_REGISTRATION and whether API_KEYS is on.
-func (m *module) settings(context.Context, warp.None) (Settings, error) {
-	return Settings{Registration: m.registration, APIKeys: m.apiKeys}, nil
+func (m *module) settings(ctx context.Context, _ warp.None) (Settings, error) {
+	setup := m.settingUp()
+	if setup {
+		// Another process of the app may have set the owner up since this one
+		// started: the users table says, and the link is then forgotten here too.
+		n, err := m.users.Count(ctx)
+		if err != nil {
+			return Settings{}, err // unknown is not "no owner yet": the page asks again
+		}
+		if n > 0 {
+			m.endSetup()
+			setup = false
+		}
+	}
+	return Settings{Registration: m.registration, APIKeys: m.apiKeys, Setup: setup, MailLogged: m.mail.Logged()}, nil
 }
 
 // mailTry takes one try from the client's count and one from the address's,

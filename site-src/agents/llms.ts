@@ -52,7 +52,7 @@ export function llmsTxt({ docs, skills, components }: AgentInput): string {
     '',
     item('catalog.json', '/catalog.json', 'every component below in one JSON file: purpose, when to use it and when not, what adapts, props, events, slots and examples.'),
     ...groupsOf(components).flatMap((g) =>
-      g.components.map((c) => `${item(c.name, `/components/${slugOf(c.name)}`, c.purpose)} ([JSON](${SITE}/components/${slugOf(c.name)}.json))`),
+      g.components.map((c) => `${item(c.name, `/weft/components/${slugOf(c.name)}`, c.purpose)} ([JSON](${SITE}/components/${slugOf(c.name)}.json))`),
     ),
     '',
     '## Skills',

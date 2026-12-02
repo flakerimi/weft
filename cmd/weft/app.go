@@ -328,7 +328,9 @@ var componentTypes = filepath.Join("web", ".weft-types", "components.d.ts")
 // a build or dev run would, so pnpm typecheck checks the components' props
 // before either has run.
 func writeTypes(appDir string, stdout, stderr io.Writer) error {
-	if err := runIn(appDir, stdout, stderr, "pnpm", "exec", "weft-types", "--root", "web"); err != nil {
+	if err := step(stdout, stderr, "Writing the components' types", true, func(stdout, stderr io.Writer) error {
+		return runIn(appDir, stdout, stderr, "pnpm", "exec", "weft-types", "--root", "web")
+	}); err != nil {
 		return fmt.Errorf("pnpm exec weft-types did not write %s; fix what its output above says and run the command again", filepath.Join(appDir, componentTypes))
 	}
 	return nil
@@ -336,7 +338,9 @@ func writeTypes(appDir string, stdout, stderr io.Writer) error {
 
 // pnpmInstall runs pnpm install in appDir, passing its output through.
 func pnpmInstall(appDir string, stdout, stderr io.Writer) error {
-	if err := runIn(appDir, stdout, stderr, "pnpm", "install"); err != nil {
+	if err := step(stdout, stderr, "Installing the packages (pnpm install)", false, func(stdout, stderr io.Writer) error {
+		return runIn(appDir, stdout, stderr, "pnpm", "install")
+	}); err != nil {
 		return fmt.Errorf("pnpm install did not finish in %s; fix what its output above says and run the command again", appDir)
 	}
 	return nil

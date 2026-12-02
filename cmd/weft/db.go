@@ -41,7 +41,7 @@ func dbCmd(args []string, stdout, stderr io.Writer) int {
 	cmd := exec.CommandContext(runCtx, bin)
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(), "WARP_DB_DIFF=1", "PORT="+strconv.Itoa(port), "HOST=127.0.0.1")
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdout, cmd.Stderr = stdout, raw(stderr)
 	cmd.WaitDelay = time.Second
 	if runtime.GOOS == "windows" {
 		cmd.Cancel = func() error { stopGroup(cmd); return nil }

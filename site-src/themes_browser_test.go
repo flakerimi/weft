@@ -188,7 +188,7 @@ func TestThemeMenuSwitchesTheSite(t *testing.T) {
 		b.open(url)
 	}
 
-	pages := []string{"/docs/guides/themes", "/components/button", "/"}
+	pages := []string{"/docs/guides/themes", "/weft/components/button", "/"}
 	for _, s := range []string{"light", "dark"} {
 		i := 0
 		if s == "dark" {
@@ -258,14 +258,14 @@ func TestThemeMenuSwitchesTheSite(t *testing.T) {
 	b.call(b.session, "Emulation.setTouchEmulationEnabled", map[string]any{"enabled": false})
 
 	// The gallery's stage shows the site's theme, unless its toolbar forces lisa (here by its link), whose stylesheet it links then.
-	open(srv.URL + "/components/button")
+	open(srv.URL + "/weft/components/button")
 	b.doing, b.deadline = "the stage in sandstorm", time.Now().Add(pageTimeout)
 	var canvas string
 	b.eval(`getComputedStyle(document.querySelector('.gallery-canvas')).getPropertyValue('--weft-color-bg').trim().toUpperCase()`, &canvas)
 	if canvas != themeGrounds["sandstorm"][0] {
 		t.Errorf("sandstorm: the stage's canvas is %s, want the site's theme's ground %s", canvas, themeGrounds["sandstorm"][0])
 	}
-	open(srv.URL + "/components/button?theme=lisa")
+	open(srv.URL + "/weft/components/button?theme=lisa")
 	b.doing, b.deadline = "the stage forced to lisa", time.Now().Add(pageTimeout)
 	b.until(`document.querySelector('.gallery-canvas[data-theme="lisa"]') && getComputedStyle(document.querySelector('.gallery-canvas')).getPropertyValue('--weft-color-bg').trim().toUpperCase() === ` + jsString(themeGrounds["lisa"][0]))
 	// A kept stylesheet a later build renamed: the page mends it, linking the build's and keeping that.
@@ -349,7 +349,7 @@ func TestChartsDrawInTheirThemesColours(t *testing.T) {
 	}
 	for _, scheme := range []string{"light", "dark"} {
 		b.call(b.session, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}}})
-		b.open(srv.URL + "/components/line-chart")
+		b.open(srv.URL + "/weft/components/line-chart")
 		for _, theme := range []string{"weft", "neutral", "lisa", "synthwave", "editor", "sandstorm", "weft"} {
 			b.pick(theme)
 			want := chartColours(t, theme, scheme)
@@ -364,10 +364,10 @@ func TestChartsDrawInTheirThemesColours(t *testing.T) {
 		}
 	}
 	// A page with no chart has none of them.
-	b.open(srv.URL + "/components/button")
+	b.open(srv.URL + "/weft/components/button")
 	var none string
 	b.eval(`getComputedStyle(document.documentElement).getPropertyValue('--weft-chart-1')`, &none)
 	if none != "" {
-		t.Errorf("/components/button has a chart colour, %q, with no chart on it", none)
+		t.Errorf("/weft/components/button has a chart colour, %q, with no chart on it", none)
 	}
 }

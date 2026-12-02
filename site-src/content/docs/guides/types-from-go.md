@@ -1,6 +1,7 @@
 ---
 title: Types from Go
 description: weft gen writes the TypeScript types, a typed function per route and the form rules from the app's Go types, so a renamed Go field is a type error in the page.
+side: warp
 order: 32
 ---
 

@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// The /components gallery, as the build made it from catalog/components.json
+// The /weft/components gallery, as the build made it from catalog/components.json
 // (gallery/plugin.ts, gallery/catalog.ts, pages/components/).
 
 type catalogEntry struct {
@@ -119,13 +119,13 @@ func inner(outer string) string {
 func TestGalleryListsEveryComponent(t *testing.T) {
 	d := dist(t)
 	raw, entries, _ := readCatalog(t)
-	html := readPage(t, d, "/components")
+	html := readPage(t, d, "/weft/components")
 	cards := regexp.MustCompile(`<li class="gallery-card"`).FindAllStringIndex(html, -1)
 	if len(cards) != len(entries) {
 		t.Errorf("the index has %d cards for %d catalogue entries", len(cards), len(entries))
 	}
 	for _, c := range entries {
-		link := fmt.Sprintf(`<h3><a href="/components/%s">%s</a></h3>`, slugOf(c.Name), c.Name)
+		link := fmt.Sprintf(`<h3><a href="/weft/components/%s">%s</a></h3>`, slugOf(c.Name), c.Name)
 		if strings.Count(html, link) != 1 {
 			t.Errorf("the index does not link %s once", c.Name)
 			continue
@@ -171,7 +171,7 @@ func TestGalleryListsEveryComponent(t *testing.T) {
 func TestComponentPages(t *testing.T) {
 	d := dist(t)
 	_, entries, plain := readCatalog(t)
-	index := readPage(t, d, "/components")
+	index := readPage(t, d, "/weft/components")
 	byGroup := map[string][]string{}
 	for _, c := range entries {
 		byGroup[c.Group] = append(byGroup[c.Group], c.Name)
@@ -184,7 +184,7 @@ func TestComponentPages(t *testing.T) {
 
 	for i, c := range entries {
 		slug := slugOf(c.Name)
-		html := readPage(t, d, "/components/"+slug)
+		html := readPage(t, d, "/weft/components/"+slug)
 		order := []string{`<h1 class="docs-title">` + c.Name + `</h1>`, `<dt>Use it</dt>`, `<weft-island data-id="Stage_` + c.Name + `"`, `<h2 id="code">`, `<h2 id="adapts">`, `<h2 id="api">`}
 		if len(c.Examples) > 1 {
 			order = append(order, `<h2 id="examples">`)
@@ -229,17 +229,17 @@ func TestComponentPages(t *testing.T) {
 		// Previous and next within the group.
 		names := byGroup[c.Group]
 		at := sort.SearchStrings(names, c.Name)
-		if at > 0 && !strings.Contains(html, `href="/components/`+slugOf(names[at-1])+`" rel="prev"`) {
+		if at > 0 && !strings.Contains(html, `href="/weft/components/`+slugOf(names[at-1])+`" rel="prev"`) {
 			t.Errorf("%s: no link back to %s", c.Name, names[at-1])
 		}
-		if at+1 < len(names) && !strings.Contains(html, `href="/components/`+slugOf(names[at+1])+`" rel="next"`) {
+		if at+1 < len(names) && !strings.Contains(html, `href="/weft/components/`+slugOf(names[at+1])+`" rel="next"`) {
 			t.Errorf("%s: no link on to %s", c.Name, names[at+1])
 		}
 		if at == 0 && strings.Contains(html, `rel="prev"`) || at+1 == len(names) && strings.Contains(html, `rel="next"`) {
 			t.Errorf("%s links out of its group, %s", c.Name, c.Group)
 		}
 		// The sidebar marks it current, and the header marks Components.
-		if !regexp.MustCompile(`<a class="weft-link weft-nav__item" href="/components/` + slug + `" aria-current="page"`).MatchString(html) {
+		if !regexp.MustCompile(`<a class="weft-link weft-nav__item" href="/weft/components/` + slug + `" aria-current="page"`).MatchString(html) {
 			t.Errorf("%s: the sidebar does not mark it current", c.Name)
 		}
 
@@ -267,12 +267,12 @@ var copyHidden = regexp.MustCompile(`weft-island:has\(>script\[type=application\
 func TestGalleryWithoutJavaScript(t *testing.T) {
 	d := dist(t)
 	_, entries, _ := readCatalog(t)
-	index := readPage(t, d, "/components")
+	index := readPage(t, d, "/weft/components")
 	if !strings.Contains(element(index, `data-id="GalleryFilter"`), `<div class="gallery-filter" inert>`) {
 		t.Error("the filter is not inert before its island starts")
 	}
 	for _, c := range entries {
-		html := readPage(t, d, "/components/"+slugOf(c.Name))
+		html := readPage(t, d, "/weft/components/"+slugOf(c.Name))
 		stage := element(html, `data-id="Stage_`+c.Name+`"`)
 		if !strings.Contains(stage, `<div class="gallery-toolbar" role="group" aria-label="Preview settings" inert>`) {
 			t.Errorf("%s: the stage's toolbar is not inert before the island starts", c.Name)
@@ -312,12 +312,12 @@ func TestGalleryWithoutJavaScript(t *testing.T) {
 // pageBudgets are the component pages whose first view may pass 17 KB, each
 // with its own limit and who allowed it.
 //
-// /components/data-table: 17664 B, allowed by the owner on 2026-11-30. Its
+// /weft/components/data-table: 17664 B, allowed by the owner on 2026-11-30. Its
 // second example, the #<key>-field slot (examples/DataTable/field-slot.vue),
 // costs about 380 B, and the page had 348 B of its 17 KB left; at its
 // smallest the page is 17443 B.
 var pageBudgets = map[string]int{
-	"/components/data-table": 17664,
+	"/weft/components/data-table": 17664,
 }
 
 func TestGalleryBudgets(t *testing.T) {
@@ -342,14 +342,14 @@ func TestGalleryBudgets(t *testing.T) {
 		switch {
 		case p.Path == "/":
 			home = runtimeOf(html)
-		case p.Path == "/components":
+		case p.Path == "/weft/components":
 			size := static(p.Path, html, p.HTML)
 			limit := 14*1024 + 300*len(entries)
-			t.Logf("/components: first view %d B brotli (limit %d B); island chunks %d B", size, limit, chunkBytes(t, d, m, html, p.Islands))
+			t.Logf("/weft/components: first view %d B brotli (limit %d B); island chunks %d B", size, limit, chunkBytes(t, d, m, html, p.Islands))
 			if size > limit {
-				t.Errorf("/components's first view is %d B brotli, over %d B", size, limit)
+				t.Errorf("/weft/components's first view is %d B brotli, over %d B", size, limit)
 			}
-		case strings.HasPrefix(p.Path, "/components/"):
+		case strings.HasPrefix(p.Path, "/weft/components/"):
 			size := static(p.Path, html, p.HTML)
 			if size > largest {
 				largest, largestPath = size, p.Path
@@ -397,7 +397,7 @@ func TestGalleryBannersAreNotRemembered(t *testing.T) {
 	banner := regexp.MustCompile(`<div class="weft-banner"[^>]*>`)
 	seen := 0
 	for _, p := range r.Pages {
-		if p.Path != "/components" && !strings.HasPrefix(p.Path, "/components/") {
+		if p.Path != "/weft/components" && !strings.HasPrefix(p.Path, "/weft/components/") {
 			continue
 		}
 		b, err := fs.ReadFile(d, p.HTML)
@@ -432,7 +432,7 @@ func TestGalleryExamplesAreNotPrefetched(t *testing.T) {
 	marked := regexp.MustCompile(`<[^>]*\bclass="(gallery-thumb|gallery-canvas|gallery-preview)\b[^"]*"[^>]*>`)
 	checked := 0
 	for _, p := range r.Pages {
-		if p.Path != "/components" && !strings.HasPrefix(p.Path, "/components/") {
+		if p.Path != "/weft/components" && !strings.HasPrefix(p.Path, "/weft/components/") {
 			continue
 		}
 		b, err := fs.ReadFile(d, p.HTML)
@@ -485,7 +485,7 @@ func TestGalleryPagesHaveOneMainAndOneH1(t *testing.T) {
 	main := regexp.MustCompile(`<main\b`)
 	h1 := regexp.MustCompile(`<h1\b`)
 	for _, p := range r.Pages {
-		if p.Path != "/components" && !strings.HasPrefix(p.Path, "/components/") {
+		if p.Path != "/weft/components" && !strings.HasPrefix(p.Path, "/weft/components/") {
 			continue
 		}
 		b, err := fs.ReadFile(d, p.HTML)
@@ -512,7 +512,7 @@ func TestGalleryAppShellsAreNotRemembered(t *testing.T) {
 	readJSON(t, d, "routes.json", &r)
 	shells := 0
 	for _, p := range r.Pages {
-		if p.Path != "/components" && !strings.HasPrefix(p.Path, "/components/") {
+		if p.Path != "/weft/components" && !strings.HasPrefix(p.Path, "/weft/components/") {
 			continue
 		}
 		b, err := fs.ReadFile(d, p.HTML)
@@ -540,7 +540,7 @@ func TestGalleryPagesNameWhatTheyShow(t *testing.T) {
 	none := regexp.MustCompile(`<span aria-hidden="true">—</span><span class="weft-visually-hidden">none</span>`)
 	dashes := 0
 	for _, c := range entries {
-		html := readPage(t, d, "/components/"+slugOf(c.Name))
+		html := readPage(t, d, "/weft/components/"+slugOf(c.Name))
 		if strings.Contains(html, `aria-label="none"`) {
 			t.Errorf("%s: an empty cell is a span named by aria-label, which a screen reader may not read", c.Name)
 		}

@@ -1,6 +1,7 @@
 ---
 title: Files
 description: The storage module and *data.File fields - uploading images and files to /api/files/, attaching them to records, serving them with nosniff and sandbox, and FileUpload in EntityDialog and DataTable.
+side: warp
 order: 30
 ---
 

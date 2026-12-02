@@ -248,12 +248,12 @@ func TestNotFoundPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := string(b)
-	for _, want := range []string{`<a class="site-skip" href="#main">`, `<nav class="site-nav" aria-label="Site">`, `class="weft-footer`, `font-family:Bricolage Grotesque`} {
+	for _, want := range []string{`<a class="site-skip" href="#main">`, `<nav class="site-nav" aria-label="Site">`, `class="weft-footer`, `font-family:Rubik Variable`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("the not-found page has no %s", want)
 		}
 	}
-	if !regexp.MustCompile(`<link rel="preload" href="/assets/bricolage-grotesque-[^"]+\.woff2" as="font"`).MatchString(html) {
+	if !regexp.MustCompile(`<link rel="preload" href="/assets/rubik-latin-[^"]+\.woff2" as="font"`).MatchString(html) {
 		t.Error("the not-found page does not preload the site's font")
 	}
 	if n := strings.Count(html, "<main"); n != 1 || !regexp.MustCompile(`<main [^>]*id="main"`).MatchString(html) {
@@ -262,7 +262,7 @@ func TestNotFoundPage(t *testing.T) {
 	if n := strings.Count(html, "<h1"); n != 1 || !strings.Contains(text(element(html, "<h1")), "Not found") {
 		t.Errorf("the not-found page has %d h1, want one saying Not found", n)
 	}
-	for _, href := range []string{`href="/"`, `href="/docs"`, `href="/components"`} {
+	for _, href := range []string{`href="/"`, `href="/docs"`, `href="/weft/components"`} {
 		if !strings.Contains(element(html, "<main"), href) {
 			t.Errorf("the not-found page's text does not link %s", href)
 		}
@@ -544,12 +544,13 @@ func docsPages(t *testing.T, r builtRoutes) map[string]string {
 
 // A doc as content/docs/ has it: its route, title and order.
 type doc struct {
-	path, title string
-	order       int
+	path, title, group string
+	order              int
 }
 
 var (
 	frontTitle = regexp.MustCompile(`(?m)^title: (.+)$`)
+	frontSide  = regexp.MustCompile(`(?m)^side: (.+)$`)
 	frontOrder = regexp.MustCompile(`(?m)^order: (\d+)$`)
 )
 
@@ -577,7 +578,19 @@ func contentDocs(t *testing.T) []doc {
 		}
 		n := 0
 		fmt.Sscan(string(order[1]), &n)
-		docs = append(docs, doc{route, string(title[1]), n})
+		group := "reference"
+		switch {
+		case slug == "":
+			group = "home"
+		case strings.HasPrefix(slug, "getting-started/"):
+			group = "start"
+		case strings.HasPrefix(slug, "guides/"):
+			group = "shared"
+			if side := frontSide.FindSubmatch(b); side != nil {
+				group = string(side[1])
+			}
+		}
+		docs = append(docs, doc{path: route, title: string(title[1]), order: n, group: group})
 		return nil
 	})
 	if err != nil {
@@ -710,6 +723,14 @@ func TestDocsLayout(t *testing.T) {
 	}
 	sidebar := regexp.MustCompile(`(?s)<aside id="docs-nav".*?</aside>`)
 	navLink := regexp.MustCompile(`<a class="weft-link weft-nav__item" href="([^"]+)"( aria-current="page")?`)
+	var want []string
+	for _, group := range []string{"home", "start", "weft", "warp", "shared", "reference"} {
+		for _, doc := range docs {
+			if doc.group == group {
+				want = append(want, doc.path)
+			}
+		}
+	}
 	for i, doc := range docs {
 		file, ok := pages[doc.path]
 		if !ok {
@@ -728,10 +749,6 @@ func TestDocsLayout(t *testing.T) {
 				current = append(current, l[1])
 			}
 		}
-		var want []string
-		for _, o := range docs {
-			want = append(want, o.path)
-		}
 		if strings.Join(order, " ") != strings.Join(want, " ") {
 			t.Errorf("%s: the sidebar is %v, want %v", doc.path, order, want)
 		}
@@ -741,13 +758,13 @@ func TestDocsLayout(t *testing.T) {
 		if !strings.Contains(html, `<h1 class="docs-title">`+doc.title+`</h1>`) {
 			t.Errorf("%s: no h1 %q", doc.path, doc.title)
 		}
-		if strings.Count(html, `<h2 id="`) > 0 && !strings.Contains(html, `<p id="docs-toc-title">On this page</p>`) {
+		if strings.Count(html, `<h2 id="`) > 0 && !strings.Contains(html, `<p>On this page</p>`) {
 			t.Errorf("%s has headings but no On this page", doc.path)
 		}
 		if i > 0 && !strings.Contains(html, `href="`+docs[i-1].path+`" rel="prev"`) {
 			t.Errorf("%s: no link back to %s", doc.path, docs[i-1].path)
 		}
-		if i+1 < len(docs) && !strings.Contains(html, `href="`+docs[i+1].path+`" rel="next"`) {
+		if doc.path != "/docs" && i+1 < len(docs) && !strings.Contains(html, `href="`+docs[i+1].path+`" rel="next"`) {
 			t.Errorf("%s: no link on to %s", doc.path, docs[i+1].path)
 		}
 		// The header marks the docs as the section, and only /docs itself as the page.
@@ -798,8 +815,8 @@ func TestDocsFontsAreSelfHosted(t *testing.T) {
 			t.Errorf("%s is not in the build, cached for good", f[1])
 		}
 	}
-	if len(fonts) != 2 || !strings.Contains(names[0], "bricolage-grotesque-latin") || !strings.Contains(names[1], "jetbrains-mono-latin") {
-		t.Errorf("the docs preload %v, want Bricolage Grotesque and JetBrains Mono", names)
+	if len(fonts) != 2 || !strings.Contains(names[0], "rubik-latin") || !strings.Contains(names[1], "jetbrains-mono-latin") {
+		t.Errorf("the docs preload %v, want Rubik and JetBrains Mono", names)
 	}
 	// Nor does it load or link anything on another site, but for the footer's
 	// two links: the repository, public since 2026-11-26, and Basecode LLC's site.
@@ -865,18 +882,18 @@ func TestLabelsPointAtSomething(t *testing.T) {
 	}
 }
 
-// The site's type: Bricolage Grotesque from the same file as before the
-// second pass (weight and optical size; no width axis), its headings
-// narrowed by letter-spacing alone, nothing asking for a width the font
-// does not have; and headings inside a picture of a component (marked
-// data-site-picture) keep their component's look.
+// The site's type: Rubik, the owner's choice of 2026-12-02 in place of the
+// design's Bricolage Grotesque, from its Latin weight file, with no width
+// axis: its headings are narrowed by letter-spacing alone, nothing asking
+// for a width the font does not have; and headings inside a picture of a
+// component (marked data-site-picture) keep their component's look.
 func TestSiteType(t *testing.T) {
 	fonts, err := os.ReadFile("styles/fonts.css")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(fonts), "bricolage-grotesque-latin-opsz-normal.woff2") || strings.Contains(string(fonts), "font-stretch") {
-		t.Error("styles/fonts.css does not load Bricolage's latin opsz file as before the second pass")
+	if !strings.Contains(string(fonts), "rubik-latin-wght-normal.woff2") || strings.Contains(string(fonts), "bricolage") || strings.Contains(string(fonts), "font-stretch") {
+		t.Error("styles/fonts.css does not load Rubik's Latin weight file, and that alone, for the site's text")
 	}
 	entries, err := os.ReadDir("styles")
 	if err != nil {
@@ -906,7 +923,7 @@ func TestSiteType(t *testing.T) {
 func TestPicturesAreMarked(t *testing.T) {
 	d := dist(t)
 	picture := regexp.MustCompile(`<[^>]*\bclass="(hero-frame|landing-tile__stage|gallery-thumb|gallery-canvas|gallery-preview)\b[^"]*"[^>]*>`)
-	for _, path := range []string{"/", "/components", "/components/button", "/components/tabs"} {
+	for _, path := range []string{"/", "/weft/components", "/weft/components/button", "/weft/components/tabs"} {
 		var html string
 		if path == "/" {
 			_, html = landing(t)

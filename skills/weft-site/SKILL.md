@@ -5,13 +5,13 @@ description: Use when building or changing a site made with Weft's page build - 
 
 # Building a site with Weft
 
-A Weft site is a folder of Vue pages. `weft-build-pages` renders each page to HTML at build time, inlines the CSS of what it renders, and compresses everything. JavaScript ships only for what you wrap in an `Island`. Serving is the `weft-go` skill; choosing components is `weft-components`.
+A Weft site is a folder of Vue pages. `weft-build-pages` renders each to HTML at build time, inlines the CSS it renders, and compresses everything. JavaScript ships only for what you wrap in an `Island`. Serving is the `weft-go` skill; choosing components is `weft-components`.
 
 ## Where you work
 
-An app is made with `weft create <name>`: the `weft` command carries Weft's packages, which are not on npm, and unpacks them into the app's `.weft/`, which you never edit. You need Go 1.26, Node 22.18 or later and pnpm 10. The site is `web/`, its Go API `app/`:
+An app is made with `weft create <name>` (`--help` lists its templates): the `weft` command carries Weft's packages, which are not on npm, and unpacks them into the app's `.weft/`, which you never edit. You need Go 1.26, Node 22.18 or later and pnpm 10. The site is `web/`, its Go API `app/`:
 
-- `weft dev` runs the page dev server beside the Go API, rendering each page when asked for and reloading on a change;
+- `weft dev` runs the page dev server beside the Go API, rendering a page when asked for and reloading on a change;
 - `weft build` runs `weft-build-pages --root web --out web/dist` with the app's theme, then builds the binary. It prints `weft: built N pages into web/dist`.
 
 ## The layout of a site
@@ -110,7 +110,7 @@ import type { ContentConfig } from '@weft/vite'
 export default { docs: { schema: { section: 'string?' } } } satisfies ContentConfig
 ```
 
-- Every page needs `title` and `description`. `order` is optional, and the `schema` adds fields of its own.
+- Every page needs `title` and `description`; `order` is optional; the `schema` adds fields.
 - A collection takes `base`, the route it is served at (default `/<name>`); `dir`, a folder outside `content/` such as `../skills`; `index`, the file that is its folder's page, such as `SKILL.md`; and `titleField`, which reads the title from another field, such as `name`.
 - A collection's folder holds only pages and their images; any other file fails the build, so a skill kept as a collection (`skills/<name>/SKILL.md`) cannot yet carry supporting files like scripts or templates.
 
@@ -120,7 +120,7 @@ Pages read content on the server only, from `virtual:weft/content`:
 - `useCollection(collection)` lists the pages for a sidebar;
 - `contentPaths(collection)` is what `getPaths()` returns.
 
-A code block marked `sh copy` becomes a part of its own, so the page can put a copy island beside it.
+A code block marked `sh copy` is a part of its own, so the page can put a copy island beside it.
 
 ## Raw files beside the pages
 
