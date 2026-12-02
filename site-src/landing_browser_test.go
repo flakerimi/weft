@@ -13,9 +13,10 @@ import (
 // show and in dark: the phone covers none of the desktop's stat values nor
 // its first three table rows; the thread passes behind both frames and
 // crosses no text; the desktop's open menu hangs from its trigger's cell,
-// as the component places it. And on a phone the install command stays on
-// one line, scrolling inside its box, its Copy button whole; and the prompt
-// for agents, with its button, is in the first screen.
+// as the component places it. At desktop width the install command stays on
+// one line; on a phone it wraps inside its box without scrolling sideways,
+// its Copy button whole; and the prompt for agents, with its button, is in
+// the first screen.
 func TestLandingHeroLayout(t *testing.T) {
 	dist(t)
 	b := startBrowser(t)
@@ -83,28 +84,57 @@ func TestLandingHeroLayout(t *testing.T) {
 		}
 	}
 
-	b.doing, b.deadline = "the install command at 390 px", time.Now().Add(pageTimeout)
-	b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true})
+	b.doing, b.deadline = "the install command at 1440 px", time.Now().Add(pageTimeout)
+	b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": false})
 	b.open(srv.URL + "/")
 	b.eval(`document.fonts.ready.then(() => true)`, new(bool))
-	var cmd struct {
-		Lines        float64
-		Scrolls      bool
-		Button, Text float64
+	var deskCmd struct {
+		Lines   float64
+		Scrolls bool
 	}
 	b.eval(`(() => {
-		const code = document.querySelector('.landing-install .copy-command__text'), button = document.querySelector('.landing-install .copy-button')
+		const code = document.querySelector('.landing-hero .landing-install .copy-command__text')
 		const style = getComputedStyle(code)
-		return { lines: (code.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight), scrolls: code.scrollWidth > code.clientWidth, button: button.getBoundingClientRect().width, text: button.scrollWidth }
-	})()`, &cmd)
-	if cmd.Lines > 1.2 {
-		t.Errorf("at 390 px the install command wraps onto %.1f lines; it stays on one and scrolls", cmd.Lines)
+		return { lines: (code.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight), scrolls: code.scrollWidth > code.clientWidth }
+	})()`, &deskCmd)
+	if deskCmd.Lines > 1.2 || deskCmd.Scrolls {
+		t.Errorf("at 1440 px the hero install command takes %.1f lines (scrolls %v); want one line with no sideways scroll", deskCmd.Lines, deskCmd.Scrolls)
 	}
-	if !cmd.Scrolls {
-		t.Error("at 390 px the install command does not scroll inside its box; it is cut or squeezed")
-	}
-	if cmd.Button < 60 {
-		t.Errorf("at 390 px the Copy button is %.0f px wide; it keeps its size", cmd.Button)
+
+	for _, width := range []int{390, 320} {
+		b.doing, b.deadline = fmt.Sprintf("the install commands at %d px", width), time.Now().Add(pageTimeout)
+		b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 844, "deviceScaleFactor": 1, "mobile": true})
+		b.open(srv.URL + "/")
+		b.eval(`document.fonts.ready.then(() => true)`, new(bool))
+		var cmds []struct {
+			Lines         float64
+			ScrollWidth   float64
+			ClientWidth   float64
+			Button        float64
+			ButtonClipped bool
+		}
+		b.eval(`(() => [...document.querySelectorAll('.landing-install')].map((box) => {
+			const code = box.querySelector('.copy-command__text'), button = box.querySelector('.copy-button')
+			const style = getComputedStyle(code)
+			return {
+				lines: (code.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight),
+				scrollWidth: code.scrollWidth,
+				clientWidth: code.clientWidth,
+				button: button.getBoundingClientRect().width,
+				buttonClipped: button.scrollWidth > button.clientWidth,
+			}
+		}))()`, &cmds)
+		if len(cmds) != 2 {
+			t.Fatalf("at %d px found %d .landing-install blocks, want 2", width, len(cmds))
+		}
+		for i, c := range cmds {
+			if c.ScrollWidth > c.ClientWidth+1 {
+				t.Errorf("at %d px install block %d scrolls sideways (scrollWidth %.0f > clientWidth %.0f)", width, i, c.ScrollWidth, c.ClientWidth)
+			}
+			if c.Button < 60 || c.ButtonClipped {
+				t.Errorf("at %d px install block %d Copy button is %.0f px wide (clipped %v)", width, i, c.Button, c.ButtonClipped)
+			}
+		}
 	}
 
 	// The prompt for agents is the first thing to do: on a phone the headline,
