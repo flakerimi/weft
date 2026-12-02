@@ -20,7 +20,7 @@ onMounted(async () => {
   <Skeleton v-if="!user" height="12rem" />
   <Stack v-else :gap="6">
     <Alert tone="success" :title="`You are signed in as ${user.email}.`" :description="`Your role is ${user.role}. This page is web/pages/app/index.vue: put what your product does here.`" />
-    <Grid :cols="{ narrow: 1, regular: 3, wide: 3 }">
+    <Grid :cols="{ narrow: 1, regular: 2, wide: 2 }">
       <Card>
         <template #header>Your account</template>
         <Stack :gap="3" align="start">
@@ -35,13 +35,7 @@ onMounted(async () => {
           <Button to="/users" label="Manage the users" variant="outline" tone="neutral" size="sm" perm="users:read" />
         </Stack>
       </Card>
-      <Card>
-        <template #header>From the API</template>
-        <Stack :gap="3" align="start">
-          <span>app/hello answers /api/hello through the typed client:</span>
-          <Hello />
-        </Stack>
-      </Card>
     </Grid>
+    <Hello page="web/pages/app/index.vue" />
   </Stack>
 </template>

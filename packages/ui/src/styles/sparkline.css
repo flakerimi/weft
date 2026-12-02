@@ -2,5 +2,8 @@
    with no axes and no margin. Its tooltip, the value alone, sits above the
    line, beside its point. */
 .weft-sparkline { display: block; block-size: 40px; }
-.weft-sparkline .weft-chart__plot { block-size: 100%; margin: 0; }
+/* The second selector outranks the chart's own rule for a narrow container
+   (180px), which would draw the plot past the sparkline's 40px. */
+.weft-sparkline .weft-chart__plot,
+.weft-sparkline.weft-chart[data-width="narrow"] .weft-chart__plot { block-size: 100%; margin: 0; }
 .weft-sparkline .weft-chart__tip { inset-block: auto calc(100% + var(--weft-space-1, 4px)); min-inline-size: 0; padding: var(--weft-space-1, 4px) var(--weft-space-2, 8px); }

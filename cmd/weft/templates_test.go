@@ -188,15 +188,15 @@ func TestCreateTemplates(t *testing.T) {
 	}{
 		{
 			name:   "blank",
-			pages:  map[string][]string{"/": {"Welcome", "From the API"}},
+			pages:  map[string][]string{"/": {">Welcome</h1>", "What to change first", `<weft-island data-id="Hello"`, "app/hello/routes.go"}},
 			has:    []string{"app/hello/routes.go", "web/components/Hello.vue"},
-			lacks:  []string{"web/pages/login.vue", "web/components/LoginForm.vue", "web/session-check.ts", "web/answers.ts", "go.sum", "data", "REMOVE"},
+			lacks:  []string{"web/pages/login.vue", "web/components/LoginForm.vue", "web/components/OwnerNotice.vue", "web/session-check.ts", "web/answers.ts", "go.sum", "data", "REMOVE"},
 			goTest: "app/hello",
 		},
 		{
 			name:   "landing",
-			pages:  map[string][]string{"/": {"One sentence that says what site does", "Everything you need to say yes", "A plan for every size", "Asked before signing up", "Ready to start?"}},
-			has:    []string{"web/components/SiteHeader.vue", "web/components/SiteFooter.vue"},
+			pages:  map[string][]string{"/": {"Every order, from paid to shipped, on one screen.", "How it works", "From shops that use it", "One price for the shop", "Before you start", "Start with your next order.", "A picture of the product"}},
+			has:    []string{"web/components/SiteHeader.vue", "web/components/SiteFooter.vue", "web/components/ProductPreview.vue"},
 			lacks:  []string{"web/components/Hello.vue", "web/pages/login.vue", "go.sum", "REMOVE", "web/components/SiteHeader.vue.tmpl"},
 			goTest: "app/hello",
 		},
@@ -216,7 +216,7 @@ func TestCreateTemplates(t *testing.T) {
 			name:   "dashboard",
 			pages:  map[string][]string{"/": {"Dashboard", "Orders"}, "/orders": {"Orders"}, "/orders/7": {"Order"}, "/login": {"Sign in"}, "/account": {"Your account"}},
 			has:    []string{"app/orders/model.go", "app/orders/stats.go", "app/orders/orders_test.go", "web/components/OrdersOverview.vue", "web/components/AppFrame.vue", "go.sum"},
-			lacks:  []string{"app/hello", "web/components/Hello.vue", "web/components/AccountLinks.vue", "REMOVE"},
+			lacks:  []string{"app/hello", "web/components/Hello.vue", "web/components/AccountLinks.vue", "web/components/OwnerNotice.vue", "REMOVE"},
 			goTest: "app/orders",
 			login:  true,
 			then: func(t *testing.T, url, cookie string) {
@@ -231,9 +231,9 @@ func TestCreateTemplates(t *testing.T) {
 		},
 		{
 			name:   "saas",
-			pages:  map[string][]string{"/": {"One sentence that says what site does", "A plan for every size", "Billing"}, "/app": {"Your workspace"}, "/register": {"Sign up"}, "/login": {"Sign in"}},
-			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "app/hello/routes.go", "app/access_test.go", "go.sum"},
-			lacks:  []string{"web/components/AccountLinks.vue", "REMOVE"},
+			pages:  map[string][]string{"/": {"Every order, from paid to shipped, on one screen.", "One price for the shop", "Billing", "A picture of the product"}, "/app": {"Your workspace"}, "/register": {"Sign up"}, "/login": {"Sign in"}},
+			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "web/components/ProductPreview.vue", "app/hello/routes.go", "app/access_test.go", "go.sum"},
+			lacks:  []string{"web/components/AccountLinks.vue", "web/components/OwnerNotice.vue", "REMOVE"},
 			goTest: "app/hello",
 			login:  true,
 			then: func(t *testing.T, url, cookie string) {
