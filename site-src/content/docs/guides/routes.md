@@ -1,6 +1,7 @@
 ---
 title: Typed routes
 description: Routes as typed Go functions, their names and permissions, where each input field comes from, and updates of what was sent.
+side: warp
 order: 23
 ---
 

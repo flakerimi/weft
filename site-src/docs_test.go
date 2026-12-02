@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -258,6 +259,47 @@ func TestScaffoldLinksGoToItsPage(t *testing.T) {
 		}
 		if strings.Contains(string(b), "reference/cli#weft-scaffold") || !strings.Contains(string(b), "docs/reference/scaffold") {
 			t.Errorf("%s does not send its reader to /docs/reference/scaffold", f)
+		}
+	}
+}
+
+// The start page groups links by the work a reader wants to do. Check the
+// rendered groups against the content files so a new guide cannot disappear.
+func TestDocsLandingGroups(t *testing.T) {
+	d := dist(t)
+	var routes builtRoutes
+	readJSON(t, d, "routes.json", &routes)
+	b, err := fs.ReadFile(d, docsPages(t, routes)["/docs"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupHTML := regexp.MustCompile(`(?s)<section[^>]* data-docs-group="([^"]+)"[^>]*>(.*?)</section>`)
+	groupTitle := map[string]string{"start": "Start", "weft": "Weft, the frontend", "warp": "Warp, the backend", "reference": "Reference"}
+	seen := map[string][]string{}
+	groups := []string{}
+	for _, group := range groupHTML.FindAllStringSubmatch(string(b), -1) {
+		key, html := group[1], group[2]
+		groups = append(groups, key)
+		if !strings.Contains(html, ">"+groupTitle[key]+"</h2>") {
+			t.Errorf("docs group %q has no heading %q", key, groupTitle[key])
+		}
+		for _, link := range regexp.MustCompile(`href="(/docs/[^"#?]+)"`).FindAllStringSubmatch(html, -1) {
+			seen[link[1]] = append(seen[link[1]], key)
+		}
+	}
+	if strings.Join(groups, ",") != "start,weft,warp,reference" {
+		t.Errorf("docs landing groups = %v, want Start, Weft, Warp and Reference", groups)
+	}
+	for _, doc := range contentDocs(t) {
+		if doc.path == "/docs" {
+			continue
+		}
+		want := doc.group
+		if strings.HasPrefix(doc.path, "/docs/guides/") && want != "weft" && want != "warp" {
+			t.Errorf("%s needs side: weft or warp", doc.path)
+		}
+		if hits := seen[doc.path]; len(hits) != 1 || hits[0] != want {
+			t.Errorf("%s is linked from %v; want one link from %s", doc.path, hits, want)
 		}
 	}
 }

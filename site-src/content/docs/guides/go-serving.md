@@ -1,6 +1,7 @@
 ---
 title: Serving from Go
 description: What warp.Serve sends for each request, and how to serve files from disk beside the build.
+side: warp
 order: 33
 ---
 

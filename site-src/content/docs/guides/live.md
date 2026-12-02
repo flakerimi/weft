@@ -1,6 +1,7 @@
 ---
 title: Live data
 description: The events and live modules - after-commit events on an in-process bus, server-sent events at GET /api/live with permission checks and replay, and useLive, useLiveSeries and DataTable's live prop in Vue.
+side: warp
 order: 31
 ---
 

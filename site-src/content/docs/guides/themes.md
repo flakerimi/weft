@@ -1,6 +1,7 @@
 ---
 title: Themes
 description: Pick a theme, follow light and dark, and change colours, type and spacing with tokens.
+side: weft
 order: 34
 ---
 

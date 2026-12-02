@@ -1,6 +1,7 @@
 ---
 title: Markdown content
 description: Write pages in Markdown, checked and rendered when you build.
+side: weft
 order: 21
 ---
 

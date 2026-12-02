@@ -1,6 +1,7 @@
 ---
 title: Publishing
 description: Build one binary that holds your app with weft build, and run it on a server or in a container.
+side: warp
 order: 36
 ---
 

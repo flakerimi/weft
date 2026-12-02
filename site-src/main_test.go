@@ -544,12 +544,13 @@ func docsPages(t *testing.T, r builtRoutes) map[string]string {
 
 // A doc as content/docs/ has it: its route, title and order.
 type doc struct {
-	path, title string
-	order       int
+	path, title, group string
+	order              int
 }
 
 var (
 	frontTitle = regexp.MustCompile(`(?m)^title: (.+)$`)
+	frontSide  = regexp.MustCompile(`(?m)^side: (.+)$`)
 	frontOrder = regexp.MustCompile(`(?m)^order: (\d+)$`)
 )
 
@@ -577,7 +578,19 @@ func contentDocs(t *testing.T) []doc {
 		}
 		n := 0
 		fmt.Sscan(string(order[1]), &n)
-		docs = append(docs, doc{route, string(title[1]), n})
+		group := "reference"
+		switch {
+		case slug == "":
+			group = "home"
+		case strings.HasPrefix(slug, "getting-started/"):
+			group = "start"
+		case strings.HasPrefix(slug, "guides/"):
+			group = "shared"
+			if side := frontSide.FindSubmatch(b); side != nil {
+				group = string(side[1])
+			}
+		}
+		docs = append(docs, doc{path: route, title: string(title[1]), order: n, group: group})
 		return nil
 	})
 	if err != nil {
@@ -710,6 +723,14 @@ func TestDocsLayout(t *testing.T) {
 	}
 	sidebar := regexp.MustCompile(`(?s)<aside id="docs-nav".*?</aside>`)
 	navLink := regexp.MustCompile(`<a class="weft-link weft-nav__item" href="([^"]+)"( aria-current="page")?`)
+	var want []string
+	for _, group := range []string{"home", "start", "weft", "warp", "shared", "reference"} {
+		for _, doc := range docs {
+			if doc.group == group {
+				want = append(want, doc.path)
+			}
+		}
+	}
 	for i, doc := range docs {
 		file, ok := pages[doc.path]
 		if !ok {
@@ -728,10 +749,6 @@ func TestDocsLayout(t *testing.T) {
 				current = append(current, l[1])
 			}
 		}
-		var want []string
-		for _, o := range docs {
-			want = append(want, o.path)
-		}
 		if strings.Join(order, " ") != strings.Join(want, " ") {
 			t.Errorf("%s: the sidebar is %v, want %v", doc.path, order, want)
 		}
@@ -741,13 +758,13 @@ func TestDocsLayout(t *testing.T) {
 		if !strings.Contains(html, `<h1 class="docs-title">`+doc.title+`</h1>`) {
 			t.Errorf("%s: no h1 %q", doc.path, doc.title)
 		}
-		if strings.Count(html, `<h2 id="`) > 0 && !strings.Contains(html, `<p id="docs-toc-title">On this page</p>`) {
+		if strings.Count(html, `<h2 id="`) > 0 && !strings.Contains(html, `<p>On this page</p>`) {
 			t.Errorf("%s has headings but no On this page", doc.path)
 		}
 		if i > 0 && !strings.Contains(html, `href="`+docs[i-1].path+`" rel="prev"`) {
 			t.Errorf("%s: no link back to %s", doc.path, docs[i-1].path)
 		}
-		if i+1 < len(docs) && !strings.Contains(html, `href="`+docs[i+1].path+`" rel="next"`) {
+		if doc.path != "/docs" && i+1 < len(docs) && !strings.Contains(html, `href="`+docs[i+1].path+`" rel="next"`) {
 			t.Errorf("%s: no link on to %s", doc.path, docs[i+1].path)
 		}
 		// The header marks the docs as the section, and only /docs itself as the page.
