@@ -316,7 +316,8 @@ describe('DropdownMenu', () => {
         expect($('.weft-overlay-backdrop')).not.toBeNull()
         expect(active()).toBe(named('New'))
         expect(px(getComputedStyle(named('New')).minBlockSize)).toBe(48)
-        expect(menu().getAttribute('aria-modal')).toBe('true')
+        // A menu is not a dialog: aria-modal is not an attribute of role="menu".
+        expect(menu().hasAttribute('aria-modal')).toBe(false)
       } finally {
         unstyle()
       }

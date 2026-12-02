@@ -35,7 +35,7 @@ be chosen.
 on the trigger, unless `onSelect` calls `event.preventDefault()`. A checkbox
 item calls `onUpdateChecked(!checked)`, a radio item `onUpdateChecked(true)`.
 A press outside closes it, returning no focus, from any level; while it is
-open the page does not scroll. As a touch sheet it is modal: `aria-modal`,
+open the page does not scroll. As a touch sheet it is modal:
 focus trapped, the page behind inert. It fades out when it closes, unless
 motion is reduced.
 

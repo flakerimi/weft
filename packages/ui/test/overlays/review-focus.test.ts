@@ -188,7 +188,9 @@ describe('the page behind a modal', () => {
     $('.open-actions').click()
     await settle()
     const menu = $('[role="menu"]')
-    expect(menu.getAttribute('aria-modal')).toBe('true')
+    // Modal by what it does, the page behind made inert and focus kept in it:
+    // aria-modal is not an attribute of role="menu", so it is not set.
+    expect(menu.hasAttribute('aria-modal')).toBe(false)
     expect(m.el.inert).toBe(true)
     $('.elsewhere').focus()
     expect(menu.contains(active())).toBe(true)

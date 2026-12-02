@@ -405,6 +405,35 @@ func TestUploadRefusals(t *testing.T) {
 			t.Fatalf("1 byte over max status = %d, msg = %q, want 413 one sentence (%s)", resBig.Status, resBig.Error().Message, resBig.Body)
 		}
 
+		// 3b. The whole request is bounded, not only the file in it: a form
+		// field of 2 MB before a small file is refused with 413 before it is
+		// read through (badge takes 1 KB, and the form 1 MB more).
+		{
+			var body bytes.Buffer
+			mw := multipart.NewWriter(&body)
+			junk, err := mw.CreateFormField("note")
+			if err != nil {
+				t.Fatal(err)
+			}
+			junk.Write(bytes.Repeat([]byte("x"), 2<<20))
+			h := make(textproto.MIMEHeader)
+			h.Set("Content-Disposition", `form-data; name="file"; filename="small.png"`)
+			h.Set("Content-Type", "image/png")
+			part, err := mw.CreatePart(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			part.Write(validPNG)
+			mw.Close()
+			req := httptest.NewRequest(http.MethodPost, "http://warptest.local/api/files/file_products/badge", &body)
+			req.Header.Set("Origin", "http://warptest.local")
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			resPadded := owner.Do(req)
+			if resPadded.Status != http.StatusRequestEntityTooLarge || resPadded.Error().Message != "The upload is larger than this field takes; send the file alone in the form, and a smaller one if it is over the limit." {
+				t.Fatalf("a padded upload: status %d, msg %q, want 413 in one sentence (%s)", resPadded.Status, resPadded.Error().Message, resPadded.Body)
+			}
+		}
+
 		// 4. A file 1 byte over STORAGE_MAX_MB (10 MB on the raw field with no max=) is refused with 413 in one sentence.
 		tooBigDefault := make([]byte, (10<<20)+1)
 		copy(tooBigDefault, validPNG)

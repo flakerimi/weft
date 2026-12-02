@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -67,7 +68,8 @@ func TestStorageModuleSettingsAndDisk(t *testing.T) {
 	if err != nil || !info.IsDir() {
 		t.Fatalf("Stat(%s) = %v, %v", dir, info, err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o700 {
+	// Windows has no such mode: a folder there reads 0777 whatever was asked.
+	if mode := info.Mode().Perm(); mode != 0o700 && runtime.GOOS != "windows" {
 		t.Fatalf("STORAGE_DIR mode = %04o, want 0700", mode)
 	}
 

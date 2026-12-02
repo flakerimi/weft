@@ -81,7 +81,7 @@ That line is enough for `weft check`, which then uses Weft's recommended rules. 
 
 ## weft mcp
 
-`weft mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on standard input and output. An agent's client starts it and asks it for the catalogue and the checks, so the agent need not read `.weft/catalog/components.json` or remember to run a command. It writes no file and reaches no network.
+`weft mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on standard input and output. An agent's client starts it and asks it for the catalogue and the checks, so the agent need not read `.weft/catalog/components.json` or remember to run a command. Its catalogue tools only read the catalogue. `check` runs what `weft check` runs, the app's own ESLint configuration, `vue-tsc` and `go vet`, as you, so let a client use it only in a project whose code you trust; limiting its paths to the app is no sandbox.
 
 An app made with `weft create` has `.mcp.json`, which a client such as Claude Code reads:
 

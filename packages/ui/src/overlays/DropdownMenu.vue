@@ -320,7 +320,6 @@ const CLOSE_DELAY = 150
         tabindex="-1"
         :aria-labelledby="!parent && trigger.el.value?.id ? trigger.el.value.id : undefined"
         :aria-label="parent ? parent.item()?.label : ($attrs['aria-label'] as string | undefined)"
-        :aria-modal="sheet ? 'true' : undefined"
         :data-form="sheet ? 'sheet' : 'floating'"
         :data-side="side"
         :data-positioned="sheet || !mounted || floating.isPositioned.value ? 'true' : undefined"

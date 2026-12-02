@@ -1,16 +1,25 @@
 # Changelog
 
-What each release of Weft brought. Every 0.0.x release may change any name;
-from 1.0.0 on, what is removed is deprecated first (see `docs/roadmap.md`).
+What each release of Weft brought. From 1.0.0 on, what is removed is
+deprecated first (see `docs/roadmap.md`); every 0.0.x release before it could
+change any name.
 A release is published at weft.base.al and as a GitHub Release of the same
 name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 0.0.12 have no GitHub Release: they were published at weft.base.al, which
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## Unreleased
+## 1.0.0
 
-- The agent kit (0.5.0, phase 6), so an agent is told when it goes against one of Weft's rules:
+The first release that promises to keep an app working: within 1.x no name, prop, event, slot, command, flag, setting, error code or sentence a test may match changes incompatibly, and what goes is deprecated for a minor release first. It is 0.0.31 and what follows; `docs/roadmap.md` says which of 1.0.0's promises hold in full (and that two do not yet: the suite on Windows on every push, and an audit of every component with a screen reader), and what comes in 1.1 (app routes) and 1.2.
+
+What was checked for it: the whole suite on macOS, and on Linux in podman against PostgreSQL 18 and MySQL 8.4; GitHub's workflows run by hand for macOS, Linux and Windows; a review of the request, session, data, upload, stream and page-server code, and of `weft mcp`, by a reviewer who wrote none of it; and all 90 pages of the component gallery in Chrome at 390 px, by keyboard and by touch, in two themes. What those found is fixed below. Not checked: a screen reader's speech, other browsers, real devices.
+
+- `ContextMenu` opens by Shift+F10 and by the menu key itself: Chrome on macOS sends no `contextmenu` for them.
+- `DropdownMenu`'s touch sheet no longer says `aria-modal` on `role="menu"`, where it does not belong; the page behind it is still inert, and focus still stays in it.
+- An upload's whole request is bounded, at the file's limit and 1 MB for the form round it; before, only the file was. Past it the answer is 413.
+- `/api/live` takes at most 32 topics, each at most 128 characters, and answers 400 past that before any topic is looked up.
+- The agent kit, so an agent is told when it goes against one of Weft's rules:
   - `@weft/eslint-plugin`: six lint rules over an app's `web/`, each with a message that names what to use instead: `weft/no-raw-control` (`<button>`, `<select>`, `<textarea>`, `<dialog>`, `<input>`), `no-ui-library`, `no-device-check`, `vapor-only`, `no-api-fetch` and `class-list`, a warning. An app from `weft create` has it, an `eslint.config.js` and a `lint` script; `weft upgrade` tells an older app the line to add.
   - `weft check [--json] [path...]`: the lint rules, the type check and `go vet`, a finding a line; exit 0, 1 with an error, 2 when it could not check.
   - `weft mcp`: the component catalogue and `weft check` as three tools (`catalog_list`, `catalog_get`, `check`) over the Model Context Protocol, revision 2026-07-28 and the handshake of the ones before; an app from `weft create` has the `.mcp.json` a client starts it from.

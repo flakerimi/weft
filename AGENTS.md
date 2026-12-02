@@ -2,7 +2,7 @@
 
 This file is for agents working on Weft itself. To build with Weft, start from https://weft.base.al/index.md, then https://weft.base.al/llms.txt, or read the skills in `skills/`.
 
-Weft is one UI system for Go and Vue apps. It has Vapor components, a page build, and a Go package that serves the build from one binary. It is pre-alpha, and nothing is published to npm.
+Weft is one UI system for Go and Vue apps. It has Vapor components, a page build, and a Go package that serves the build from one binary. It is at 1.0: within 1.x nothing an app uses changes incompatibly (`docs/roadmap.md`, "What 1.0.0 promises"), so a name, prop, flag, error code or sentence a test may match is changed only by deprecating it first. Nothing is published to npm.
 
 ## Layout
 
