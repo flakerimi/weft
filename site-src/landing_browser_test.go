@@ -453,3 +453,66 @@ func TestLandingLoomBelowTheFold(t *testing.T) {
 		t.Errorf("with the loom in view the hero is still %.0f px on screen", heroBottom)
 	}
 }
+
+// On /weft and /warp the picture lies in the hero's ground as the weave does
+// on the home page: no text of the copy lies on the part of it that shows,
+// from a phone to a wide screen, though what stands beside or under the copy
+// (two frames, or a short piece of code) differs from page to page. Each
+// loads its own picture, at the width the CSS gives the layout.
+func TestSectionPictureLeavesTheCopyClear(t *testing.T) {
+	dist(t)
+	b := startBrowser(t)
+	srv := httptest.NewServer(siteHandler(t, stagedReleases(t)))
+	defer srv.Close()
+	b.call(b.session, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}}})
+	for _, name := range []string{"weft", "warp"} {
+		for _, width := range []int{320, 390, 768, 901, 1024, 1279, 1280, 1440, 2560} {
+			at := fmt.Sprintf("/%s at %d px", name, width)
+			height := 900
+			if width < 700 {
+				height = 844
+			}
+			b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 700})
+			b.open(srv.URL + "/" + name)
+			b.doing, b.deadline = at, time.Now().Add(pageTimeout)
+			b.eval(`document.fonts.ready.then(() => true)`, new(bool))
+			var got struct {
+				Image     string
+				OnPicture []string
+				Mask      string
+			}
+			b.eval(`(() => {
+				const ground = document.querySelector('.landing-hero__ground'), art = getComputedStyle(ground, '::after'), g = ground.getBoundingClientRect()
+				const w = parseFloat(art.width), h = parseFloat(art.height)
+				const left = g.right - parseFloat(art.right) - w, top = g.bottom - parseFloat(art.bottom) - h
+				// Where each gradient of the mask starts to show.
+				let x = left, y = top
+				for (const m of art.maskImage.matchAll(/linear-gradient\((90deg, )?([^()]*(?:\([^()]*\)[^()]*)*)\)/g)) {
+					const stops = [...m[2].matchAll(/(?:^|[\s,])([\d.]+)(%|px)/g)].map((s) => parseFloat(s[1]) / (s[2] == '%' ? 100 : m[1] ? w : h))
+					if (m[2].startsWith('rgba(0, 0, 0, 0),')) stops.unshift(0)
+					if (m[1]) x = left + stops[0] * w; else y = top + stops[0] * h
+				}
+				const onPicture = []
+				const walker = document.createTreeWalker(document.querySelector('.landing-hero__copy'), NodeFilter.SHOW_TEXT)
+				for (let n; (n = walker.nextNode()); ) {
+					if (!n.textContent.trim()) continue
+					const r = document.createRange()
+					r.selectNodeContents(n)
+					for (const rect of r.getClientRects()) if (rect.right > x + 1 && rect.bottom > y + 1) onPicture.push(n.textContent.trim().slice(0, 30))
+				}
+				const image = performance.getEntriesByType('resource').map((e) => e.name).find((n) => /(weft|warp|weave)-\d+-/.test(n)) || ''
+				return { onPicture, image: image.replace(/^.*\/((?:weft|warp|weave)-\d+)-.*$/, '$1'), mask: art.maskImage + ' ' + [x, y, left, top, w, h].map(Math.round) }
+			})()`, &got)
+			if len(got.OnPicture) > 0 {
+				t.Errorf("%s: the copy lies on the picture (%s): %s", at, got.Mask, strings.Join(got.OnPicture, " | "))
+			}
+			want := name + "-1024"
+			if width <= 900 {
+				want = name + "-640"
+			}
+			if got.Image != want {
+				t.Errorf("%s: the page loaded %q, want %s at 1×", at, got.Image, want)
+			}
+		}
+	}
+}

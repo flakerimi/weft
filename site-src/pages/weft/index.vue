@@ -31,7 +31,7 @@ const parts = [
   { title: 'Six themes', text: 'Neutral, Lisa, Weft, Synthwave, Editor and Sandstorm, in light and dark, all from tokens.', to: '/docs/guides/themes' },
   { title: 'Pages and islands', text: 'Each file is a page, drawn at build time. Only what you mark runs in the browser.', to: '/docs/guides/pages-and-islands' },
   { title: 'Markdown content', text: 'A folder of Markdown is a collection, checked and rendered when you build.', to: '/docs/guides/markdown' },
-  { title: 'Typed from the Go', text: 'The client and the form rules are written from your Go routes, so a page cannot drift from the API.', to: '/docs/guides/types-from-go' },
+  { title: 'Types from Go', text: 'The client and the form rules are written from your Go routes, so a page cannot drift from the API.', to: '/docs/guides/types-from-go' },
   { title: 'Made for agents', text: 'A catalogue of every component, lint rules that name what to use, and an MCP server.', to: '/docs/guides/agents' },
 ]
 </script>
