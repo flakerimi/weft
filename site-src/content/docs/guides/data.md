@@ -4,7 +4,7 @@ description: Records in SQLite, PostgreSQL and MySQL through warp/data - a model
 order: 25
 ---
 
-On this page you learn how an app keeps its records: the `data` module opens the database and makes the tables, a store keeps one model in one table, and `data.Resource` gives it its routes. The package is `github.com/flakerimi/weft/warp/data`, on `database/sql` with no ORM, over SQLite, PostgreSQL 18 and MySQL 8.4.
+The `data` module (`github.com/flakerimi/weft/warp/data`) opens SQLite, PostgreSQL 18 or MySQL 8.4 on `database/sql` with no ORM, makes the tables, keeps one model per store, and gives a resource its routes.
 
 ## Setting it up
 
@@ -61,7 +61,7 @@ func (module) Register(app *warp.App) error {
 
 A pointer may be `NULL`; every other column is `NOT NULL` with the zero value as its default (except `belongs_to` foreign keys). A field tagged `json:"-"` is ignored. A field with `unique` gets a unique index, answering 422 `This is already taken.` on conflict (on MySQL, `unique` with `max` over 255 is refused at registration); removing `unique` drops the index at the next start, with a note in the log; a new non-pointer `unique` field on a table with two or more rows stops startup until it is filled or a pointer.
 
-When a model embeds `data.SoftRecord`, `Delete` sets `deleted_at` in UTC rather than deleting the row, hiding the record from reads and freeing its unique values for new records (partial unique index `WHERE "deleted_at" IS NULL` on SQLite and PostgreSQL; virtual `deleted_flag` column on MySQL). Weft 0.3.0 has no restore method.
+When a model embeds `data.SoftRecord`, `Delete` sets `deleted_at` in UTC rather than deleting the row, hiding the record from reads and freeing its unique values for new records (partial unique index `WHERE "deleted_at" IS NULL` on SQLite and PostgreSQL; virtual `deleted_flag` column on MySQL). There is no restore method.
 
 ## Relations
 
@@ -112,7 +112,7 @@ Steps are `data.RenameTable(from, to)`, `data.DropTable(table)`, `data.RenameCol
 - **Immutable history:** keep applied migrations in `db.Migrate` in order and never edit their steps; add a new `Migration` at the end instead. Every module's migrations run as one list, in `app/modules.go`'s order, so a new one goes after the last that ran, in its module or one listed later. Removing, reordering, or editing an applied migration stops startup. Never drop `_warp_migrations` by hand.
 - **Transactions:** SQLite and PostgreSQL run the pending migrations in one transaction. MySQL commits each step and records it, so after step `k+1` fails, fix it and start again to resume there.
 
-Run `weft db` (or start with `WARP_DB_DIFF=1`) to compare the live database against the app's models and `db.Migrate` list without modifying the database. It prints `The database matches the app's records.` (exit 0) or a table of differences (`TABLE`, `ITEM`, `DATABASE`, `MODEL`, exit 1).
+Run `weft db` (or `WARP_DB_DIFF=1`) to compare the live database against the models and `db.Migrate` without changing it: `The database matches the app's records.` (exit 0), or a table of differences (exit 1).
 
 ## The six routes
 

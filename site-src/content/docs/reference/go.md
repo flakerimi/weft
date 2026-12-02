@@ -1,7 +1,7 @@
 ---
 title: Go package
 description: Everything the warp package exports, with its signature, and the root package's Version.
-order: 39
+order: 40
 ---
 
 Look up here everything `github.com/flakerimi/weft/warp` (standard library only) exports, with its signature and what it does. The packages beside it list theirs in their guides: [data](../guides/data.md#everything-it-exports), [auth and authtest](../guides/login.md#everything-it-exports), [mail and mailtest](../guides/mail.md#everything-it-exports), [middleware](../guides/middleware.md), [storage](../guides/files.md#everything-it-exports), [events and live](../guides/live.md#everything-they-export) and [warptest](../guides/warp.md#everything-warptest-exports). See also [Warp](../guides/warp.md), [Typed routes](../guides/routes.md) and [Serving from Go](../guides/go-serving.md).

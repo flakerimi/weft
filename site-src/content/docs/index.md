@@ -45,7 +45,7 @@ Then read the guides as you need them:
 - [The adaptive model](guides/adaptive.md): input, surface and width.
 - [Publishing](guides/publishing.md): one binary on a server.
 
-The [CLI](reference/cli.md), [weft scaffold](reference/scaffold.md), [Go package](reference/go.md) and [Page tools](reference/page-tools.md) references list every command, flag and function.
+The [CLI](reference/cli.md), [weft create](reference/create.md), [weft scaffold](reference/scaffold.md), [Go package](reference/go.md) and [Page tools](reference/page-tools.md) references list every command, flag and function.
 
 ## An example app
 

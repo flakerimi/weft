@@ -39,7 +39,7 @@ The app has:
 | `.weft/` | Weft's packages, at the app's version. Git ignores it, and every `weft` command puts it back when it is missing. |
 | `AGENTS.md`, `CLAUDE.md` | What an agent working on the app needs to know. |
 
-`--theme lisa` or `--theme weft` picks another theme, and `--module` sets the Go module path, which is the app's name otherwise. See [weft create](../reference/cli.md#weft-create) for every flag and refusal.
+`--theme lisa` or `--theme weft` picks another theme, and `--module` sets the Go module path, which is the app's name otherwise. See [weft create](../reference/create.md) for every template, flag and refusal.
 
 ## Scaffold a resource
 
