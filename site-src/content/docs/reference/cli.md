@@ -11,6 +11,10 @@ What is planned and not built is under [Coming next](../coming-next.md). The pag
 ```text
 weft — one UI system for Go and Vue applications
 
+Start:
+  weft create myapp      make an app (weft create --help lists its templates)
+  cd myapp && weft dev   run it while you work
+
 Usage: weft <command>
 
 Commands:
@@ -28,6 +32,8 @@ Commands:
   update     update weft to the latest release (--check, --version X)
   upgrade    move the app to this weft's Weft version (--no-install)
   version    print the Weft version
+
+Run weft <command> --help for a command's usage.
 ```
 
 `weft`, `weft help`, `weft -h` and `weft --help` print this. An unknown command prints `weft: unknown command "x". Run "weft help".` (exit 2). `-h` or `--help` after a command prints that command's usage, such as `Usage is weft dev [--port n].` (exit 0).
