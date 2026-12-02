@@ -9,10 +9,12 @@ useHead({ title: 'Users', description: 'Who has an account, and the invitations 
 <template>
   <div data-weft-surface="app">
     <SiteHeader />
-    <Page title="Users" description="Who has an account, and the invitations not yet taken.">
-      <Section>
-        <Island when="load" :component="UsersPanel" />
-      </Section>
-    </Page>
+    <Container>
+      <Page title="Users" description="Who has an account, and the invitations not yet taken.">
+        <Section>
+          <Island when="load" :component="UsersPanel" />
+        </Section>
+      </Page>
+    </Container>
   </div>
 </template>

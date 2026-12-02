@@ -8,10 +8,12 @@ useHead({ title: 'Your account', description: 'Your name, password, sessions and
 
 <template>
   <AppFrame current="/account">
-    <Page title="Your account" description="Your name, password, sessions and API keys.">
-      <Section>
-        <Island when="load" :component="AccountPanel" />
-      </Section>
-    </Page>
+    <Container style="--weft-page-max: 44rem">
+      <Page title="Your account" description="Your name, password, sessions and API keys.">
+        <Section>
+          <Island when="load" :component="AccountPanel" />
+        </Section>
+      </Page>
+    </Container>
   </AppFrame>
 </template>
