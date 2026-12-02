@@ -309,6 +309,29 @@ func TestLiveRefusesUndeclaredAndForbidden(t *testing.T) {
 			}
 		}
 
+		// A request is bounded before any topic is looked up: at most 32
+		// topics, each at most 128 bytes.
+		many := "?topic=products"
+		for i := 0; i < 32; i++ {
+			many += fmt.Sprintf("&topic=t%d", i)
+		}
+		for _, q := range []string{many, "?topic=" + strings.Repeat("a", 129)} {
+			resp, err := ownerCl.Get(rl.baseURL + "/api/live" + q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var errShape struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&errShape)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || errShape.Error.Message != "Ask /api/live for at most 32 topics, each at most 128 characters long." {
+				t.Fatalf("GET /api/live with too much asked = %d %q, want 400", resp.StatusCode, errShape.Error.Message)
+			}
+		}
+
 		// Signed-out -> 401 on a permission-guarded topic, 401 when mixing public + protected, 200 on an events.Public topic.
 		for _, q := range []string{"?topic=products", "?topic=public_news&topic=products"} {
 			anonResp, err := http.Get(rl.baseURL + "/api/live" + q)

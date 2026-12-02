@@ -80,7 +80,7 @@ keep_fields() {
 fields="name version private type sideEffects exports bin dependencies"
 
 pkg="$out/weft/packages"
-mkdir -p "$pkg/ui/dist" "$pkg/themes" "$pkg/vite"
+mkdir -p "$pkg/ui/dist" "$pkg/themes" "$pkg/vite" "$pkg/eslint-plugin"
 cp packages/ui/package.json "$pkg/ui/"
 copy_tree packages/ui/src "$pkg/ui/src"
 cp packages/ui/dist/weft.css "$pkg/ui/dist/"
@@ -90,7 +90,11 @@ copy_tree packages/themes/dist "$pkg/themes/dist"
 cp packages/vite/package.json "$pkg/vite/"
 copy_tree packages/vite/src "$pkg/vite/src"
 copy_tree packages/vite/bin "$pkg/vite/bin"
-for p in ui themes vite; do
+# The lint rules `weft check` runs, and their command, weft-lint.
+cp packages/eslint-plugin/package.json "$pkg/eslint-plugin/"
+copy_tree packages/eslint-plugin/src "$pkg/eslint-plugin/src"
+copy_tree packages/eslint-plugin/bin "$pkg/eslint-plugin/bin"
+for p in ui themes vite eslint-plugin; do
 	# shellcheck disable=SC2086
 	keep_fields "$pkg/$p/package.json" $fields
 done

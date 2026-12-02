@@ -54,7 +54,7 @@ component uses. Neither is counted in the rows below.
 | CommandPalette | 11.60 | — | 1.92 | 13.51 |
 | ConfirmDialog | 6.70 | 0.70 | 1.96 | 8.66 |
 | Container | 0.77 | — | 0.14 | 0.92 |
-| ContextMenu | 14.62 | — | 1.90 | 16.52 |
+| ContextMenu | 14.64 | — | 1.90 | 16.54 |
 | Cta | 2.70 | 0.69 | 1.79 | 4.49 |
 | DataTable | 42.84 | 2.06 | 5.71 | 48.56 |
 | DatePicker | 11.83 | 14.84 | 2.72 | 14.55 |
@@ -63,7 +63,7 @@ component uses. Neither is counted in the rows below.
 | Divider | 0.47 | — | 0.34 | 0.81 |
 | DonutChart | 2.78 | — | 1.45 | 4.22 |
 | Drawer | 6.94 | 0.70 | 2.29 | 9.24 |
-| DropdownMenu | 15.05 | 0.70 | 2.34 | 17.39 |
+| DropdownMenu | 15.06 | 0.70 | 2.34 | 17.40 |
 | EmptyState | 2.36 | 0.69 | 1.60 | 3.96 |
 | EntityDialog | 33.68 | 0.70 | 4.62 | 38.30 |
 | ErrorState | 2.37 | 0.70 | 1.55 | 3.92 |

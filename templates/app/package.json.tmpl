@@ -4,6 +4,7 @@
   "type": "module",
   "weft":{"version":"[[.Version]]","theme":"[[.Theme]]"},
   "scripts": {
+    "lint": "eslint web",
     "typecheck": "vue-tsc -p web/tsconfig.json"
   },
   "dependencies": {
@@ -14,7 +15,9 @@
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@vitejs/plugin-vue": "^6.0.11",
+    "@weft/eslint-plugin": "workspace:*",
     "@weft/vite": "workspace:*",
+    "eslint": "^10.16.0",
     "typescript": "~6.0.3",
     "vite": "^8.3.8",
     "vue-tsc": "^3.3.14"

@@ -57,6 +57,38 @@ describe('ContextMenu', () => {
     expect(active()).toBe($('.area'))
   })
 
+  it('opens from the keyboard by Shift+F10 and by the menu key, where a browser sends no contextmenu for them', async () => {
+    // Chrome on macOS sends none: the keys open the menu themselves.
+    for (const init of [{ key: 'F10', shiftKey: true }, { key: 'ContextMenu' }]) {
+      const m = await cases()
+      $('.area').focus()
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+      $('.area').dispatchEvent(event)
+      await settle()
+      expect(event.defaultPrevented, init.key).toBe(true)
+      expect(menu(), init.key).not.toBeNull()
+      expect(active()!.textContent!.trim()).toBe('Copy')
+      key('Escape')
+      await settle()
+      expect(menu()).toBeNull()
+      expect(active()).toBe($('.area'))
+      m.unmount()
+      unmount = undefined
+    }
+    // F10 alone is not the command, and a disabled one opens nothing.
+    await cases()
+    $('.area').dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', bubbles: true, cancelable: true }))
+    await settle()
+    expect(menu()).toBeNull()
+    unmount!()
+    await cases({ disabled: true })
+    const off = new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, cancelable: true })
+    $('.area').dispatchEvent(off)
+    await settle()
+    expect(off.defaultPrevented).toBe(false)
+    expect(menu()).toBeNull()
+  })
+
   it('closes on Escape and on a press outside', async () => {
     await cases()
     contextmenu($('.area'))

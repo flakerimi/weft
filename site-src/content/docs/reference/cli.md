@@ -16,10 +16,12 @@ Usage: weft <command>
 Commands:
   build      build the pages, then the app's binary (-o <file>)
   catalog    list the components, print one (weft catalog <Name>) or search (--find)
+  check      run Weft's lint rules, the type check and go vet (--json, weft check <path>...)
   create     make an app (weft create <name>)
   db         show how the database differs from the app's records
   dev        run the app, restarting Go when a .go file or .env changes (--port n)
   gen        write web/.weft-types/api.ts, the typed API client and form rules, from the app's Go
+  mcp        serve the catalogue and check to an agent over MCP, on standard input and output
   routes     list the app's routes: method, path, module, name and permission
   scaffold   write a resource: its model, routes, test and pages (weft scaffold <name> <field[:type]>...)
   unpack     make sure .weft/ is unpacked and current, without installing
@@ -183,22 +185,14 @@ The `listen` function stays as it is. Such an app has no `warp.App`, so `weft bu
 
 ### weft catalog
 
-Prints the component catalogue in pieces, so an agent reads only the components it uses. Inside an app it reads `.weft/catalog/components.json`; outside one, or before `.weft/` is unpacked, the catalogue `weft` carries.
+Prints the component catalogue in pieces. Inside an app it reads `.weft/catalog/components.json`; outside one, or before `.weft/` is unpacked, the catalogue `weft` carries.
 
 ```text
 weft catalog [<Name>...] [--examples] [--json]
 weft catalog --find <word> [<word>...] [--json]
 ```
 
-With no name it lists every component under its group, its name and its purpose:
-
-```text
-76 components. Run weft catalog <Name> for one.
-
-disclosure
-  Accordion       Stacked sections whose content opens under its header.
-  Collapsible     Content shown and hidden by one trigger.
-```
+With no name it lists every component by group, with its purpose.
 
 With names it prints each component as Markdown (`# Kbd`, then its purpose): `Use:` and `Avoid:`, `Adapts:` on each axis, `Props:` as `name: type = default`, with `required` where it is, then what it does, `Emits:` with each payload, `Slots:` with each slot's props, `Notes:`, and its first example; a section it has nothing for is left out. Names match without regard to case or hyphens, so `date-picker` finds `DatePicker`.
 
@@ -210,7 +204,11 @@ With names it prints each component as Markdown (`# Kbd`, then its purpose): `Us
 
 `--find` prints the list's lines of the components that match every word, in the catalogue's order. When nothing matches it says `weft catalog: nothing matches "<words>"; run weft catalog to list them.` (exit 1). `--find` with no words, or only blank ones, is wrong usage.
 
-An unknown name prints nothing for the others and exits 1, naming up to three components it starts or is part of, then ones whose text has it as a word, then names within a few edits (`weft catalog: no component named "modal"; did you mean Dialog, OverlayPanel, Sheet?`), or saying `run weft catalog to list them.` It never prints another component in its place. Wrong usage exits 2.
+An unknown name prints nothing for the others and exits 1, naming up to three components it starts or is part of, then ones whose text has it as a word, then names within a few edits (`weft catalog: no component named "modal"; did you mean Dialog, OverlayPanel, Sheet?`), or saying `run weft catalog to list them.` Wrong usage exits 2.
+
+### weft check, weft mcp
+
+Both are in [Working with an agent](../guides/agents.md).
 
 ## The installer
 

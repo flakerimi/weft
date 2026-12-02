@@ -15,7 +15,7 @@ Weft is one UI system for Go and Vue apps. It has four parts:
 - **Warp, the Go package** `github.com/flakerimi/weft/warp`: an app made of modules, with typed routes that check their input and answer in one error shape, records in SQLite, a login with roles, mail, and `warp.Serve`, which serves the page build from memory next to that API, in one binary.
 - **The `weft` command**: it makes an app, runs it while you work, writes the TypeScript types and client from its Go, builds it into one binary, and updates itself. It carries the other three parts.
 
-Weft is pre-alpha. Its packages are not published to npm: the `weft` command puts them in each app it makes. Warp, the Go module, comes from GitHub, where the repository is public.
+Weft is at 1.0: within 1.x an app keeps working, and what goes is deprecated for a minor release first. Its packages are not published to npm: the `weft` command puts them in each app it makes. Warp, the Go module, comes from GitHub, where the repository is public.
 
 ## Where to start
 
@@ -34,6 +34,7 @@ Then read the guides as you need them:
 - [Data](guides/data.md): records in SQLite, PostgreSQL or MySQL, their relations, and the routes of a resource.
 - [Login](guides/login.md): the owner, sessions, roles, API keys, and who is signed in, in Vue.
 - [Accounts](guides/accounts.md): invitations, sign-up and password reset.
+- [Working with an agent](guides/agents.md): the lint rules, `weft check` and `weft mcp`.
 - [Mail](guides/mail.md): printed to the log, or sent over SMTP.
 - [Middleware](guides/middleware.md): security headers, a request log and a rate limit.
 - [Files](guides/files.md): images and files on records, uploaded to `/api/files/` and drawn with `FileUpload`.

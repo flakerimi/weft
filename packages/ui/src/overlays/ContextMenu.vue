@@ -61,6 +61,17 @@ function onContextmenu(event: MouseEvent) {
   } else openAt(event.clientX, event.clientY)
 }
 
+// From the keyboard: Shift+F10, or the menu key. Browsers do not all send
+// contextmenu for them (Chrome on macOS sends none), so they open the menu
+// here, under the focused element.
+function onKeydown(event: KeyboardEvent) {
+  if (props.disabled || open.value) return
+  if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+  event.preventDefault()
+  const r = (event.target as Element).getBoundingClientRect()
+  openAt(r.left, r.bottom)
+}
+
 // A long press on touch: held still for LONG_PRESS ms.
 let timer: ReturnType<typeof setTimeout> | undefined
 let from: { x: number; y: number } | null = null
@@ -115,6 +126,7 @@ const CLICK_WAIT = 600
     ref="area"
     class="weft-context-menu"
     @contextmenu="onContextmenu"
+    @keydown="onKeydown"
     @pointerdown="onPointerdown"
     @pointermove="onPointermove"
     @pointerup="onPointerup"

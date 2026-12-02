@@ -22,7 +22,9 @@ import { devSite } from '../src/dev.ts'
 // 100 ms whatever else the machine does, where the system's watcher, behind
 // other tests' builds, reports one seconds late. What a late or doubled
 // report does is tested with a watcher these tests drive themselves.
-process.env.WEFT_DEV_POLL = '1'
+// On macOS only: there the system's watcher lags; on Linux and Windows the
+// native one is prompt, and polling missed changes on GitHub's Linux runners.
+if (process.platform === 'darwin') process.env.WEFT_DEV_POLL = '1'
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url))
 

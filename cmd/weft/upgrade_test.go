@@ -331,6 +331,17 @@ func Modules() []warp.Module {
 	if err := os.WriteFile(filepath.Join("app", "modules.go"), []byte(modules026), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// As an app from before 0.5.0: no lint rules in package.json.
+	old := readFile(t, "package.json")
+	for _, line := range []string{"    \"lint\": \"eslint web\",\n", "    \"@weft/eslint-plugin\": \"workspace:*\",\n", "    \"eslint\": \"^10.16.0\",\n"} {
+		if !strings.Contains(old, line) {
+			t.Fatalf("the template's package.json has no line %q", line)
+		}
+		old = strings.Replace(old, line, "", 1)
+	}
+	if err := os.WriteFile("package.json", []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	setVersion(t, "0.4.0")
 	code, out, errs := runCmd("upgrade", "--no-install")
 	if code != 0 || errs != "" {
@@ -342,5 +353,14 @@ func Modules() []warp.Module {
 	}
 	if got := readFile(t, filepath.Join("app", "modules.go")); got != modules026 {
 		t.Errorf("app/modules.go was edited by upgrade:\n%s", got)
+	}
+	// The same for the lint rules of 0.5.0: an app from before has no line
+	// for them in package.json, which upgrade says and does not write.
+	lintNote := `This app has no @weft/eslint-plugin, which weft check uses; add "@weft/eslint-plugin": "workspace:*" to devDependencies in package.json and run pnpm install.` + "\n"
+	if !strings.Contains(out, lintNote) {
+		t.Errorf("stdout %q lacks the note on the lint rules %q", out, lintNote)
+	}
+	if pkg := readFile(t, "package.json"); strings.Contains(pkg, "eslint") {
+		t.Errorf("package.json was given the lint rules by upgrade:\n%s", pkg)
 	}
 }

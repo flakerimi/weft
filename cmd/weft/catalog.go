@@ -162,7 +162,12 @@ func catalogCmd(args []string, stdout, stderr io.Writer) int {
 // loadCatalog reads the app's .weft/catalog/components.json inside an app,
 // else, or when the app has none yet, the bundle's.
 func loadCatalog() ([]component, error) {
-	if appDir, err := findApp("."); err == nil {
+	appDir, _ := findApp(".")
+	return loadCatalogFrom(appDir)
+}
+
+func loadCatalogFrom(appDir string) ([]component, error) {
+	if appDir != "" {
 		file := filepath.Join(appDir, ".weft", "catalog", "components.json")
 		data, err := os.ReadFile(file)
 		if err == nil {

@@ -8,7 +8,23 @@ its phase, in `site-src/content/docs/coming-next.md`; this file says in which
 release it lands. The order is a proposal by Claude (Fable), to be corrected by
 the owner; each milestone gets its own design or plan before it is built.
 
-## Where 0.0.10 stands
+## Where 1.0.0 stands
+
+Written 2026-12-01, for 1.0.0, which the owner asked for by 2026-12-02. It is
+0.0.31 and the agent kit, and nothing unproven: what was planned for 0.5.0 and
+0.6.0 and is not built moves to 1.1 and 1.2, as additions, which the promise
+of 1.0.0 allows. Each promise below, as it stands on the day:
+
+| Promise | Stands |
+| --- | --- |
+| 1. Semantic versioning | From this release. |
+| 2. `weft upgrade` across 1.x | Tested from 0.0.31 and from the release candidate to 1.0.0; the test for later 1.x releases comes with the first of them. |
+| 3. Three platforms on every push | **Not yet.** 1.0.0 is proven on macOS, the bar the owner set for it (the whole suite on the Mac), with the Go suite on Linux in podman. GitHub's workflows are off since 2026-11-30 and run by hand; there the web suite's Linux job has two failing tests of the dev server's watcher. All six archives are built for every release; Windows is not proven for this one. Turning the workflows back on is in 1.1. |
+| 4. Pinned, tested dependencies | Go 1.26, Node 22.18 or later, Vue 3.6.0-rc.17, pinned exactly. |
+| 5. Reviewed | Each phase was reviewed as it was built by someone who did not write it, the security of the login, the data layer, uploads, streams and mail among them; a security pass over the whole and an accessibility pass over the gallery were made for 1.0.0, and `CHANGELOG.md` says what each covered. **A full audit of every component with a screen reader is not done.** |
+| 6. Documented | Every component (the catalogue), every command (the CLI reference) and a guide for each module; checked by the site's tests. |
+
+## Where 0.0.10 stood
 
 - **Built:** `@weft/ui` (76 Vapor components, adaptive, with a gallery and a
   catalogue), the page build with islands, Markdown content and run-time pages,
@@ -121,14 +137,15 @@ What a newcomer meets first works, on every platform.
 - Charts that take live data: `LineChart`, `AreaChart`, `BarChart`,
   `DonutChart`, `Sparkline`.
 
-### 0.5.0: app routes and the agent kit
+### 0.5.0: app routes and the agent kit (the agent kit is in 1.0.0; app routes move to 1.1)
 
 - App routes (Weft phase 4c): a client-side router and `layouts/`, for an app
   whose pages switch without loading a document.
 - The agent kit (Weft phase 6): `@weft/eslint-plugin`, `weft check` and
-  `weft mcp`, so an agent is told when it writes markup Weft has a component for.
+  `weft mcp`, so an agent is told when it writes markup Weft has a component for
+  (done; the page budgets of `weft check` moved to phase 6b).
 
-### 0.6.0: the rest of the modules (W7) and site features (6b)
+### 0.6.0: the rest of the modules (W7) and site features (6b) (moved to 1.2)
 
 - `jobs` (work on a schedule), `i18n` (translated fields), `docs` (an OpenAPI
   document at `/api/openapi.json`).
@@ -151,8 +168,24 @@ No new features; only what 1.0.0 promises.
 
 ### 1.0.0
 
-Tagged when everything under "What 1.0.0 promises" holds, from a release
-candidate that changed nothing but its version.
+Tagged 2026-12-02, on the owner's decision of 2026-12-01, after the release
+candidate `1.0.0-rc.1` was published and tried from the same code, with
+nothing changed but the version. "Where 1.0.0
+stands", above, says which promises hold in full and which do not yet.
+
+### 1.1: app routes
+
+- App routes (Weft phase 4c): a client-side router and `layouts/`, for an app
+  whose pages switch without loading a document. A design first.
+- The workflows on GitHub turned back on, so the suite runs on macOS, Linux
+  and Windows on every push.
+
+### 1.2: the rest of the modules (W7) and site features (6b)
+
+- `jobs`, `i18n`, the OpenAPI document; `<Image>`, actions, environment
+  values, the development overlay, `weft deploy`, and the page budgets of
+  `weft check`.
+- The accessibility audit of every component with a screen reader.
 
 ## How the work is shared
 

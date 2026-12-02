@@ -812,7 +812,17 @@ func isUploadStreamErr(err error) (timeout bool, cut bool) {
 	return false, false
 }
 
+// uploadFormAllowance is what an upload's request may hold beside its file:
+// the form's boundaries and headers, and any other field a client sends.
+const uploadFormAllowance = 1 << 20
+
 func writeUploadStreamError(w http.ResponseWriter, r *http.Request, err error) bool {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		w.Header().Set("Connection", "close")
+		warp.WriteError(w, r, warp.TooLarge("The upload is larger than this field takes; send the file alone in the form, and a smaller one if it is over the limit."))
+		return true
+	}
 	timeout, cut := isUploadStreamErr(err)
 	if timeout {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -858,6 +868,10 @@ func (s *Store[T]) handleFileUpload(app *warp.App, c *column) http.Handler {
 		defer cancel()
 		r = r.WithContext(ctx)
 
+		// The whole request is bounded, not only the file in it: the file's
+		// limit and uploadFormAllowance for the form round it. Without this a
+		// request could send any amount in other fields before the file.
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes+uploadFormAllowance)
 		mr, err := r.MultipartReader()
 		if err != nil {
 			warp.WriteError(w, r, warp.BadRequest("Send the file as multipart/form-data in the \"file\" field."))

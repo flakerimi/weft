@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -105,6 +104,13 @@ func readMaxStreams(v string) (int, error) {
 	return n, nil
 }
 
+// What one request to /api/live may ask for.
+const (
+	maxTopics    = 32
+	maxTopicLen  = 128
+	tooMuchAsked = "Ask /api/live for at most 32 topics, each at most 128 characters long."
+)
+
 func (m *module) checkTopics(r *http.Request, topics []string) error {
 	if len(topics) == 0 {
 		return warp.NotFound("No topic was asked for; add ?topic=<name> to /api/live.")
@@ -139,11 +145,23 @@ func (m *module) parseLastID(r *http.Request) (id uint64, hasLast, valid bool) {
 }
 
 func (m *module) serve(w http.ResponseWriter, r *http.Request) {
+	// Bounded before any topic is looked up or any permission checked: a
+	// request may not make the server do unbounded work for one stream.
 	rawTopics := r.URL.Query()["topic"]
+	if len(rawTopics) > maxTopics {
+		warp.WriteError(w, r, warp.BadRequest(tooMuchAsked))
+		return
+	}
 	var topics []string
+	seen := make(map[string]bool, len(rawTopics))
 	for _, t := range rawTopics {
 		t = strings.TrimSpace(t)
-		if t != "" && !slices.Contains(topics, t) {
+		if len(t) > maxTopicLen {
+			warp.WriteError(w, r, warp.BadRequest(tooMuchAsked))
+			return
+		}
+		if t != "" && !seen[t] {
+			seen[t] = true
 			topics = append(topics, t)
 		}
 	}

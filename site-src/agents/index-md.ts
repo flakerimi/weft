@@ -139,7 +139,7 @@ export function indexMd({ docs, skills, components, version, appAgents }: IndexI
     '## 5. Check your work',
     '',
     '```sh',
-    'pnpm typecheck            # the Vue files',
+    'weft check                # Weft\'s lint rules, the type check and go vet',
     'go test ./...             # the Go tests',
     'weft build                # the pages, then one binary named after the app',
     './<name>                  # serves on port 8080, or on $PORT',
@@ -149,7 +149,8 @@ export function indexMd({ docs, skills, components, version, appAgents }: IndexI
     '',
     `Do not look for these: write the part yourself, in the app, with the components that exist. ${SITE}/docs/coming-next has the plan.`,
     '',
-    `- The commands ${list(commands.map((c) => `\`${c.replace(/`/g, '')}\``))}.`,
+    // One command or several: "The command `weft deploy`.", "The commands `a` and `b`."
+    `- The command${commands.length === 1 ? '' : 's'} ${list(commands.map((c) => `\`${c.replace(/`/g, '')}\``))}.`,
     ...NOT_YET.map((n) => `- ${n.missing}: ${n.instead}.`),
     '',
     '## More',

@@ -10,9 +10,11 @@ weft build      # build the pages, then the binary
 weft gen        # write web/.weft-types/api.ts from the Go types
 weft routes     # every route, with its module, name and permission
 weft catalog    # the components; weft catalog <Name> for one, --find <word> to search
+weft check      # Weft's lint rules, the type check and go vet
 weft unpack     # unpack .weft/ alone, as in a fresh clone before go test
 go test -tags dev ./...   # the Go tests
 pnpm test       # the web tests (test/*.test.ts, Node's test runner)
+pnpm lint       # Weft's lint rules over web/; each finding names what to use instead
 pnpm typecheck  # check the Vue files against the generated client
 ```
 
@@ -26,6 +28,7 @@ In a fresh clone `.weft/` is missing, and the Go module it holds with it: run `w
 | `app/modules.go` | The one list of the app's modules: `middleware`, `data`, `mail`, `events`, `storage`, `auth`, `live`, `products` |
 | `app/products/` | The products: the model, its six routes through `data.Resource`, and the story test |
 | `.env`, `.env.sample` | The settings; `.env` is not committed, `.env.sample` is and says what each one is |
+| `eslint.config.js`, `.mcp.json` | Weft's lint rules for your editor and `weft check`, and the MCP server (`weft mcp`) a client such as Claude Code starts |
 | `web/pages/` | One page per `.vue` file; its path is the route. `products/[id].vue` is built once and served for every id |
 | `web/components/` | The islands (`LoginForm`, `SetupForm`, `RegisterForm`, `ForgotForm`, `PasswordForm`, `AccountPanel`, `UsersPanel`, `ProductsTable`, `ProductsActivity`, `ProductView`, `SessionBar`), `ActivityLine`, the live chart `ProductsActivity` draws, and `ShopHeader` |
 | `web/answers.ts` | Plain rules with no Vue: `formProblem` and `productId`; a page's `catch` calls `sessionEnded()` from `@weft/ui` on a 401. Who is signed in is `useSession()` from `@weft/ui`, and `Guard` and `perm` show by permission |

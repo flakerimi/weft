@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>pre-alpha</code> · <code>Vue 3.6 Vapor</code> · <code>Go 1.26</code> · <code>MIT</code>
+  <code>1.0</code> · <code>Vue 3.6 Vapor</code> · <code>Go 1.26</code> · <code>MIT</code>
 </p>
 
 ---
@@ -135,7 +135,7 @@ stylesheet, not a fork. Want Tailwind for your own components? Import
 
 ## Status
 
-Pre-alpha. What exists today:
+1.0: within 1.x an app made with Weft keeps working, and what goes is deprecated first ([the roadmap](docs/roadmap.md) says what that covers, and what comes in 1.1 and 1.2). Weft runs on the latest Vue 3.6 build, a release candidate, pinned exactly. What exists today:
 
 - `weft` CLI (`create`, `dev`, `build`, `gen`, `routes`, `unpack`,
   `upgrade`, `catalog`, `version`, `update`), which carries Weft's packages, and the curl installer
