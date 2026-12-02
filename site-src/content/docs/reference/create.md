@@ -59,7 +59,7 @@ A template without the login (`blank`, `landing`, `docs`) has no owner and asks 
 
 ## What it writes
 
-`weft create` writes the template's files into `<name>/`, unpacks Weft's packages into `.weft/`, records the Weft version and theme in `package.json`'s `"weft"` object, and, unless `--no-install` is given, runs `pnpm install`, `go mod download` (Warp's module from GitHub at the release's tag, plus the SQLite driver where the template uses a database) and `weft gen`. In templates with the login, `.env` also gets a fresh `AUTH_SECRET` (48 random bytes, base64url), readable only by you. It ends with `Created <name>.`, how the owner signs in (in a template with the login) and `Next: cd <name> && weft dev`. On a terminal each of those steps is named as it starts and timed when it ends ([CLI](cli.md#on-a-terminal)).
+`weft create` writes the template's files into `<name>/`, unpacks Weft's packages into `.weft/`, records the Weft version, the theme and, for a template other than `app`, the template's name in `package.json`'s `"weft"` object, and, unless `--no-install` is given, runs `pnpm install`, `go mod download` (Warp's module from GitHub at the release's tag, plus the SQLite driver where the template uses a database) and `weft gen`. In templates with the login, `.env` also gets a fresh `AUTH_SECRET` (48 random bytes, base64url), readable only by you. It ends with `Created <name>.`, how the owner signs in (in a template with the login) and `Next: cd <name> && weft dev`. On a terminal each of those steps is named as it starts and timed when it ends ([CLI](cli.md#on-a-terminal)).
 
 ## Names and refusals
 

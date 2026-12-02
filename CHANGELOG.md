@@ -9,6 +9,18 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+From the reviews of the whole the owner asked for after 1.1.0: general, security and UI/UX.
+
+- The home page's heading is three lines again: in Rubik it took four from 1422 px up. It is 60 px at most.
+- `weft upgrade` moves an app made from a template as that template's: it no longer adds `AccountLinks.vue` to a dashboard or SaaS app, writes the template's own `AGENTS.md` into `.weft/`, and says nothing about files and live data to an app with no database. The account files come only to an app with no `/password`, one made before 0.2.0. `package.json`'s `"weft"` object keeps `"template"` for a template other than `app`; an app 1.1.0 made is known by the sentence in its `AGENTS.md`.
+- The SaaS template: its `.env.sample` sets `AUTH_REGISTRATION=open`, as its `.env` does, so a clone started from the sample has its sign-up open; and its `AGENTS.md`, its `/app` island and the docs say that everyone who signs up is a viewer who may read every record guarded by role alone, so a customer's records need routes scoped to their user.
+- The default app: someone signed in is no longer offered Sign in on the front page; `/account` is a column and not the window's width, and it and `/users` lead back to the front page. The SaaS and dashboard apps and the shop have the same columns.
+- The app's `README.md` and `AGENTS.md` say both ways the owner signs in: with `AUTH_OWNER_PASSWORD`, or by the link.
+- `weft`, alone, starts with the two lines that make an app and run it, and ends by saying a command takes `--help`.
+- `weft create --owner` refuses an address `.env` would not read back as written (a quote, a space, a leading apostrophe).
+
 ## 1.1.0
 
 From the owner's first hour with 1.0, item by item (`docs/feedback.md`). Everything here is an addition; what changed in a sentence a script may read is said where it changed.
