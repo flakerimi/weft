@@ -1,7 +1,7 @@
 ---
 title: Page tools
 description: Every flag and error of weft-build-pages, weft-dev and weft-types, the commands of @weft/vite that weft runs.
-order: 40
+order: 41
 ---
 
 `weft build`, `weft dev` and `weft create` run these for an app ([CLI](cli.md)); a site without the Go side runs them from its `package.json` scripts.

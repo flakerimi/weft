@@ -1,7 +1,7 @@
 ---
 title: weft scaffold
 description: Every field type and modifier of weft scaffold, the files it writes, and what it refuses.
-order: 38
+order: 39
 ---
 
 Writes one resource into an app `weft create` made, then runs `weft gen`. The other commands are in [CLI](cli.md).

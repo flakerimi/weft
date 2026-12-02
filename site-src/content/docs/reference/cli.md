@@ -55,21 +55,13 @@ It downloads your platform's archive and `SHA256SUMS`, checks one against the ot
 
 ### weft create
 
-Makes an app in a new folder named after it: `data` (SQLite), `auth` (the owner's login, `/login` and `/setup`) and `hello`. It writes the app's files from the template `weft` carries, with a fresh `AUTH_SECRET` (48 random bytes, base64url) in `.env`, readable only by you, unpacks Weft's packages into `.weft/`, records the Weft version and theme in `package.json`'s `"weft"` object, and runs `pnpm install`, `go mod download` (Warp's module from GitHub at the release's tag, and the SQLite driver) and `weft gen`. Then it prints `Set AUTH_OWNER_EMAIL in <name>/.env to the owner's email address; it is owner@example.com until you do.` and `Created <name>. Next: cd <name> && weft dev`. See [Create an app](../getting-started/create-an-app.md).
+Makes a new Weft app in a folder named after it, unpacks Weft's packages into `.weft/`, and runs `pnpm install`, `go mod download` and `weft gen`. With no name, or `--help`, it prints its templates, flags and examples.
 
 ```text
-weft create <name> [--module <path>] [--theme neutral|lisa|weft|synthwave|editor|sandstorm] [--no-install]
+weft create <name> [--template app|blank|landing|docs|dashboard|saas] [--theme neutral|lisa|weft|synthwave|editor|sandstorm] [--module <path>] [--owner <email>|link] [--no-install]
 ```
 
-| Flag | What it does |
-| --- | --- |
-| `--module <path>` | The Go module path in `go.mod`. Default: the name |
-| `--theme` | `neutral` (the default), `lisa`, `weft`, `synthwave`, `editor` or `sandstorm`. See [Themes](../guides/themes.md) |
-| `--no-install` | Skip `pnpm install`, `go mod download` and `weft gen`, which `weft dev` or `weft build` runs later |
-
-The name is a lowercase letter, then lowercase letters, digits and hyphens, at most 64. It is also the binary's name, so `web`, `api`, `app` and `dist` are refused: the binary would land in a folder of the app. Wrong usage, such as a bad name, theme or flag, is one sentence (exit 2).
-
-Before writing anything it checks that `go`, `node` 22.18 or later and `pnpm` 10 or later are on `PATH`, and that the folder is missing or empty; otherwise it says `weft create: <name> already exists and is not empty; choose another name or move it away.`, or names the missing tool (exit 1). If `pnpm install` fails, the app stays, and it says `weft create: pnpm install did not finish; run pnpm install in <name> to finish.` If Go cannot download the modules, it says so, naming the network and `GOPROXY`.
+Every template, flag, owner choice and refusal is on [weft create](create.md). See [Create an app](../getting-started/create-an-app.md) for a walk-through.
 
 ### weft scaffold
 
