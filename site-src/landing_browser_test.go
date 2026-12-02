@@ -516,3 +516,45 @@ func TestSectionPictureLeavesTheCopyClear(t *testing.T) {
 		}
 	}
 }
+
+// The home page's heading is three lines beside the frames, "One component /
+// tree, every / screen.", as the design has it, from 1280 px up: a wider
+// face than the design's (Rubik, since 1.1.0) must not push it to four. On a
+// phone it is three at most.
+func TestLandingHeadingLines(t *testing.T) {
+	dist(t)
+	b := startBrowser(t)
+	srv := httptest.NewServer(siteHandler(t, stagedReleases(t)))
+	defer srv.Close()
+	for _, width := range []int{320, 390, 1280, 1366, 1440, 1536, 1920, 2560} {
+		height := 900
+		if width < 700 {
+			height = 844
+		}
+		b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 700})
+		b.open(srv.URL + "/")
+		b.doing, b.deadline = fmt.Sprintf("the heading at %d px", width), time.Now().Add(pageTimeout)
+		b.eval(`document.fonts.ready.then(() => true)`, new(bool))
+		var got struct {
+			Lines, Copy, Size, First float64
+			Text                     []string
+		}
+		b.eval(`(() => {
+			const h = document.querySelector('#landing-title'), cs = getComputedStyle(h)
+			const r = document.createRange()
+			r.selectNodeContents(h)
+			const tops = [...new Set([...r.getClientRects()].map((x) => Math.round(x.top)))]
+			const s = document.createElement('span')
+			s.textContent = 'One component'
+			s.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;font:' + cs.font + ';letter-spacing:' + cs.letterSpacing
+			document.body.append(s)
+			const first = s.getBoundingClientRect().width
+			s.remove()
+			return { lines: tops.length, copy: h.getBoundingClientRect().width, size: parseFloat(cs.fontSize), first, text: [cs.fontFamily] }
+		})()`, &got)
+		want := 3.0
+		if got.Lines > want || (width >= 1280 && got.Lines != want) {
+			t.Errorf("%s: the heading takes %.0f lines (it is %.0f px wide, set at %.1f px; \"One component\" is %.0f px), want %.0f", b.doing, got.Lines, got.Copy, got.Size, got.First, want)
+		}
+	}
+}
