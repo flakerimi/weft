@@ -56,31 +56,20 @@ Add a test to `app/hello/hello_test.go`, under `TestHello`:
 
 ```go
 func TestGreet(t *testing.T) {
-	app := warp.New(warp.Config{})
-	app.Use(Module())
-	if err := app.Err(); err != nil {
-		t.Fatal(err)
+	c := warptest.New(t, nil, hello.Module())
+	var got hello.Message
+	c.Post("/api/greetings", map[string]any{"name": "Ada"}).Want(http.StatusCreated).JSON(&got)
+	if got.Message != "Hello, Ada" {
+		t.Errorf("POST /api/greetings = %+v, want Hello, Ada", got)
 	}
-	for _, c := range []struct {
-		body   string
-		status int
-		want   string
-	}{
-		{`{"name":"Ada"}`, 201, `{"message":"Hello, Ada"}`},
-		{`{"name":" ","email":"ada"}`, 422, `{"error":{"code":"validation","message":"2 fields need attention.","fields":{"email":"Enter an email address.","name":"This is required."}}}`},
-	} {
-		req := httptest.NewRequest("POST", "/api/greetings", strings.NewReader(c.body))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		app.Handler().ServeHTTP(rec, req)
-		if got := strings.TrimSpace(rec.Body.String()); rec.Code != c.status || got != c.want {
-			t.Errorf("%s: %d %s, want %d %s", c.body, rec.Code, got, c.status, c.want)
-		}
+	e := c.Post("/api/greetings", map[string]any{"name": " ", "email": "ada"}).Want(http.StatusUnprocessableEntity).Error()
+	if e.Code != "validation" || e.Fields["name"] != "This is required." || e.Fields["email"] != "Enter an email address." {
+		t.Errorf("bad greeting: %+v", e)
 	}
 }
 ```
 
-`app.Handler()` is the app's API alone, so the test needs no server. `app.Err()` reports any mistake made while registering, such as a field with no tag, one sentence each. Run the tests:
+`warptest.New(t, nil, hello.Module())` starts the `hello` module on its own with no server and fails the test on any registration mistake, such as a field with no tag, one sentence each. Run the tests:
 
 ```sh
 go test ./...

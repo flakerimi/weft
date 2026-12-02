@@ -90,8 +90,8 @@ type RuleInfo struct {
 }
 ```
 - `Handler` is the API alone (`/api/...`): unknown paths answer 404, wrong methods 405 (`Allow`), unclean paths 3xx (`Location`), and panics 500, all in the error shape, with `Cache-Control: no-store` unless the handler sets its own.
-- `Serve` returns `Err()` on a mistake. With `WARP_DESCRIBE=1` it prints `Describe` as JSON and returns without migrating, starting or listening. Otherwise it starts the app (`Start`), listens on `Host` and `Port`, logs `listening on http://localhost:<port>`, and serves (`Run`) until SIGINT or SIGTERM (nil after a clean stop; a second Ctrl-C exits at once; a taken port stops what started: `warp: port 8080 is taken; stop what uses it or set PORT in .env.`). Under `weft dev` (`WEFT_DEV_PARENT=1`) it logs nothing and stops when standard input closes.
-- `Run` does the same on `ln` until `ctx` ends: `Migrate`, then `Start`, in order; serves `dist` and the API (`dist` may be nil); when `ctx` ends it ends `Streaming` requests at once, drains other requests for up to 10 seconds, then calls `Stop` in reverse order (10 seconds more). Failed steps stop what started. Timeouts: 10 s headers, 30 s to send the whole request (`Streaming` routes extend their own), 120 s idle. Nil `ln`: `warp: Run needs a listener; call Serve, or pass one from net.Listen.` With `WARP_DESCRIBE=1` it closes `ln` and prints the description (`Start` prints it and exits).
+- `Serve` returns `Err()` on a mistake. With `WARP_DESCRIBE=1` it prints `Describe` as JSON, and with `WARP_DB_DIFF=1` runs every `Differ` and exits (`0` matched, `1` otherwise), without migrating, starting or listening (`Run` and `Start` honour both). Otherwise it starts the app (`Start`), listens on `Host` and `Port`, logs `listening on http://localhost:<port>`, and serves (`Run`) until SIGINT or SIGTERM (nil after a clean stop; a second Ctrl-C exits at once; a taken port stops what started: `warp: port 8080 is taken; stop what uses it or set PORT in .env.`). Under `weft dev` (`WEFT_DEV_PARENT=1`) it logs nothing and stops when standard input closes.
+- `Run` does the same on `ln` until `ctx` ends: `Migrate`, then `Start`, in order; serves `dist` and the API (`dist` may be nil); when `ctx` ends it ends `Streaming` requests at once, drains other requests for up to 10 seconds, then calls `Stop` in reverse order (10 seconds more). Failed steps stop what started. Timeouts: 10 s headers, 30 s full request (`Streaming` routes extend their own), 120 s idle. Nil `ln`: `warp: Run needs a listener; call Serve, or pass one from net.Listen.`
 - `Start` runs every `Migrate` and `Start` once without listening; `Stop` stops what started in reverse order within 10 seconds (`warp: module "x" did not stop before the app's time to stop ran out, so the app went on without it; make its Stop return when its context ends.`).
 - `Mistake` records a registration mistake with `warp: ` in front. `Module` is the module whose `Register` is running (`""` outside).
 - `ClientIP` is the client's address without port, `IsHTTPS` whether it came over HTTPS (`X-Forwarded-For` and `X-Forwarded-Proto` with `TRUST_PROXY` on), and `ClientKey` the IPv4 address or IPv6 /64.
@@ -106,9 +106,10 @@ type Module interface {
 type Migrator interface{ Migrate(ctx context.Context) error }
 type Starter interface{ Start(ctx context.Context) error }
 type Stopper interface{ Stop(ctx context.Context) error }
+type Differ interface{ Diff(ctx context.Context, w io.Writer) (matched bool, err error) }
 ```
 
-A module registers its routes in `Register`. The three optional interfaces add a step: `Migrate` and `Start` before the app serves, `Stop` after it stops.
+A module registers its routes in `Register`. The optional interfaces add steps: `Migrate` and `Start` before serving, `Stop` after, and `Diff` under `WARP_DB_DIFF=1` (`weft db`).
 
 ```go
 func Provide[T any](app *App, value T)
@@ -263,7 +264,7 @@ func Serve(dist fs.FS, api http.Handler, opts ...ServeOption) http.Handler
 
 Returns the handler for a Weft app's pages and API: `/api` and what is under it go to `api` (a 404 in the error shape, `This app has no API.`, when it is nil), the rest to `dist`, a page build or a single-page app, read into memory once, here. [Serving from Go](../guides/go-serving.md) says what each request gets, its compression, caching and Early Hints. `App.Serve` and `App.Run` build it over the app's `Handler`.
 
-It panics at start, not on a request, in one sentence that starts `warp.Serve:` and names the file, when the build is incomplete, `dist` has no `index.html`, or `dist` is nil. With `WARP_DESCRIBE=1` it prints the description of an app with no routes and exits 0, so an app that serves without a `warp.App` describes itself to `weft gen`; once an App in the process has a route, which it cannot see, it says `warp: Serve was called from the package and the app's routes are on an App; call the app's own Serve so they can be described.` and exits 1.
+It panics at start, not on a request, in one sentence that starts `warp.Serve:` and names the file, when the build is incomplete, `dist` has no `index.html`, or `dist` is nil. With `WARP_DESCRIBE=1` it prints an empty description and exits 0, so a plain server describes itself to `weft gen`; once an App in the process has a route, which it cannot see, it says `warp: Serve was called from the package and the app's routes are on an App; call the app's own Serve so they can be described.` and exits 1.
 
 ## ServeOption and WithFiles
 

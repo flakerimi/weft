@@ -109,7 +109,7 @@ Never edit `dist/*.css`: it is generated. Change the `lisa` theme only through L
 - Style a component's insides through its class names to rebrand it. Change the tokens.
 - Shrink a control below `--weft-hit-min` on touch.
 - Add motion that ignores `prefers-reduced-motion`. Weft's own transitions stop under it.
-- Pass `--theme` a file or a name of your own. It takes only the three names; a new theme goes into `@weft/themes`.
+- Pass `--theme` a file or a name of your own. It takes only the six names; a new theme goes into `@weft/themes`.
 
 ## Not yet
 

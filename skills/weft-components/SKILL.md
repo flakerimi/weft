@@ -64,11 +64,12 @@ A page the build renders, and every island and component in it, may use Weft's c
 <script setup vapor lang="ts">
 import { reactive } from 'vue'
 import { Button, Card, Form, FormField, Input, Page, Section, Stack, Switch, type FieldSchema } from '@weft/ui'
+import { api } from '../.weft-types/api.ts'
 
 const state = reactive({ name: '', email: '', digest: true })
 const schema: FieldSchema<keyof typeof state> = { name: { required: true }, email: { required: true, email: true } }
 // Form calls it only when every field passes.
-const save = (values: typeof state) => fetch('/api/settings', { method: 'PUT', body: JSON.stringify(values) })
+const save = (values: typeof state) => api.settings.save(values)
 </script>
 
 <template>
@@ -110,6 +111,4 @@ On a page the build renders, a form works only inside an `Island` (see `weft-sit
 
 Planned, not built, so do not look for them (phases at https://weft.base.al/docs/coming-next):
 
-- `Image`;
-- `weft mcp`, which will serve the catalogue to agents over MCP; run `weft catalog` instead;
-- `weft check` and `@weft/eslint-plugin`, which will flag raw HTML controls; check your markup against the rules above.
+- `Image`.
