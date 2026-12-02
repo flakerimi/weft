@@ -232,13 +232,17 @@ func TestCreateTemplates(t *testing.T) {
 		{
 			name:   "saas",
 			pages:  map[string][]string{"/": {"One sentence that says what site does", "A plan for every size", "Billing"}, "/app": {"Your workspace"}, "/register": {"Sign up"}, "/login": {"Sign in"}},
-			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "app/hello/routes.go", "go.sum"},
+			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "app/hello/routes.go", "app/access_test.go", "go.sum"},
 			lacks:  []string{"web/components/AccountLinks.vue", "REMOVE"},
 			goTest: "app/hello",
 			login:  true,
 			then: func(t *testing.T, url, cookie string) {
 				if code, body := get(t, url+"/api/auth/settings"); code != 200 || !strings.Contains(body, `"registration":"open"`) {
 					t.Errorf("GET /api/auth/settings = %d %s, want sign-ups open", code, body)
+				}
+				// A sign-up is a viewer, and this app gives the viewer nothing: its own test says so, and passed above.
+				if mods := readFile(t, filepath.Join("app", "modules.go")); !strings.Contains(mods, `auth.Module(auth.Only(auth.RoleViewer), auth.Grant(auth.RoleMember, "*:read"))`) {
+					t.Errorf("app/modules.go does not give the viewer nothing:\n%s", mods)
 				}
 			},
 		},

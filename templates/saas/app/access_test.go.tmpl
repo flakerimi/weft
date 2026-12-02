@@ -1,0 +1,39 @@
+package app_test
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/flakerimi/weft/warp/auth"
+	"github.com/flakerimi/weft/warp/warptest"
+
+	"[[.Module]]/app"
+
+	_ "modernc.org/sqlite"
+)
+
+// Anyone may sign up to this app, and a sign-up is a viewer: a viewer is
+// given no permission, so no record guarded by role is read by a stranger,
+// whatever resource is added later. The people the owner invites as members
+// read and write as usual. If this fails, a customer can read another's
+// records: give the viewer nothing in app/modules.go, and answer a user
+// their own records from routes written for that.
+func TestASignUpReadsNothingByRole(t *testing.T) {
+	c := warptest.New(t, map[string]string{
+		"DB_DRIVER":         "sqlite",
+		"DB_URL":            "file:" + filepath.Join(t.TempDir(), "data", "test.db"),
+		"AUTH_SECRET":       "a secret for tests that is long enough to sign",
+		"AUTH_OWNER_EMAIL":  "owner@example.com",
+		"AUTH_REGISTRATION": "open",
+	}, app.Modules()...)
+	for _, permission := range []string{"invoices:read", "invoices:stats", "invoices:create", "projects:read", "users:read"} {
+		if auth.Allows(c.App, auth.RoleViewer, permission) {
+			t.Errorf("a sign-up (a viewer) has %s", permission)
+		}
+	}
+	for _, permission := range []string{"invoices:read", "invoices:create", "invoices:edit", "invoices:delete"} {
+		if !auth.Allows(c.App, auth.RoleMember, permission) {
+			t.Errorf("a member, whom the owner invites, lacks %s", permission)
+		}
+	}
+}

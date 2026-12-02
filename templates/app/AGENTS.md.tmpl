@@ -7,7 +7,7 @@ It was made with `weft create --dashboard`: the front page is a dashboard of the
 [[else if eq .Template "saas"]]
 It was made with `weft create --saas`: the front page is a landing page with pricing (`web/pages/index.vue`), anyone may sign up (`AUTH_REGISTRATION=open` in `.env`), and `/app` (`web/pages/app/index.vue`, its island `web/components/Workspace.vue`) is the page behind the sign-in, where the product goes. Taking payment is not built.
 
-**Who can read what.** Everyone who signs up is a `viewer`, and a viewer may read every record of every resource guarded by role (`auth.Per`, as `weft scaffold` writes it): one customer would read another's. Before you keep anything that belongs to one account, give the record its owner (the user's id, from `auth.UserOf(ctx)`) and have its routes answer only that user's records; `auth.Per` alone does not.
+**Who can read what.** Everyone who signs up is a `viewer`. In another app a viewer reads every record guarded by role; in this one `app/modules.go` gives the viewer nothing (`auth.Only(auth.RoleViewer)`), and the people the owner invites as members read everything. So a resource `weft scaffold` writes answers a sign-up 403, on its routes, its files and its live topic, and `app/access_test.go` fails if that stops being so. To show a customer their own records, give the record its owner (the user's id, from `auth.UserOf(ctx)`) and write routes that answer only that user's; never grant the viewer `*:read`, which would show every customer every other's.
 [[end]]
 ## Commands
 

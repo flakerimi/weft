@@ -61,6 +61,8 @@ type options struct {
 type grant struct {
 	role        string
 	permissions []string
+	// only says the permissions take the place of the role's default grant.
+	only bool
 }
 
 // Grant gives role, and every role above it, the permissions: each is
@@ -68,7 +70,24 @@ type grant struct {
 // be *, which matches any resource but users, or any action. A mistake in a
 // role or a permission is reported by the app.
 func Grant(role string, permissions ...string) Option {
-	return func(o *options) { o.grants = append(o.grants, grant{role, slices.Clone(permissions)}) }
+	return func(o *options) {
+		o.grants = append(o.grants, grant{role: role, permissions: slices.Clone(permissions)})
+	}
+}
+
+// Only gives role exactly the permissions, in place of what it is given by
+// default (a viewer's *:read, a member's *:create, *:edit and *:delete, an
+// administrator's four on users); with none, the role is given nothing. The
+// roles above it keep their own grants, and have this role's through it as
+// before. Grant still adds to the role, written before Only or after.
+//
+// An app that lets anyone sign up uses it so that a sign-up, who is a
+// viewer, reads no record guarded by role until a route answers them their
+// own: auth.Module(auth.Only(auth.RoleViewer), auth.Grant(auth.RoleMember, "*:read")).
+func Only(role string, permissions ...string) Option {
+	return func(o *options) {
+		o.grants = append(o.grants, grant{role: role, permissions: slices.Clone(permissions), only: true})
+	}
 }
 
 var permissionForm = regexp.MustCompile(`^([a-z0-9_-]+|\*):([a-z0-9_-]+|\*)$`)
@@ -84,14 +103,25 @@ type roles struct {
 func newRoles(grants []grant) (*roles, []string) {
 	r := &roles{grants: defaultGrants()}
 	var mistakes []string
+	// Only first, wherever it is written: it takes a role's default away, and
+	// what Grant gives the role is added to what Only left it.
 	for _, g := range grants {
+		if g.only && rank(g.role) >= 0 {
+			r.grants[g.role] = nil
+		}
+	}
+	for _, g := range grants {
+		name := "auth.Grant"
+		if g.only {
+			name = "auth.Only"
+		}
 		if rank(g.role) < 0 {
-			mistakes = append(mistakes, `auth.Grant names the role "`+g.role+`"; use owner, administrator, member or viewer.`)
+			mistakes = append(mistakes, name+` names the role "`+g.role+`"; use owner, administrator, member or viewer.`)
 			continue
 		}
 		for _, p := range g.permissions {
 			if !permissionForm.MatchString(p) {
-				mistakes = append(mistakes, `auth.Grant has the permission "`+p+`"; write it as resource:action in lower case, such as products:export.`)
+				mistakes = append(mistakes, name+` has the permission "`+p+`"; write it as resource:action in lower case, such as products:export.`)
 				continue
 			}
 			r.grants[g.role] = append(r.grants[g.role], p)

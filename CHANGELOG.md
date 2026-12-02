@@ -9,6 +9,12 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+From the team's reviews of the whole (Codex: security and the site and CLI in a browser; Neon: docs against code and the templates in a browser), which 1.1.1 went out without.
+
+- **The SaaS template gives a sign-up nothing** (S-1, high). Anyone may sign up to it, a sign-up is a viewer, and a viewer's default reads every record guarded by role, so the first resource scaffolded into the app would have shown every customer every other's records. `warp/auth` has a new option, `auth.Only(role, permissions...)`, which gives a role exactly what it names in place of its default; the template's `app/modules.go` gives the viewer nothing and the member `*:read`, and its `app/access_test.go` fails if a viewer can read. An app 1.1.0 or 1.1.1 made with `--saas` should take the same line: `auth.Module(auth.Only(auth.RoleViewer), auth.Grant(auth.RoleMember, "*:read"))`. Records scoped to their user, with an example, come next (`coming-next.md`).
+
 ## 1.1.1
 
 From the reviews of the whole the owner asked for after 1.1.0: general, security and UI/UX.

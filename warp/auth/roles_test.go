@@ -170,3 +170,56 @@ func TestPermissionsOfMe(t *testing.T) {
 		t.Error("Allows is true for an app without the auth module")
 	}
 }
+
+// Only gives a role exactly what it names, in place of its default grant: a
+// viewer given nothing reads nothing, which is how an app that lets anyone
+// sign up keeps a sign-up from every record guarded by role. The roles above
+// keep their own grants and lose only what they had through the role below;
+// Grant still adds, to it and to them, whichever is written first.
+func TestOnlyReplacesARolesDefault(t *testing.T) {
+	r := rolesOf(t, Only(RoleViewer), Grant(RoleMember, "*:read"))
+	for _, p := range []string{"orders:read", "orders:stats", "orders:create", "users:read", "files:read"} {
+		if r.allowed(RoleViewer, p) {
+			t.Errorf("a viewer given nothing has %s", p)
+		}
+	}
+	for _, role := range []string{RoleMember, RoleAdministrator, RoleOwner} {
+		for _, p := range []string{"orders:read", "orders:create", "orders:delete"} {
+			if !r.allowed(role, p) {
+				t.Errorf("%s lacks %s: Only(viewer) took what it has of its own, or was granted", role, p)
+			}
+		}
+	}
+	// With no grant to the member, a member no longer reads through the viewer.
+	r = rolesOf(t, Only(RoleViewer))
+	if r.allowed(RoleMember, "orders:read") || !r.allowed(RoleMember, "orders:create") || !r.allowed(RoleOwner, "orders:read") {
+		t.Error("Only(viewer) alone: a member reads, or lost create, or the owner lost read")
+	}
+	// Exactly what it names; and Grant adds, before it or after.
+	for _, opts := range [][]Option{
+		{Only(RoleViewer, "pages:read"), Grant(RoleViewer, "reports:export")},
+		{Grant(RoleViewer, "reports:export"), Only(RoleViewer, "pages:read")},
+	} {
+		r = rolesOf(t, opts...)
+		if !r.allowed(RoleViewer, "pages:read") || !r.allowed(RoleViewer, "reports:export") || r.allowed(RoleViewer, "orders:read") {
+			t.Error("Only(viewer, pages:read) with a Grant: the viewer does not have exactly pages:read and reports:export")
+		}
+	}
+	// A member's own default goes the same way.
+	r = rolesOf(t, Only(RoleMember, "orders:create"))
+	if !r.allowed(RoleMember, "orders:create") || r.allowed(RoleMember, "orders:delete") || !r.allowed(RoleMember, "orders:read") {
+		t.Error("Only(member, orders:create): the member does not have that, a viewer's read, and nothing more")
+	}
+	// Its mistakes are said as Grant's are, by its own name.
+	var o options
+	Only("guest", "orders:read")(&o)
+	Only(RoleViewer, "Orders")(&o)
+	_, mistakes := newRoles(o.grants)
+	want := []string{
+		`auth.Only names the role "guest"; use owner, administrator, member or viewer.`,
+		`auth.Only has the permission "Orders"; write it as resource:action in lower case, such as products:export.`,
+	}
+	if !slices.Equal(mistakes, want) {
+		t.Errorf("mistakes = %q, want %q", mistakes, want)
+	}
+}

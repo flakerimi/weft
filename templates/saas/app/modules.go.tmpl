@@ -1,0 +1,40 @@
+// Package app lists the modules of the app.
+package app
+
+import (
+	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/auth"
+	"github.com/flakerimi/weft/warp/data"
+	"github.com/flakerimi/weft/warp/events"
+	"github.com/flakerimi/weft/warp/live"
+	"github.com/flakerimi/weft/warp/mail"
+	"github.com/flakerimi/weft/warp/middleware"
+	"github.com/flakerimi/weft/warp/storage"
+
+	"[[.Module]]/app/hello"
+)
+
+// Modules is the one list of the app's modules, in the order they start:
+// middleware first, so every line the others log is in its format; then the
+// database, since the login keeps its users in it, mail, which sends the
+// login's links, events and storage, the login, and live. weft scaffold adds
+// each resource it makes at the end.
+//
+// Anyone may sign up to this app (AUTH_REGISTRATION=open), and a sign-up is
+// a viewer. By default a viewer reads every record guarded by role, so here
+// the viewer is given nothing (auth.Only): a resource you scaffold answers a
+// sign-up 403, on its routes, its files and its live topic, until you write
+// routes that answer a user their own records. The people you invite as
+// members, or above, read everything, as the grant to the member says.
+func Modules() []warp.Module {
+	return []warp.Module{
+		middleware.Module(),
+		data.Module(),
+		mail.Module(),
+		events.Module(),
+		storage.Module(),
+		auth.Module(auth.Only(auth.RoleViewer), auth.Grant(auth.RoleMember, "*:read")),
+		live.Module(),
+		hello.Module(),
+	}
+}

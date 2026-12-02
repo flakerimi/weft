@@ -51,6 +51,8 @@ Passwords are hashed with PBKDF2-HMAC-SHA256 from Go's standard library, 600,000
 
 There are four roles, each with what the ones below it have: `viewer` has `*:read`; `member` also `*:create`, `*:edit` and `*:delete`; `administrator` also `users:read`, `users:invite`, `users:edit` and `users:delete`; `owner` has every permission. A `*` never covers `users`, so a role that edits products cannot edit accounts. `auth.Grant(role, permissions...)` adds to a role and every role above it, as `auth.Module(auth.Grant(auth.RoleMember, "reports:export"))`.
 
+`auth.Only(role, permissions...)` gives a role exactly those, in place of its default (with none, nothing); the roles above keep their own, and `Grant` still adds. An app that lets anyone sign up uses it, since a sign-up is a viewer and a viewer's default reads every record guarded by role: `auth.Module(auth.Only(auth.RoleViewer), auth.Grant(auth.RoleMember, "*:read"))` gives a sign-up nothing and the people you invite as members everything, which is what `weft create --saas` writes.
+
 `auth.Can("products:edit")` is a route option that records the permission on the route and checks it: a request with no session is 401 `Sign in to do that.`, and one whose role lacks the permission 403 `Your account cannot do that.` The user is read on every guarded request, so a removed user or a changed role applies to the next one; the handler gets it with `auth.UserOf(ctx)`. `auth.Allows(app, role, permission)` says what the guard would, and `me`'s `permissions` comes from the same function. A route guarded so in an app without `auth.Module()` is a registration mistake.
 
 ```go
@@ -98,6 +100,7 @@ package auth // github.com/flakerimi/weft/warp/auth
 const RoleOwner, RoleAdministrator, RoleMember, RoleViewer = "owner", "administrator", "member", "viewer"
 func Module(opts ...Option) warp.Module
 func Grant(role string, permissions ...string) Option
+func Only(role string, permissions ...string) Option
 func Can(permission string) warp.RouteOption
 func Check(r *http.Request, permission string) (User, error)
 func Per(resource string) func(action string) []warp.RouteOption
