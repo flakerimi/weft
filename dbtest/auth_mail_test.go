@@ -657,7 +657,8 @@ func TestRegistrationSettings(t *testing.T) {
 			}
 			var s auth.Settings
 			c.Fork().Get("/api/auth/settings").Want(200).JSON(&s)
-			if s != (auth.Settings{Registration: want}) {
+			// An owner exists, so nothing is left to set up; and mail is printed here, not sent.
+			if s != (auth.Settings{Registration: want, MailLogged: true}) {
 				t.Errorf("AUTH_REGISTRATION=%q: settings = %+v", tc.setting, s)
 			}
 			res := c.Fork().Post("/api/auth/register", map[string]string{"email": "new@example.com"})
