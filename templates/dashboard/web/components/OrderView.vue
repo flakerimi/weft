@@ -3,7 +3,7 @@
 // asks api.orders.show, and shows the order, or that there is none with that
 // id. weft scaffold wrote it; it is yours to change.
 import { onMounted, ref } from 'vue'
-import { entityProblem, requireSession, useParams, wireTimeText } from '@weft/ui'
+import { entityProblem, requireSession, sessionEnded, useParams, wireTimeText } from '@weft/ui'
 import { api, ApiError, type Order } from '../.weft-types/api.ts'
 
 const record = ref<Order | null>(null)
@@ -27,6 +27,7 @@ onMounted(async () => {
     else record.value = await api.orders.show(id)
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) missing.value = true
+    else if (e instanceof ApiError && e.status === 401) void sessionEnded()
     // Said as the components say it: no answer, a non-Warp answer, or a bug.
     else problem.value = entityProblem(e, new Set()).message
   } finally {
@@ -37,7 +38,6 @@ onMounted(async () => {
 const shown = (v: unknown) => (v == null ? '' : String(v))
 const number = (v: number | null | undefined) => (v == null ? '' : v.toLocaleString())
 const moment = (v: string | null | undefined) => (v == null ? '' : new Date(v).toLocaleString())
-const yesNo = (v: boolean | null | undefined) => (v == null ? '' : v ? 'Yes' : 'No')
 </script>
 
 <template>
