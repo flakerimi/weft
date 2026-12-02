@@ -291,7 +291,7 @@ func TestDarkSurfaces(t *testing.T) {
 	b.doing, b.deadline = "a sheet's backdrop in dark", time.Now().Add(pageTimeout)
 	b.call(b.session, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": "dark"}}})
 	b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": false})
-	b.open(srv.URL + "/components/dialog")
+	b.open(srv.URL + "/weft/components/dialog")
 	b.until(`document.querySelector('.gallery-toolbar[data-ready]')`)
 	var canvas, page string
 	b.eval(`getComputedStyle(document.querySelector('.gallery-canvas')).backgroundColor`, &canvas)

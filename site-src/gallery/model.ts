@@ -1,4 +1,4 @@
-// The /components gallery's model: what the pages and the islands plugin read
+// The /weft/components gallery's model: what the pages and the islands plugin read
 // from catalog/components.json, as plain functions of it, so a component
 // added to @weft/ui (its catalogue entry and examples) appears in the gallery
 // with no page code of its own.

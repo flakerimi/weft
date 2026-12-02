@@ -65,13 +65,40 @@ func releaseFiles(dir string) (fs.FS, error) {
 }
 
 // handler serves the embedded pages, and /install, /install.ps1 and /releases/ from releases;
-// a file of a release that folder does not have is sent to GitHub (olderReleases).
+// a file of a release that folder does not have is sent to GitHub (olderReleases), and a
+// page of the gallery at its old address to its new one (movedGallery).
 func handler(releases fs.FS) http.Handler {
 	dist, err := fs.Sub(siteDist, "dist")
 	if err != nil {
 		panic(err)
 	}
-	return olderReleases(releases, warp.Serve(dist, http.HandlerFunc(demoAPI), warp.WithFiles("/", releases)))
+	return movedGallery(olderReleases(releases, warp.Serve(dist, http.HandlerFunc(demoAPI), warp.WithFiles("/", releases))))
+}
+
+// galleryPage is an address the components' gallery had before it moved
+// under Weft: /components, or /components/<slug>, a component's page. The
+// files beside them (/components/<slug>.json, parity.md, sizes.md) have a
+// dot in their name, are not pages, and stay where they are.
+var galleryPage = regexp.MustCompile(`^/components(/[a-z0-9-]+)?/?$`)
+
+// movedGallery sends a read of a page of the gallery at the address it had,
+// /components…, to the one it has, /weft/components…, for good, with its
+// query: released weft binaries, the skills and other sites name the old
+// one. Only a path of that shape is sent on, so the address it is sent to is
+// made of nothing else.
+func movedGallery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m := galleryPage.FindStringSubmatch(r.URL.Path)
+		if m == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		to := "/weft/components" + m[1]
+		if r.URL.RawQuery != "" {
+			to += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, to, http.StatusPermanentRedirect)
+	})
 }
 
 // releaseFile is the path of one file of one release: /releases/<version>/<file>,

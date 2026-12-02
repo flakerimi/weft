@@ -261,8 +261,8 @@ func TestFieldLabelsInChrome(t *testing.T) {
 	b.call(b.session, "Accessibility.enable", nil)
 	// First check the pages without scrolling to the bottom, and then with
 	// b.open (which scrolls to wake visible islands and lets idle ones start).
-	for _, path := range []string{"/", "/components", "/components/command-palette", "/components/date-range-picker",
-		"/components/input", "/components/pin-input", "/docs"} {
+	for _, path := range []string{"/", "/weft/components", "/weft/components/command-palette", "/weft/components/date-range-picker",
+		"/weft/components/input", "/weft/components/pin-input", "/docs"} {
 		b.doing, b.deadline = "loading "+srv.URL+path, time.Now().Add(pageTimeout)
 		b.events = nil
 		b.call(b.session, "Page.navigate", map[string]any{"url": srv.URL + path})
@@ -281,9 +281,9 @@ func TestFieldLabelsInChrome(t *testing.T) {
 		}
 	}
 	var checked []string
-	for _, path := range []string{"/", "/components", "/components/form-field", "/components/input", "/components/radio-group",
-		"/components/checkbox-group", "/components/slider", "/components/date-range-picker", "/components/input-time",
-		"/components/listbox", "/components/toggle-group"} {
+	for _, path := range []string{"/", "/weft/components", "/weft/components/form-field", "/weft/components/input", "/weft/components/radio-group",
+		"/weft/components/checkbox-group", "/weft/components/slider", "/weft/components/date-range-picker", "/weft/components/input-time",
+		"/weft/components/listbox", "/weft/components/toggle-group"} {
 		b.open(srv.URL + path)
 		for _, e := range b.events {
 			if e.Method == "Audits.issueAdded" {
@@ -354,7 +354,7 @@ func TestFieldLabelsInChrome(t *testing.T) {
 	t.Logf("named by their field's label in the accessibility tree:\n%s", strings.Join(checked, "\n"))
 
 	// A press on a field's <label> focuses its input.
-	b.open(srv.URL + "/components/input")
+	b.open(srv.URL + "/weft/components/input")
 	var marked bool
 	b.eval(`(() => {
 		const label = [...document.querySelectorAll('label.weft-form-field__label')].find((l) => l.control && l.control.tagName === 'INPUT' && l.getBoundingClientRect().width > 0)
@@ -363,12 +363,12 @@ func TestFieldLabelsInChrome(t *testing.T) {
 		return true
 	})()`, &marked)
 	if !marked {
-		t.Fatal("/components/input: no field <label> for an input to press")
+		t.Fatal("/weft/components/input: no field <label> for an input to press")
 	}
 	b.click(`[data-press]`)
 	var focused bool
 	b.eval(`document.activeElement === document.querySelector('[data-press]').control`, &focused)
 	if !focused {
-		t.Error("/components/input: a press on a field's <label> leaves its input unfocused")
+		t.Error("/weft/components/input: a press on a field's <label> leaves its input unfocused")
 	}
 }

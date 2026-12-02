@@ -1,7 +1,7 @@
 /** Whether the Weft repository is public, so the header links it: WEFT_REPO_PUBLIC=1 at build (vite.config.ts). */
 declare const __WEFT_REPO_PUBLIC__: boolean
 
-/** The gallery plugin's module for the /components pages (gallery/plugin.ts). */
+/** The gallery plugin's module for the /weft/components pages (gallery/plugin.ts). */
 declare module 'virtual:weft-gallery' {
   import type { Component } from 'vue'
   /** catalog/components.json as it is on disk. */

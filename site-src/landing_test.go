@@ -680,8 +680,8 @@ func TestLandingScreens(t *testing.T) {
 		}
 		caption := element(tile, `<figcaption`)
 		for _, name := range s.components {
-			if !strings.Contains(caption, `href="/components/`+slugOf(name)+`"`) {
-				t.Errorf("%s: the caption does not link %s to /components/%s", s.scene, name, slugOf(name))
+			if !strings.Contains(caption, `href="/weft/components/`+slugOf(name)+`"`) {
+				t.Errorf("%s: the caption does not link %s to /weft/components/%s", s.scene, name, slugOf(name))
 			}
 		}
 	}

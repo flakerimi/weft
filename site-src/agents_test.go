@@ -233,8 +233,9 @@ func TestLLMsTxt(t *testing.T) {
 	_, entries, _ := readCatalog(t)
 	components := links("Components")
 	for _, c := range entries {
-		page := site + "/components/" + slugOf(c.Name)
-		if note, ok := components[page]; !ok || note != c.Purpose+" ([JSON]("+page+".json))" {
+		// Its page is in the gallery, under Weft; its entry as JSON stays where agents have always fetched it.
+		page, entry := site+"/weft/components/"+slugOf(c.Name), site+"/components/"+slugOf(c.Name)+".json"
+		if note, ok := components[page]; !ok || note != c.Purpose+" ([JSON]("+entry+"))" {
 			t.Errorf("llms.txt: Components does not list %s with its purpose and its JSON", c.Name)
 		}
 	}

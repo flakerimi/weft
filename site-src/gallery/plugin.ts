@@ -1,4 +1,4 @@
-// The gallery's Vite plugin: the modules the /components pages are made
+// The gallery's Vite plugin: the modules the /weft/components pages are made
 // from, generated from catalog/components.json and the example files, so a
 // component added to @weft/ui appears in the gallery with no page code.
 //

@@ -262,7 +262,7 @@ func TestNotFoundPage(t *testing.T) {
 	if n := strings.Count(html, "<h1"); n != 1 || !strings.Contains(text(element(html, "<h1")), "Not found") {
 		t.Errorf("the not-found page has %d h1, want one saying Not found", n)
 	}
-	for _, href := range []string{`href="/"`, `href="/docs"`, `href="/components"`} {
+	for _, href := range []string{`href="/"`, `href="/docs"`, `href="/weft/components"`} {
 		if !strings.Contains(element(html, "<main"), href) {
 			t.Errorf("the not-found page's text does not link %s", href)
 		}
@@ -923,7 +923,7 @@ func TestSiteType(t *testing.T) {
 func TestPicturesAreMarked(t *testing.T) {
 	d := dist(t)
 	picture := regexp.MustCompile(`<[^>]*\bclass="(hero-frame|landing-tile__stage|gallery-thumb|gallery-canvas|gallery-preview)\b[^"]*"[^>]*>`)
-	for _, path := range []string{"/", "/components", "/components/button", "/components/tabs"} {
+	for _, path := range []string{"/", "/weft/components", "/weft/components/button", "/weft/components/tabs"} {
 		var html string
 		if path == "/" {
 			_, html = landing(t)

@@ -150,7 +150,7 @@ for (const s of scenes) {
             <Still class="landing-tile__stage" :scope="`s${i}`"><component :is="s.scene" /></Still>
             <figcaption>
               <strong>{{ s.title }}</strong>
-              <Link v-for="name in s.uses" :key="name" :to="`/components/${slugOf(name)}`">{{ name }}</Link>
+              <Link v-for="name in s.uses" :key="name" :to="`/weft/components/${slugOf(name)}`">{{ name }}</Link>
             </figcaption>
           </figure>
         </div>

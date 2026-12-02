@@ -2,6 +2,8 @@ package main
 
 import (
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -115,14 +117,14 @@ func TestSectionLandings(t *testing.T) {
 	if nav := element(home, `class="site-nav"`); !order.MatchString(nav) {
 		t.Errorf("/: the header is not Weft, Warp, Docs, For agents: %s", nav)
 	}
-	for _, path := range []string{"/weft", "/warp", "/docs", "/components", "/skills"} {
+	for _, path := range []string{"/weft", "/warp", "/docs", "/weft/components", "/skills"} {
 		nav := element(readPage(t, d, path), `class="site-nav"`)
 		if !order.MatchString(nav) {
 			t.Errorf("%s: the header is not Weft, Warp, Docs, For agents: %s", path, nav)
 		}
 	}
-	if nav := element(readPage(t, d, "/components"), `class="site-nav"`); !regexp.MustCompile(`<a[^>]*(href="/weft"[^>]*aria-current="true"|aria-current="true"[^>]*href="/weft")`).MatchString(nav) {
-		t.Errorf("/components: the header does not mark Weft, whose gallery it is: %s", nav)
+	if nav := element(readPage(t, d, "/weft/components"), `class="site-nav"`); !regexp.MustCompile(`<a[^>]*(href="/weft"[^>]*aria-current="true"|aria-current="true"[^>]*href="/weft")`).MatchString(nav) {
+		t.Errorf("/weft/components: the header does not mark Weft, whose gallery it is: %s", nav)
 	}
 
 	// The home page says the two halves by name, what each is, and leads to each.
@@ -160,5 +162,62 @@ func TestSectionLandingBudgets(t *testing.T) {
 	}
 	if seen != 2 {
 		t.Fatalf("the build has %d of /weft and /warp", seen)
+	}
+}
+
+// The gallery moved under Weft, to /weft/components. Every address it had
+// keeps answering: released weft binaries, the skills and other sites name
+// them. A page's old address is sent on for good, query kept; the files an
+// agent fetches (a component's JSON, the parity and sizes tables, the whole
+// catalogue) stay where they were, since a tool may not follow a redirect.
+func TestGalleryMovedUnderWeft(t *testing.T) {
+	srv := httptest.NewServer(siteHandler(t, stagedReleases(t)))
+	defer srv.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ask := func(method, path string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, nil)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	for path, want := range map[string]string{
+		"/components":                   "/weft/components",
+		"/components/":                  "/weft/components",
+		"/components/date-picker":       "/weft/components/date-picker",
+		"/components/date-picker/":      "/weft/components/date-picker",
+		"/components/button?theme=lisa": "/weft/components/button?theme=lisa",
+		"/components/no-such-component": "/weft/components/no-such-component",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			res := ask(method, path)
+			if res.StatusCode != http.StatusPermanentRedirect || res.Header.Get("Location") != want {
+				t.Errorf("%s %s: %d to %q, want 308 to %s", method, path, res.StatusCode, res.Header.Get("Location"), want)
+			}
+		}
+	}
+	// Where they lead is there; a component that never was is the site's 404.
+	for path, want := range map[string]int{"/weft/components": 200, "/weft/components/date-picker": 200, "/weft/components/no-such-component": 404} {
+		if res := ask(http.MethodGet, path); res.StatusCode != want {
+			t.Errorf("GET %s = %d, want %d", path, res.StatusCode, want)
+		}
+	}
+	// The files stay, served and not sent on.
+	for _, path := range []string{"/components/date-picker.json", "/components/parity.md", "/components/sizes.md", "/catalog.json"} {
+		if res := ask(http.MethodGet, path); res.StatusCode != 200 {
+			t.Errorf("GET %s = %d %s, want 200 where it always was", path, res.StatusCode, res.Header.Get("Location"))
+		}
+	}
+	// Nothing else is taken for the gallery: a path that only begins like it, and a write.
+	for _, path := range []string{"/componentsx", "/components/a/b", "/components/Date.Picker"} {
+		if res := ask(http.MethodGet, path); res.StatusCode != 404 {
+			t.Errorf("GET %s = %d %s, want 404", path, res.StatusCode, res.Header.Get("Location"))
+		}
+	}
+	if res := ask(http.MethodPost, "/components"); res.StatusCode == http.StatusPermanentRedirect {
+		t.Error("POST /components is sent on; only a read is")
 	}
 }

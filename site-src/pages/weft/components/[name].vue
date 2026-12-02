@@ -1,11 +1,11 @@
 <script lang="ts">
-import { components } from '../../gallery/catalog.ts'
+import { components } from '../../../gallery/catalog.ts'
 
 export const getPaths = async () => components.map((c) => ({ name: c.slug }))
 </script>
 
 <script setup vapor lang="ts">
-// A component's page, /components/<slug>, all from its catalogue entry and
+// A component's page, /weft/components/<slug>, all from its catalogue entry and
 // its example files: what it is for; the preview stage (an island, its
 // first example under a toolbar); that example's source; what adapts; its
 // props, slots and events; every other example, drawn by the server and
@@ -14,15 +14,15 @@ export const getPaths = async () => components.map((c) => ({ name: c.slug }))
 import { Breadcrumb, Island, Link, Page, WeftProvider, useHead, type BreadcrumbItem } from '@weft/ui'
 import { useFile } from 'virtual:weft/files'
 import '@weft/vite/code.css'
-import '../../styles/fonts.css'
-import '../../styles/shell.css'
-import '../../styles/gallery.css'
-import { componentBySlug } from '../../gallery/catalog.ts'
-import { groupLabel, inlineHTML, neighbours } from '../../gallery/model.ts'
-import CopyCommand from '../../components/CopyCommand.vue'
-import GalleryNav from '../../components/gallery/GalleryNav.vue'
-import SiteFooter from '../../components/SiteFooter.vue'
-import SiteHeader from '../../components/SiteHeader.vue'
+import '../../../styles/fonts.css'
+import '../../../styles/shell.css'
+import '../../../styles/gallery.css'
+import { componentBySlug } from '../../../gallery/catalog.ts'
+import { groupLabel, inlineHTML, neighbours } from '../../../gallery/model.ts'
+import CopyCommand from '../../../components/CopyCommand.vue'
+import GalleryNav from '../../../components/gallery/GalleryNav.vue'
+import SiteFooter from '../../../components/SiteFooter.vue'
+import SiteHeader from '../../../components/SiteHeader.vue'
 
 const props = defineProps<{ name: string }>()
 const c = componentBySlug(props.name)
@@ -32,7 +32,7 @@ const { prev, next } = neighbours(components, c.name)
 useHead({ title: `${c.name} — Weft components`, description: c.purpose.replace(/`/g, '') })
 useFile(`/components/${c.slug}.json`, c.json)
 
-const crumbs: BreadcrumbItem[] = [{ label: 'Components', to: '/components' }, { label: groupLabel(c.group) }, { label: c.name }]
+const crumbs: BreadcrumbItem[] = [{ label: 'Components', to: '/weft/components' }, { label: groupLabel(c.group) }, { label: c.name }]
 const axes = [
   { axis: 'Input', note: c.adapts.input, values: 'pointer, touch' },
   { axis: 'Surface', note: c.adapts.surface, values: 'app, landing' },

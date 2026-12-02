@@ -50,7 +50,7 @@ const parts = [
               {{ components.length }} Vue components that know when they’re under a finger or a mouse, and a page build that ships HTML first.
             </p>
             <div class="section-actions">
-              <Button to="/components" label="Browse the components" />
+              <Button to="/weft/components" label="Browse the components" />
               <Button to="/docs" label="Read the docs" variant="outline" tone="neutral" />
             </div>
             <p class="section-other">The other half is <Link to="/warp">Warp, the backend</Link>: the Go API these pages call.</p>
@@ -74,7 +74,7 @@ const parts = [
         </div>
         <ul class="section-list">
           <li v-for="g in groups" :key="g.group">
-            <Link :to="`/components#group-${g.group}`">{{ g.label }}</Link>
+            <Link :to="`/weft/components#group-${g.group}`">{{ g.label }}</Link>
             <span>{{ g.components.slice(0, 4).map((c) => c.name).join(', ') }}{{ g.components.length > 4 ? ' and more' : '' }}</span>
             <small>{{ g.components.length }} {{ g.components.length === 1 ? 'component' : 'components' }}</small>
           </li>
@@ -99,7 +99,7 @@ const parts = [
           variant="soft"
           title="See every component."
           description="The gallery draws each one live, in every theme, with the code beside it."
-          :actions="[{ label: 'Open the gallery', to: '/components' }, { label: 'Warp, the backend', to: '/warp' }]"
+          :actions="[{ label: 'Open the gallery', to: '/weft/components' }, { label: 'Warp, the backend', to: '/warp' }]"
         />
       </section>
     </main>

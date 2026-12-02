@@ -18,7 +18,7 @@ import '../styles/site.css'
 
 /** The site's sections, each by its front page. */
 type Section = 'weft' | 'warp' | 'docs' | 'components' | 'agents'
-const FRONT: Record<Section, string> = { weft: '/weft', warp: '/warp', docs: '/docs', components: '/components', agents: '/skills' }
+const FRONT: Record<Section, string> = { weft: '/weft', warp: '/warp', docs: '/docs', components: '/weft/components', agents: '/skills' }
 /** The gallery is Weft's: a page of it marks Weft, as a page of its own section. */
 const sectionOf = (s?: Section) => (s === 'components' ? 'weft' : s)
 
