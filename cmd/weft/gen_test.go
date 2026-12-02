@@ -873,9 +873,14 @@ func withoutClient(t *testing.T, app string) {
 	hello := "<script setup vapor lang=\"ts\">\nimport { onMounted, ref } from 'vue'\n\nconst message = ref('Loading')\n\nonMounted(async () => {\n  message.value = ((await (await fetch('/api/hello')).json()) as { message: string }).message\n})\n</script>\n\n<template>\n  <Badge :label=\"message\" />\n</template>\n"
 	if err := os.WriteFile(filepath.Join(app, "web", "components", "Hello.vue"), []byte(hello), 0o644); err != nil {
 		t.Fatal(err)
-	} // The front page's island reads the login's settings through the client: without the login it draws nothing.
-	links := "<script setup vapor lang=\"ts\"></script>\n\n<template>\n  <span></span>\n</template>\n"
-	if err := os.WriteFile(filepath.Join(app, "web", "components", "AccountLinks.vue"), []byte(links), 0o644); err != nil {
+	}
+	// The front page's Accounts section reads the login's settings through the
+	// client: without the login the page has only the island that asks /api/hello.
+	if err := os.Remove(filepath.Join(app, "web", "components", "AccountLinks.vue")); err != nil {
+		t.Fatal(err)
+	}
+	index := "<script setup vapor lang=\"ts\">\nimport { useHead } from '@weft/ui'\nimport Hello from '../components/Hello.vue'\n\nuseHead({ title: 'Welcome', description: 'A Weft app: Go and Vue in one binary.' })\n</script>\n\n<template>\n  <Page title=\"Welcome\">\n    <Section title=\"From the API\">\n      <Island when=\"load\" :component=\"Hello\" />\n    </Section>\n  </Page>\n</template>\n"
+	if err := os.WriteFile(filepath.Join(app, "web", "pages", "index.vue"), []byte(index), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
