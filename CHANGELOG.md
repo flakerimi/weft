@@ -35,6 +35,11 @@ From the owner's first hour with 1.0, item by item (`feedback.md`). Everything h
 - On a terminal each slow step of `create`, `build`, `gen`, `dev` and `upgrade` is named as it starts and timed when it ends (`✓ Building the Go to write the typed client (4.2s)`), and a step whose tool is quiet turns with the seconds passing, so the wait after pnpm's `Done in 2.5s` no longer looks stuck.
 - Colour, on a terminal: `weft <command>:` in red before what went wrong, `Created` and `Built` in green, the next command and addresses in cyan. `NO_COLOR` (set to anything) or `TERM=dumb` turns colour and the turning mark off, and leaves each step as two plain lines. Steps are written to standard error and only when it is a terminal, so `weft build | cat` at a terminal shows them and hands the pipe what 1.0.1 did; standard output never has a step line added, and a stream that is not a terminal (a pipe, a file, CI) never an escape code. The colour that goes is Weft's own: a tool it runs decides for itself.
 
+**The site names the two halves.** weft.base.al, not the `weft` command:
+
+- `/weft` is a landing for the frontend and `/warp` one for the backend, each with the home page's hero and its own picture in the weave's place; `/docs` opens on a front that groups every page under Start, Weft, Warp and Reference. The header is Weft, Warp, Docs, For agents, and the home page says which half is which.
+- The components' gallery is at `/weft/components`. `/components` and `/components/<slug>` are sent on to it (308); `/components/<slug>.json`, `parity.md`, `sizes.md` and `/catalog.json` are where they were.
+
 ## 1.0.1
 
 - `ContextMenu`: after a long press on touch opens it, focus stays in the menu when the finger lifts. The `mousedown` a browser sends after a touch moved it to the page.
