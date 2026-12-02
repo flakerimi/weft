@@ -1,0 +1,150 @@
+package orders_test
+
+import (
+	"math"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/flakerimi/weft/warp/auth/authtest"
+	"github.com/flakerimi/weft/warp/data"
+	"github.com/flakerimi/weft/warp/warptest"
+
+	"[[.Module]]/app"
+	"[[.Module]]/app/orders"
+
+	_ "modernc.org/sqlite"
+)
+
+// start starts the app's modules over a database file of the test's own.
+func start(t *testing.T) *warptest.Client {
+	t.Helper()
+	return warptest.New(t, map[string]string{
+		"DB_DRIVER":        "sqlite",
+		"DB_URL":           "file:" + filepath.Join(t.TempDir(), "data", "test.db"),
+		"AUTH_SECRET":      "a secret for tests that is long enough to sign",
+		"AUTH_OWNER_EMAIL": "owner@example.com",
+	}, app.Modules()...)
+}
+
+// idsOf lists the ids of a page of orders, in order.
+func idsOf(l data.List[orders.Order]) []int64 {
+	out := []int64{}
+	for _, v := range l.Items {
+		out = append(out, v.ID)
+	}
+	return out
+}
+
+// idOf is the order's id as a path segment.
+func idOf(v orders.Order) string { return strconv.FormatInt(v.ID, 10) }
+
+// The story over HTTP, as weft scaffold wrote it: the owner signs in and
+// makes two orders, lists them sorted, searched and filtered, changes one
+// field of one and deletes the other; with no session every route is refused.
+func TestStory(t *testing.T) {
+	c := start(t)
+	authtest.Owner(t, c)
+
+	var first, second orders.Order
+	c.Post("/api/orders", map[string]any{"customer": "alpha", "total": 1, "status": "pending", "placed": "2026-01-02T00:00:00Z"}).Want(http.StatusCreated).JSON(&first)
+	c.Post("/api/orders", map[string]any{"customer": "bravo", "total": 2, "status": "paid", "placed": "2026-01-03T00:00:00Z"}).Want(http.StatusCreated).JSON(&second)
+	if first.ID == 0 || second.ID == 0 || first.ID == second.ID || first.CreatedAt.IsZero() {
+		t.Fatalf("POST answered %+v and %+v", first, second)
+	}
+
+	for _, tc := range []struct {
+		query string
+		want  []int64
+	}{
+		{"?sort=id", []int64{first.ID, second.ID}},
+		{"?sort=-id", []int64{second.ID, first.ID}},
+		{"?q=bravo&sort=id", []int64{second.ID}},
+		{"?filter%5Bstatus%5D=paid&sort=id", []int64{second.ID}},
+	} {
+		var l data.List[orders.Order]
+		c.Get("/api/orders" + tc.query).Want(http.StatusOK).JSON(&l)
+		if got := idsOf(l); !slices.Equal(got, tc.want) || l.Total != len(tc.want) {
+			t.Errorf("GET /api/orders%s = %v of %d, want %v", tc.query, got, l.Total, tc.want)
+		}
+	}
+
+	// Only customer changes.
+	var changed orders.Order
+	c.Patch("/api/orders/"+idOf(first), map[string]any{"customer": "charlie"}).Want(http.StatusOK).JSON(&changed)
+	if changed.Customer != "charlie" || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {
+		t.Errorf("PATCH customer answered %+v", changed)
+	}
+	var shown orders.Order
+	c.Get("/api/orders/" + idOf(first)).Want(http.StatusOK).JSON(&shown)
+	if shown.Customer != "charlie" {
+		t.Errorf("GET after the PATCH = %+v", shown)
+	}
+
+	c.Delete("/api/orders/" + idOf(second)).Want(http.StatusNoContent)
+	c.Get("/api/orders/" + idOf(second)).Want(http.StatusNotFound)
+	var left data.List[orders.Order]
+	c.Get("/api/orders").Want(http.StatusOK).JSON(&left)
+	if got := idsOf(left); !slices.Equal(got, []int64{first.ID}) {
+		t.Errorf("after the DELETE the list is %v, want only %d", got, first.ID)
+	}
+
+	// No session: every route is refused.
+	anon := c.Fork()
+	for name, r := range map[string]*warptest.Response{
+		"list":   anon.Get("/api/orders"),
+		"show":   anon.Get("/api/orders/" + idOf(first)),
+		"create": anon.Post("/api/orders", map[string]any{"customer": "bravo", "total": 2, "status": "paid", "placed": "2026-01-03T00:00:00Z"}),
+		"update": anon.Patch("/api/orders/"+idOf(first), map[string]any{"customer": "alpha"}),
+		"remove": anon.Delete("/api/orders/" + idOf(first)),
+	} {
+		if e := r.Want(http.StatusUnauthorized).Error(); e.Code != "unauthorized" {
+			t.Errorf("%s without a session: %+v", name, e)
+		}
+	}
+}
+
+// GET /api/orders/stats adds the orders up for the dashboard: all of them
+// counted, their totals by status, and by day over the last 14 days, in
+// which an older order is not; with no session it is refused.
+func TestStats(t *testing.T) {
+	c := start(t)
+	authtest.Owner(t, c)
+	day := func(ago int) string {
+		return time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -ago).Format(time.RFC3339)
+	}
+	for _, o := range []map[string]any{
+		{"customer": "alpha", "total": 10.5, "status": "pending", "placed": day(0)},
+		{"customer": "bravo", "total": 20, "status": "paid", "placed": day(3)},
+		{"customer": "charlie", "total": 30, "status": "paid", "placed": day(3)},
+		{"customer": "delta", "total": 40, "status": "shipped", "placed": day(40)},
+	} {
+		c.Post("/api/orders", o).Want(http.StatusCreated)
+	}
+	var s orders.Stats
+	c.Get("/api/orders/stats").Want(http.StatusOK).JSON(&s)
+	if s.Orders != 4 || math.Abs(s.Revenue-100.5) > 1e-9 || s.Open != 1 {
+		t.Errorf("stats = %d orders, %v revenue, %d open, want 4, 100.5 and 1", s.Orders, s.Revenue, s.Open)
+	}
+	want := []orders.StatusTotal{{Status: "pending", Orders: 1, Revenue: 10.5}, {Status: "paid", Orders: 2, Revenue: 50}, {Status: "shipped", Orders: 1, Revenue: 40}}
+	if !slices.Equal(s.ByStatus, want) {
+		t.Errorf("by status = %+v, want %+v", s.ByStatus, want)
+	}
+	if len(s.ByDay) != 14 {
+		t.Fatalf("by day has %d days, want 14", len(s.ByDay))
+	}
+	var n int
+	var sum float64
+	for _, d := range s.ByDay {
+		n, sum = n+d.Orders, sum+d.Revenue
+	}
+	if last := s.ByDay[13]; n != 3 || math.Abs(sum-60.5) > 1e-9 || last.Day != day(0)[:10] || s.ByDay[10].Orders != 2 {
+		t.Errorf("by day = %+v, want 3 orders and 60.5 in all, two of them three days ago, the last day today", s.ByDay)
+	}
+	if e := c.Fork().Get("/api/orders/stats").Want(http.StatusUnauthorized).Error(); e.Code != "unauthorized" {
+		t.Errorf("stats without a session: %+v", e)
+	}
+}

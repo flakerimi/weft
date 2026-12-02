@@ -7,10 +7,15 @@ useHead({ title: 'Sign up', description: 'Ask for a link that finishes signing u
 
 <template>
   <div data-weft-surface="app">
-    <Page title="Sign up" description="Ask for a link that finishes signing up.">
-      <Section>
-        <Island when="load" :component="RegisterForm" />
-      </Section>
-    </Page>
+    <!-- A form is easier to read in a narrow column than across the page. -->
+    <Container style="--weft-page-max: 30rem">
+      <Page title="Sign up" description="Ask for a link that finishes signing up.">
+        <Section>
+          <Card>
+            <Island when="load" :component="RegisterForm" />
+          </Card>
+        </Section>
+      </Page>
+    </Container>
   </div>
 </template>

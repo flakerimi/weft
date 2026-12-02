@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/mail"
 	"os"
 	"os/exec"
 	"path"
@@ -30,19 +32,86 @@ type templateData struct {
 	Name, Module, Version, Theme string
 	LocalGo                      bool
 	AuthSecret                   string
+	// OwnerEmail is AUTH_OWNER_EMAIL; OwnerPassword, when not empty, is
+	// AUTH_OWNER_PASSWORD, made for this app.
+	OwnerEmail, OwnerPassword string
+	// Template is the template's name, as --template takes it.
+	Template string
 }
 
 // reserved are names an app may not take: its binary, named like the app,
 // would be written into a folder of the app or of its build.
 var reserved = map[string]bool{"web": true, "api": true, "app": true, "node_modules": true, "dist": true}
 
+// appTemplate is a starting point weft create writes: the default app, or
+// the default with the folders of layers written over it, in order (each a
+// folder of the bundle's templates/, with a REMOVE file of what it takes out).
+type appTemplate struct {
+	name, summary string
+	layers        []string
+	// login says whether the app has the login, and so an owner to set up.
+	login bool
+}
+
+// appTemplates are the templates, in the order the help lists them.
+var appTemplates = []appTemplate{
+	{"app", "the default: a Go API, SQLite, the login with its pages, and a hello route", nil, true},
+	{"blank", "pages and a Go API, with no database and no login", []string{"blank"}, false},
+	{"landing", "a marketing site from Weft's landing blocks, with no database and no login", []string{"blank", "landing"}, false},
+	{"docs", "a documentation site written in Markdown, with no database and no login", []string{"blank", "docs"}, false},
+	{"dashboard", "the default with a resource, a live table and charts", []string{"dashboard"}, true},
+	{"saas", "a landing page with pricing, open sign-up, and an area for signed-in accounts", []string{"saas"}, true},
+}
+
+const createUsage = "usage is weft create <name> [--template app|blank|landing|docs|dashboard|saas] [--theme neutral|lisa|weft|synthwave|editor|sandstorm] [--module <path>] [--owner <email>|link] [--no-install]."
+
+// createHelp is what weft create says of itself, to --help and to no name.
+func createHelp(w io.Writer) {
+	b := func(s string) string { return paint(w, bold, s) }
+	fmt.Fprintf(w, "%s\n\n", b("weft create <name> [flags]"))
+	fmt.Fprintln(w, "Makes a Weft app in a new folder named <name>: Go serves the API and the\npages, in one binary. The name is a lowercase letter, then lowercase letters,\ndigits and hyphens; it is the binary's name too.")
+	fmt.Fprintf(w, "\n%s (--template <name>, or the flag of its name)\n", b("Templates"))
+	for _, t := range appTemplates {
+		fmt.Fprintf(w, "  %s %s\n", paint(w, cyan, fmt.Sprintf("--%-10s", t.name)), t.summary)
+	}
+	fmt.Fprintf(w, "\n%s\n", b("Flags"))
+	for _, f := range [][2]string{
+		{"--template <name>", "the template: app (the default), blank, landing, docs, dashboard or saas"},
+		{"--theme <name>", "neutral (the default), lisa, weft, synthwave, editor or sandstorm"},
+		{"--module <path>", "the Go module path in go.mod; the default is the name"},
+		{"--owner <email>|link", "the owner, in a template with the login: that address, with a password"},
+		{"", "made for this app and said at the end; or link, a link weft dev logs"},
+		{"", "that sets the owner up. Without it, asked on a terminal."},
+		{"--no-install", "skip pnpm install, go mod download and weft gen, which weft dev or"},
+		{"", "weft build runs later"},
+	} {
+		fmt.Fprintf(w, "  %s %s\n", paint(w, cyan, fmt.Sprintf("%-21s", f[0])), f[1])
+	}
+	fmt.Fprintf(w, "\n%s\n  weft create myapp\n  weft create shop --dashboard --theme weft\n  weft create site --landing --no-install\n", b("Examples"))
+}
+
 func createCmd(args []string, stdout, stderr io.Writer) int {
-	const usage = "usage is weft create <name> [--module <path>] [--theme neutral|lisa|weft|synthwave|editor|sandstorm] [--no-install]."
+	const usage = createUsage
 	fl := flag.NewFlagSet("create", flag.ContinueOnError)
 	fl.SetOutput(io.Discard)
 	module := fl.String("module", "", "the Go module path")
 	theme := fl.String("theme", "neutral", "neutral, lisa, weft, synthwave, editor or sandstorm")
 	noInstall := fl.Bool("no-install", false, "do not run pnpm install or go mod download")
+	ownerFlag := fl.String("owner", "", "the owner's email address, or link")
+	templateFlag := fl.String("template", "", "app, blank, landing, docs, dashboard or saas")
+	short := map[string]*bool{}
+	for _, t := range appTemplates {
+		short[t.name] = fl.Bool(t.name, false, "the "+t.name+" template")
+	}
+	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "-help" {
+			createHelp(stdout)
+			return 0
+		}
+		if a == "--" {
+			break
+		}
+	}
 	var names []string
 	for {
 		if code, done := flagsFailed(fl.Parse(args), "create", usage, stdout, stderr); done {
@@ -54,9 +123,43 @@ func createCmd(args []string, stdout, stderr io.Writer) int {
 		names = append(names, fl.Arg(0))
 		args = fl.Args()[1:]
 	}
+	if len(names) == 0 {
+		// Asked with nothing: the command says what it does and takes.
+		fmt.Fprintln(stderr, "weft create: give the app a name, as in weft create myapp.")
+		fmt.Fprintln(stderr)
+		createHelp(stderr)
+		return 2
+	}
 	if len(names) != 1 {
 		fmt.Fprintln(stderr, "weft create: give exactly one name; "+usage)
 		return 2
+	}
+	// The template: --template <name>, or the flag of its name; one at most.
+	chosen := []string{}
+	if *templateFlag != "" {
+		chosen = append(chosen, *templateFlag)
+	}
+	for _, t := range appTemplates {
+		if *short[t.name] && (*templateFlag != t.name) {
+			chosen = append(chosen, t.name)
+		}
+	}
+	if len(chosen) > 1 {
+		fmt.Fprintf(stderr, "weft create: %s are %d templates; give one.\n", strings.Join(chosen, " and "), len(chosen))
+		return 2
+	}
+	tmpl := appTemplates[0]
+	if len(chosen) == 1 {
+		found := false
+		for _, t := range appTemplates {
+			if t.name == chosen[0] {
+				tmpl, found = t, true
+			}
+		}
+		if !found {
+			fmt.Fprintf(stderr, "weft create: %q is not a template; use app, blank, landing, docs, dashboard or saas.\n", chosen[0])
+			return 2
+		}
 	}
 	name := names[0]
 	if !nameRe.MatchString(name) {
@@ -78,6 +181,11 @@ func createCmd(args []string, stdout, stderr io.Writer) int {
 	case "neutral", "lisa", "weft", "synthwave", "editor", "sandstorm":
 	default:
 		fmt.Fprintf(stderr, "weft create: %q is not a theme; use neutral, lisa, weft, synthwave, editor or sandstorm.\n", *theme)
+		return 2
+	}
+
+	if *ownerFlag != "" && *ownerFlag != "link" && !isAddress(*ownerFlag) {
+		fmt.Fprintf(stderr, "weft create: --owner is %q; give the owner's email address, who gets a password made for this app, or link, for the setup link weft dev logs.\n", *ownerFlag)
 		return 2
 	}
 
@@ -106,8 +214,27 @@ func createCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "weft create: cannot make a random AUTH_SECRET (%v); run the command again.\n", err)
 		return 1
 	}
-	data := templateData{Name: name, Module: *module, Version: weft.Version, Theme: *theme, LocalGo: localModule(weft.Version), AuthSecret: secret}
-	if err := writeTemplate(bundle, name, data); err != nil {
+	// How the owner signs in, where the template has the login: said by
+	// --owner, or asked on a terminal.
+	who := owner{}
+	switch {
+	case !tmpl.login:
+	case *ownerFlag == "link":
+	case *ownerFlag != "":
+		who = owner{email: *ownerFlag, password: newPassword(), shown: onTerminal(stdout)}
+	default:
+		if in := ownerInput(); in != nil {
+			who = askOwner(name, in, stdout)
+		}
+	}
+	data := templateData{Template: tmpl.name, Name: name, Module: *module, Version: weft.Version, Theme: *theme, LocalGo: localModule(weft.Version), AuthSecret: secret, OwnerEmail: who.address(), OwnerPassword: who.password}
+	err = writeTemplate(bundle, "template", name, data)
+	for _, layer := range tmpl.layers {
+		if err == nil {
+			err = writeLayer(bundle, layer, name, data)
+		}
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "weft create: cannot write %s (%v); fix that and run the command again.\n", name, err)
 		return 1
 	}
@@ -125,12 +252,16 @@ func createCmd(args []string, stdout, stderr io.Writer) int {
 	if !*noInstall {
 		cmd := exec.Command("pnpm", "install")
 		cmd.Dir = name
-		cmd.Stdout, cmd.Stderr = stdout, stderr
-		if err := cmd.Run(); err != nil {
+		if err := step(stdout, stderr, "Installing the packages (pnpm install)", false, func(stdout, stderr io.Writer) error {
+			cmd.Stdout, cmd.Stderr = stdout, stderr
+			return cmd.Run()
+		}); err != nil {
 			fmt.Fprintf(stderr, "weft create: pnpm install did not finish; run pnpm install in %s to finish.\n", name)
 			return 1
 		}
-		if err := fetchModule(name, stdout, stderr); err != nil {
+		if err := step(stdout, stderr, "Fetching Warp, the Go module, from GitHub", true, func(stdout, stderr io.Writer) error {
+			return fetchModule(name, stdout, stderr)
+		}); err != nil {
 			// weft create again would be refused, the folder being there:
 			// weft dev or weft build in it fetches the module again.
 			var fe *fetchError
@@ -145,9 +276,11 @@ func createCmd(args []string, stdout, stderr io.Writer) int {
 		// out of reach is said here, not by the build weft gen runs.
 		dl := exec.Command("go", "mod", "download")
 		dl.Dir, dl.Env = name, hostBuildEnv(os.Environ())
-		dl.Stdout, dl.Stderr = stdout, stderr
-		if err := dl.Run(); err != nil {
-			fmt.Fprint(stdout, ownerLine(name))
+		if err := step(stdout, stderr, "Downloading the Go modules (go mod download)", true, func(stdout, stderr io.Writer) error {
+			dl.Stdout, dl.Stderr = stdout, stderr
+			return dl.Run()
+		}); err != nil {
+			fmt.Fprint(stdout, tmpl.ownerLines(name, who))
 			fmt.Fprintf(stderr, "weft create: Go could not download the modules %s/go.mod requires, such as the SQLite driver (see its output above), so %s is made but does not build yet; check the network or GOPROXY, then run cd %s && weft gen.\n", name, name, name)
 			return 1
 		}
@@ -160,30 +293,66 @@ func createCmd(args []string, stdout, stderr io.Writer) int {
 		// Its paths are absolute, as the Go build runs in the app's folder.
 		abs, err := filepath.Abs(name)
 		if err == nil {
-			_, err = genTypes(context.Background(), "create", abs, stderr)
+			err = step(stdout, stderr, "Building the Go to write the typed client (weft gen)", true, func(_, stderr io.Writer) error {
+				_, err := genTypes(context.Background(), "create", abs, stderr)
+				return err
+			})
 		}
 		if err != nil {
-			fmt.Fprint(stdout, ownerLine(name))
+			fmt.Fprint(stdout, tmpl.ownerLines(name, who))
 			fmt.Fprintf(stderr, "weft create: weft gen did not write %s in %s (see the output above); once that is fixed, run cd %s && weft gen.\n", filepath.ToSlash(apiTypes), name, name)
 			return 1
 		}
 	}
-	fmt.Fprint(stdout, ownerLine(name))
-	fmt.Fprintf(stdout, "Created %s. Next: cd %s && weft dev\n", name, name)
+	fmt.Fprintf(stdout, "%s %s.\n%s  Next: %s\n", paint(stdout, green, "Created"), paint(stdout, bold, name), tmpl.ownerLines(name, who), paint(stdout, cyan, "cd "+name+" && weft dev"))
 	return 0
+}
+
+// ownerLines says how the owner signs in, in a template that has the login.
+func (t appTemplate) ownerLines(app string, o owner) string {
+	if !t.login {
+		return ""
+	}
+	return ownerLines(app, o)
 }
 
 // writeTemplate writes the bundle's template/ folder into dir. A file ending
 // .tmpl is rendered with the delimiters [[ and ]] (Vue uses {{ }}) and loses
 // the suffix; gitignore.tmpl, env.tmpl and env.sample.tmpl become .gitignore,
 // .env and .env.sample.
-func writeTemplate(bundle fs.FS, dir string, data templateData) error {
-	src, err := fs.Sub(bundle, "template")
+// writeLayer writes a template's layer over the app in dir: the paths its
+// REMOVE file lists are taken out (a path a line, of a file or a folder of
+// the app, # for a comment), then its files are written as writeTemplate
+// writes them, over what is there.
+func writeLayer(bundle fs.FS, layer, dir string, data templateData) error {
+	folder := "templates/" + layer
+	list, err := fs.ReadFile(bundle, folder+"/REMOVE")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for line := range strings.SplitSeq(string(list), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		// Inside the app, by its own name: a path that leaves it is the layer's mistake.
+		if !fs.ValidPath(line) || line == "." {
+			return fmt.Errorf("%s/REMOVE names %q, which is not a path inside the app", folder, line)
+		}
+		if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(line))); err != nil {
+			return err
+		}
+	}
+	return writeTemplate(bundle, folder, dir, data)
+}
+
+func writeTemplate(bundle fs.FS, folder, dir string, data templateData) error {
+	src, err := fs.Sub(bundle, folder)
 	if err != nil {
 		return err
 	}
 	if _, err := fs.Stat(src, "."); err != nil {
-		return fmt.Errorf("the bundle has no template folder: %w", err)
+		return fmt.Errorf("the bundle has no %s folder: %w", folder, err)
 	}
 	return fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -193,6 +362,10 @@ func writeTemplate(bundle fs.FS, dir string, data templateData) error {
 		// A folder is made when a file is written into it, so a folder with
 		// no file is not written: an embedded bundle has none either.
 		if d.IsDir() {
+			return nil
+		}
+		// A layer's list of what it takes out is not a file of the app.
+		if p == "REMOVE" {
 			return nil
 		}
 		content, err := fs.ReadFile(src, p)
@@ -245,9 +418,132 @@ func writeUnbuilt(dir string) error {
 	return os.WriteFile(filepath.Join(d, ".weft-build"), []byte(unbuiltMarker), 0o644)
 }
 
-// ownerLine is what weft create says of AUTH_OWNER_EMAIL in the app's .env.
-func ownerLine(app string) string {
-	return "Set AUTH_OWNER_EMAIL in " + filepath.Join(app, ".env") + " to the owner's email address; it is owner@example.com until you do.\n"
+// owner is how an app's owner, its first account, signs in: with a password
+// made for this app, which .env gives the app at its first start, or, with
+// none, by the setup link the app logs. The password is said only to a
+// person at a terminal (shown); a script's output, which may be kept, is
+// told where it is.
+type owner struct {
+	email, password string
+	shown           bool
+}
+
+// placeholder is AUTH_OWNER_EMAIL until the owner's own address is written.
+const placeholder = "owner@example.com"
+
+// address is AUTH_OWNER_EMAIL: the owner's own, or the placeholder.
+func (o owner) address() string {
+	if o.email == "" {
+		return placeholder
+	}
+	return o.email
+}
+
+// ownerLines says, after an app is made, how its owner signs in.
+func ownerLines(app string, o owner) string {
+	env := filepath.Join(app, ".env")
+	if o.password == "" {
+		return "  The owner: weft dev logs \"Set up the owner at …\" with a link at its first start; open it to choose the password. The owner's address is " + o.address() + " (AUTH_OWNER_EMAIL in " + env + ").\n"
+	}
+	if !o.shown {
+		return "  Sign in at /login as " + o.email + " with the password made for this app, which is AUTH_OWNER_PASSWORD in " + env + "; change it at /account.\n"
+	}
+	return "  Sign in at /login as " + o.email + " with the password " + o.password + " (made for this app and kept as AUTH_OWNER_PASSWORD in " + env + "; change it at /account).\n"
+}
+
+// onTerminal reports whether w is a terminal, where a person reads what is
+// written and nothing keeps it.
+func onTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && isTerminal(f)
+}
+
+// newPassword is a password for one app's owner: 80 bits from crypto/rand,
+// as four groups of four letters and digits that are easy to read and type.
+// No app is given one another app has, so none is known ahead of time.
+func newPassword() string {
+	t := strings.ToLower(rand.Text()) // 26 characters of base32, never fewer
+	return t[0:4] + "-" + t[4:8] + "-" + t[8:12] + "-" + t[12:16]
+}
+
+// isAddress reports whether s is an email address and nothing more.
+func isAddress(s string) bool {
+	a, err := mail.ParseAddress(s)
+	return err == nil && a.Address == s
+}
+
+// gitEmail is the address git has for the person at the keyboard, or "";
+// a test puts its own in its place.
+var gitEmail = func() string {
+	out, err := exec.Command("git", "config", "--get", "user.email").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// createInput is what weft create's question is answered from in a test; nil
+// means the terminal, when the command runs on one.
+var createInput io.Reader
+
+// ownerInput is where the owner question is answered from, or nil when there
+// is no one to ask: a script, a pipe, a test that gave no answers.
+func ownerInput() io.Reader {
+	if createInput != nil {
+		return createInput
+	}
+	if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+		return os.Stdin
+	}
+	return nil
+}
+
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// askOwner asks whose the app's owner account is, and answers it with a
+// password made for the app: the address git has for the person (or the
+// placeholder, without one), another they write, or neither, which is the
+// setup link. The end of the input is the link too. No password is typed
+// here, where it would be shown.
+func askOwner(app string, in io.Reader, out io.Writer) owner {
+	r := bufio.NewReader(in)
+	// A line, trimmed, and whether there was one to read.
+	line := func() (string, bool) {
+		s, err := r.ReadString('\n')
+		return strings.TrimSpace(s), err == nil || s != ""
+	}
+	first, shown := gitEmail(), ""
+	if isAddress(first) {
+		shown = first
+	} else {
+		first, shown = placeholder, placeholder+", a placeholder to change in "+filepath.Join(app, ".env")
+	}
+	fmt.Fprintf(out, "The owner of %s is its first account, and signs in with a password made for this app. Whose is it?\n  1. %s (Enter)\n  2. another address\n  3. decide later: weft dev logs a link that sets the owner up\n", app, shown)
+	for {
+		fmt.Fprint(out, "Choose 1, 2 or 3: ")
+		choice, ok := line()
+		switch {
+		case !ok || choice == "3":
+			return owner{}
+		case choice == "" || choice == "1":
+			return owner{email: first, password: newPassword(), shown: true}
+		case choice == "2":
+			for {
+				fmt.Fprint(out, "The owner's email address: ")
+				s, ok := line()
+				if !ok {
+					return owner{}
+				}
+				if isAddress(s) {
+					return owner{email: s, password: newPassword(), shown: true}
+				}
+				fmt.Fprint(out, "That is not an email address; write one such as you@example.com.\n")
+			}
+		}
+	}
 }
 
 // newSecret is a fresh AUTH_SECRET: 48 bytes from crypto/rand in base64url

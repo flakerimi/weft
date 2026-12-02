@@ -7,10 +7,15 @@ useHead({ title: 'Sign in', description: 'Sign in to the app.' })
 
 <template>
   <div data-weft-surface="app">
-    <Page title="Sign in">
-      <Section>
-        <Island when="load" :component="LoginForm" />
-      </Section>
-    </Page>
+    <!-- A form is easier to read in a narrow column than across the page. -->
+    <Container style="--weft-page-max: 30rem">
+      <Page title="Sign in">
+        <Section>
+          <Card>
+            <Island when="load" :component="LoginForm" />
+          </Card>
+        </Section>
+      </Page>
+    </Container>
   </div>
 </template>

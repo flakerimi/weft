@@ -2,7 +2,8 @@
 // An island: signs a user in with api.auth.login, then goes to the page that
 // sent the visitor here (?next=), when that is a path on this site, or to the
 // front page. It links to /forgot, and to /register when the app takes
-// sign-ups (AUTH_REGISTRATION=open).
+// sign-ups (AUTH_REGISTRATION=open). While the app has no user it says so,
+// and where the link that sets the owner up is: no password works until then.
 import { onMounted, reactive, ref, useTemplateRef } from 'vue'
 import { nextPath, useSession, type FormApi } from '@weft/ui'
 import { api, schema, type LoginInput } from '../.weft-types/api.ts'
@@ -11,6 +12,7 @@ import { formProblem } from '../answers.ts'
 const state = reactive<LoginInput>({ email: '', password: '' })
 const problem = ref('')
 const signUps = ref(false)
+const noOwner = ref(false)
 const form = useTemplateRef<FormApi>('form')
 
 const next = () => nextPath(new URLSearchParams(location.search).get('next'), location.origin)
@@ -21,7 +23,9 @@ onMounted(async () => {
 })
 onMounted(async () => {
   try {
-    signUps.value = (await api.auth.settings()).registration === 'open'
+    const settings = await api.auth.settings()
+    signUps.value = settings.registration === 'open'
+    noOwner.value = settings.setup
   } catch {
     // Without the setting, no link to sign up: the form works as it is.
   }
@@ -44,6 +48,7 @@ async function signIn(values: LoginInput) {
 <template>
   <Form ref="form" :state="state" :schema="schema.LoginInput" @submit="signIn">
     <Stack :gap="4">
+      <Alert v-if="noOwner" tone="warning" title="No owner is set up yet." description="The app logged a link when it started, “Set up the owner at …”; under weft dev it is in that terminal. Open it to choose the owner's password, then sign in here." />
       <Alert v-if="problem" tone="danger" :title="problem" />
       <FormField label="Email" name="email">
         <Input v-model="state.email" type="email" autocomplete="username" />

@@ -9,6 +9,32 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+From the owner's first hour with 1.0, item by item (`feedback.md`). Everything here is an addition; what changed in a sentence a script may read is said where it changed.
+
+**A new app can be signed in to.** It could not, without finding a link in the log.
+
+- `weft create` asks, on a terminal, whose the owner account is (the address git has for you, another, or later by the setup link) and gives it a password made for this app alone: 80 random bits, written to `.env` as `AUTH_OWNER_PASSWORD` and said once in its last lines. `--owner <email>|link` answers it ahead; then, and wherever its output is not a terminal, the lines say where the password is and not what it is. Those lines replace `Set AUTH_OWNER_EMAIL in …`; a script that read that line must read the new ones. No password is shared between apps: the owner asked for a fixed `weft@base.al` / `weft123`, and Codex's review showed a new app listens on every interface, so a known password would be open to the network.
+- `warp/auth`: `AUTH_OWNER_PASSWORD` (8 to 200 characters) makes the owner at the first start, in place of the setup link.
+- `GET /api/auth/settings` answers two more fields: `setup`, true while no user exists, and `mail_logged`, true while mail is printed and not sent (`MAIL=log`; `mail.For(app).Logged()`). The template's `/login` and front page say that no owner is set up yet and where the link is, the front page offers Sign up where sign-ups are open, and `/register` and `/forgot` say that the link is in the app's log while mail is printed.
+- The template's and the shop's five sign-in pages are a card in a narrow column, not a form across the page; the front page's Sign in link has its focus ring round the words.
+
+**`weft create` has templates.** `--template app|blank|landing|docs|dashboard|saas`, or the flag of its name:
+
+- `--blank`: pages and a Go API, with no database and no login (`go.mod` requires only Weft).
+- `--landing`: a marketing site, one page of `Hero`, `FeatureGrid`, `Testimonials`, `Pricing`, `Faq` and `Cta` between a header and a footer.
+- `--docs`: a documentation site whose pages are the Markdown files of `web/content/docs/`, with the sidebar, "On this page" and the links before and after.
+- `--dashboard`: the default with an `orders` resource as `weft scaffold` writes one, `GET /api/orders/stats`, and a front page of `StatCard`, `BarChart` and `DonutChart` over a live `DataTable`, inside an `AppShell`; a button adds sample orders.
+- `--saas`: a landing page with pricing by month and year, open sign-up, and `/app`, the page behind the sign-in.
+- Each but `app` is a layer over the default, in `templates/<name>/`: a `REMOVE` list, then files written over it. `AGENTS.md` and `README.md` of the app say which template made it.
+
+**The CLI says what it is doing.**
+
+- `weft create` with no name, or `--help`, explains itself: what it makes, every template, every flag, examples. `weft create` alone used to answer one line, `give exactly one name; usage is …`; it now begins `weft create: give the app a name, as in weft create myapp.` (exit 2, as before), and `--help` prints the same text on standard output where it printed `Usage is …`.
+- On a terminal each slow step of `create`, `build`, `gen`, `dev` and `upgrade` is named as it starts and timed when it ends (`✓ Building the Go to write the typed client (4.2s)`), and a step whose tool is quiet turns with the seconds passing, so the wait after pnpm's `Done in 2.5s` no longer looks stuck.
+- Colour, on a terminal: `weft <command>:` in red before what went wrong, `Created` and `Built` in green, the next command and addresses in cyan. `NO_COLOR` (set to anything) or `TERM=dumb` turns colour and the turning mark off. Where output is not a terminal (a pipe, a file, CI, `--json`) nothing is added: not a step line, not an escape code.
+
 ## 1.0.1
 
 - `ContextMenu`: after a long press on touch opens it, focus stays in the menu when the finger lifts. The `mousedown` a browser sends after a touch moved it to the page.

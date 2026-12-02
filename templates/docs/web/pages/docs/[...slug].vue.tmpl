@@ -1,0 +1,72 @@
+<script lang="ts">
+import { contentPaths } from 'virtual:weft/content'
+
+export const getPaths = async () => contentPaths('docs')
+</script>
+
+<script setup vapor lang="ts">
+// A docs page: content/docs/<slug>.md, with the docs' sidebar in the order
+// of their `order`, the page's headings as "On this page", and links to the
+// pages before and after it. Everything is drawn at build time; the page
+// ships no script of its own.
+import { useHead, type NavItem } from '@weft/ui'
+import { useCollection, useContent } from 'virtual:weft/content'
+import '@weft/vite/code.css'
+import '../../styles/docs.css'
+import SiteHeader from '../../components/SiteHeader.vue'
+
+const props = defineProps<{ slug: string }>()
+const page = useContent('docs', props.slug)
+// A table scrolls inside a container of its own on a narrow screen.
+const html = page.html.replaceAll('<table>', '<div class="docs-table"><table>').replaceAll('</table>', '</table></div>')
+useHead({ title: `${page.frontmatter.title} — [[.Name]]`, description: page.frontmatter.description })
+
+/** The sidebar's groups: a folder of content/docs/ is one, named here or after the folder; a page at the top stands alone. */
+const SECTIONS: Record<string, string> = {
+  guides: 'Guides',
+}
+const sectionOf = (slug: string) => (slug.includes('/') ? slug.slice(0, slug.indexOf('/')) : '')
+const nameOf = (section: string) => SECTIONS[section] ?? section.charAt(0).toUpperCase() + section.slice(1).replaceAll('-', ' ')
+const groups: NavItem[][] = []
+let last: string | null = null
+for (const doc of useCollection('docs')) {
+  const section = sectionOf(doc.slug)
+  if (section !== last || !section) {
+    groups.push(section ? [{ type: 'label', label: nameOf(section) }] : [])
+    last = section
+  }
+  groups.at(-1)!.push({ label: doc.title, to: doc.path, active: doc.slug === page.slug })
+}
+</script>
+
+<template>
+  <div data-weft-surface="landing">
+    <SiteHeader :items="groups" />
+    <div class="docs">
+      <aside class="docs-nav">
+        <NavigationMenu :items="groups" orientation="vertical" label="Docs" />
+      </aside>
+      <Page>
+        <template #header>
+          <h1>{{ page.frontmatter.title }}</h1>
+          <p class="docs-lead">{{ page.frontmatter.description }}</p>
+        </template>
+        <div class="docs-body">
+          <nav v-if="page.toc.length" class="docs-toc" aria-labelledby="docs-toc-title">
+            <p id="docs-toc-title">On this page</p>
+            <ul>
+              <li v-for="entry in page.toc" :key="entry.id" :data-depth="entry.depth">
+                <Link :to="`#${entry.id}`">{{ entry.text }}</Link>
+              </li>
+            </ul>
+          </nav>
+          <article class="docs-prose" v-html="html" />
+          <nav v-if="page.prev || page.next" class="docs-pager" aria-label="Previous and next">
+            <Link v-if="page.prev" :to="page.prev.path" rel="prev"><span>Previous</span>{{ page.prev.title }}</Link>
+            <Link v-if="page.next" :to="page.next.path" rel="next"><span>Next</span>{{ page.next.title }}</Link>
+          </nav>
+        </div>
+      </Page>
+    </div>
+  </div>
+</template>

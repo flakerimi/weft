@@ -1,0 +1,93 @@
+<script setup vapor lang="ts">
+// The landing page: Weft's landing blocks, top to bottom, drawn on the
+// server. The words are placeholders: each block reads the list beside it
+// here, so change the lists, take a block out, or add one
+// (weft catalog --find landing).
+import { useHead, type ActionItem, type FaqItem, type FeatureItem, type PricingPlan, type TestimonialItem } from '@weft/ui'
+import SiteFooter from '../components/SiteFooter.vue'
+import SiteHeader from '../components/SiteHeader.vue'
+
+useHead({ title: '[[.Name]]', description: 'Say in one sentence what [[.Name]] does and who it is for.' })
+
+const actions: ActionItem[] = [
+  { label: 'Get started', to: '/#pricing' },
+  { label: 'See what it does', to: '/#features' },
+]
+
+const features: FeatureItem[] = [
+  { icon: 'zap', title: 'Fast from the first visit', description: 'Say the first thing people get: what is quicker, simpler or cheaper with you.' },
+  { icon: 'shield', title: 'Safe by default', description: 'Say what they no longer have to worry about.' },
+  { icon: 'users', title: 'Made for teams', description: 'Say who uses it together, and how it fits the way they work.' },
+  { icon: 'chart-line', title: 'Numbers you can act on', description: 'Say what they can see or measure that they could not before.' },
+  { icon: 'plug', title: 'Works with what you have', description: 'Name the tools it connects to.' },
+  { icon: 'life-buoy', title: 'Help when you need it', description: 'Say how people reach you, and how soon you answer.' },
+]
+
+const quotes: TestimonialItem[] = [
+  { quote: 'Put a customer’s own words here: what changed for them.', author: 'Avery Quinn', role: 'Operations, Northline' },
+  { quote: 'A second voice, from a different kind of customer.', author: 'Sam Okafor', role: 'Founder, Brightside' },
+  { quote: 'A short one works well beside two longer ones.', author: 'Mira Castell', role: 'Engineer, Lumen' },
+]
+
+const plans: PricingPlan[] = [
+  {
+    title: 'Starter',
+    description: 'For trying it out.',
+    price: 'Free',
+    features: ['One project', 'Community help'],
+    action: { label: 'Start free', to: '/#top' },
+  },
+  {
+    title: 'Team',
+    description: 'For a team that ships.',
+    price: '$29',
+    period: '/ month',
+    badge: 'Most popular',
+    highlight: true,
+    features: ['Unlimited projects', 'Five seats', 'Email help within a day'],
+    action: { label: 'Choose Team', to: '/#top' },
+  },
+  {
+    title: 'Business',
+    description: 'For a company.',
+    price: '$99',
+    period: '/ month',
+    features: ['Everything in Team', 'Unlimited seats', 'A person to call'],
+    action: { label: 'Talk to us', to: '/#top' },
+  },
+]
+
+const questions: FaqItem[] = [
+  { label: 'Can I try it before I pay?', content: 'Answer the question people ask most before they sign up.' },
+  { label: 'What happens to my data if I leave?', content: 'Answer plainly; this is where trust is won.' },
+  { label: 'Do you offer discounts?', content: 'Say for whom, and how to ask.' },
+]
+</script>
+
+<template>
+  <div id="top" data-weft-surface="landing">
+    <SiteHeader />
+    <Container>
+      <Stack :gap="8">
+        <Hero
+          headline="New"
+          title="One sentence that says what [[.Name]] does"
+          description="A second sentence for who it is for and why they should care. Keep it to what a visitor needs to decide to read on."
+          :actions="actions"
+        />
+        <section id="features">
+          <FeatureGrid headline="Features" title="Everything you need to say yes" description="Six things it does, each in a line." :items="features" />
+        </section>
+        <Testimonials headline="Customers" title="What people say" :items="quotes" />
+        <section id="pricing">
+          <Pricing headline="Pricing" title="A plan for every size" description="Change a plan, or cancel, at any time." :plans="plans" />
+        </section>
+        <section id="questions">
+          <Faq headline="Questions" title="Asked before signing up" :items="questions" collapsible />
+        </section>
+        <Cta variant="soft" title="Ready to start?" description="It takes two minutes, and the first project is free." :actions="[actions[0]!]" />
+      </Stack>
+    </Container>
+    <SiteFooter />
+  </div>
+</template>

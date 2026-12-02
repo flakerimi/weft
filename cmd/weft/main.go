@@ -42,7 +42,8 @@ func main() {
 			removeSetAside(exe)
 		}
 	}
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	// On a terminal, what goes wrong has its "weft <command>:" in red.
+	os.Exit(run(os.Args[1:], os.Stdout, errorWriter(os.Stderr)))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {

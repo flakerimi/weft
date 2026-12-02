@@ -270,7 +270,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	// In an app or not: the catalogue needs none, and check says so itself.
 	appDir, _ := findApp(".")
-	if err := serveMCP(os.Stdin, stdout, stderr, appDir); err != nil {
+	if err := serveMCP(os.Stdin, stdout, appDir); err != nil {
 		return fail(stderr, "mcp", err)
 	}
 	return 0
@@ -278,7 +278,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 
 // serveMCP answers the messages on in until it ends, writing only MCP
 // messages to out, one a line.
-func serveMCP(in io.Reader, out, errOut io.Writer, appDir string) error {
+func serveMCP(in io.Reader, out io.Writer, appDir string) error {
 	s := &mcpServer{appDir: appDir, check: check, out: out}
 	return s.serve(in)
 }

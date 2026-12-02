@@ -6,7 +6,9 @@
 //
 // It is configured in .env: AUTH_SECRET (32 bytes or more) keys the cookie,
 // AUTH_SESSION_DAYS (1 to 365, default 30) is how long a session lasts,
-// AUTH_OWNER_EMAIL is the owner's address, AUTH_REGISTRATION (open, invite
+// AUTH_OWNER_EMAIL is the owner's address, AUTH_OWNER_PASSWORD (optional)
+// makes the owner at the first start in place of the setup link,
+// AUTH_REGISTRATION (open, invite
 // or closed, default invite) is who may ask for an account, and API_KEYS
 // (on or off, default off) whether other programs may sign in with a key.
 // They are read when the app starts. It mails its links through the mail
@@ -29,6 +31,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/data"
@@ -249,6 +252,9 @@ func (m *module) Start(ctx context.Context) error {
 	if n > 0 {
 		return nil
 	}
+	if password := cfg.Get("AUTH_OWNER_PASSWORD"); password != "" {
+		return m.ownerFromSetting(ctx, password, cfg.URL)
+	}
 	b := make([]byte, 32)
 	rand.Read(b) // never fails, as crypto/rand documents
 	token := base64.RawURLEncoding.EncodeToString(b)
@@ -257,6 +263,44 @@ func (m *module) Start(ctx context.Context) error {
 	m.setupHash, m.setupToken = sum[:], token
 	m.mu.Unlock()
 	log.Printf("Set up the owner at %s/setup#token=%s", cfg.URL, token)
+	return nil
+}
+
+// ownerFromSetting makes the owner with the password AUTH_OWNER_PASSWORD
+// names, in an app that has no user, so the app can be signed in to from its
+// first start with no setup link. weft create writes one made for the app;
+// there is no password every app knows. Another process that made a user
+// first wins, as in setup.
+func (m *module) ownerFromSetting(ctx context.Context, password, url string) error {
+	switch n := utf8.RuneCountInString(password); {
+	case n < minPassword:
+		return fmt.Errorf("AUTH_OWNER_PASSWORD is shorter than %d characters; set a longer one in .env, or take it out and set the owner up by the link the app logs.", minPassword)
+	case n > maxPassword:
+		return fmt.Errorf("AUTH_OWNER_PASSWORD is longer than %d characters; set a shorter one in .env.", maxPassword)
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return err
+	}
+	row := userRow{Email: m.owner, Role: RoleOwner, PasswordHash: hash}
+	err = m.db.Tx(ctx, func(ctx context.Context) error {
+		n, err := m.users.Count(ctx)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return errSetupDone
+		}
+		return m.users.Create(ctx, &row)
+	})
+	var e *warp.Error
+	switch {
+	case errors.Is(err, errSetupDone), errors.As(err, &e) && e.Status == http.StatusUnprocessableEntity:
+		return nil // someone else just made a user
+	case err != nil:
+		return fmt.Errorf("the owner could not be made from AUTH_OWNER_PASSWORD (%v); check the database DB_URL names.", err)
+	}
+	log.Printf("Made the owner %s with the password AUTH_OWNER_PASSWORD names; sign in at %s/login, then take AUTH_OWNER_PASSWORD out of .env.", m.owner, url)
 	return nil
 }
 

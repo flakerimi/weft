@@ -1,0 +1,92 @@
+<script setup vapor lang="ts">
+// The landing page: Weft's landing blocks, top to bottom, drawn on the
+// server. The words are placeholders: each block reads the list beside it
+// here. Every plan's button leads to /register, where anyone may sign up
+// (AUTH_REGISTRATION=open in .env); taking payment is yours to add.
+import { useHead, type ActionItem, type FaqItem, type FeatureItem, type PricingPlan } from '@weft/ui'
+import SiteFooter from '../components/SiteFooter.vue'
+import SiteHeader from '../components/SiteHeader.vue'
+
+useHead({ title: '[[.Name]]', description: 'Say in one sentence what [[.Name]] does and who it is for.' })
+
+const actions: ActionItem[] = [
+  { label: 'Start free', to: '/register' },
+  { label: 'See the plans', to: '/#pricing' },
+]
+
+const features: FeatureItem[] = [
+  { icon: 'zap', title: 'Fast from the first visit', description: 'Say the first thing people get: what is quicker, simpler or cheaper with you.' },
+  { icon: 'shield', title: 'Safe by default', description: 'Say what they no longer have to worry about.' },
+  { icon: 'users', title: 'Made for teams', description: 'The owner invites people from /users, each with a role.' },
+  { icon: 'chart-line', title: 'Numbers you can act on', description: 'Say what they can see or measure that they could not before.' },
+  { icon: 'plug', title: 'An API with keys', description: 'Set API_KEYS=on and each account makes keys on /account.' },
+  { icon: 'life-buoy', title: 'Help when you need it', description: 'Say how people reach you, and how soon you answer.' },
+]
+
+const plans: PricingPlan[] = [
+  {
+    title: 'Starter',
+    description: 'For trying it out.',
+    price: 'Free',
+    features: ['One project', 'Community help'],
+    action: { label: 'Start free', to: '/register' },
+  },
+  {
+    title: 'Team',
+    description: 'For a team that ships.',
+    price: { monthly: '$29', yearly: '$24' },
+    period: '/ month',
+    billingNote: { yearly: 'Billed $288 a year' },
+    badge: 'Most popular',
+    highlight: true,
+    features: ['Unlimited projects', 'Five seats', 'Email help within a day'],
+    action: { label: 'Choose Team', to: '/register' },
+  },
+  {
+    title: 'Business',
+    description: 'For a company.',
+    price: { monthly: '$99', yearly: '$82' },
+    period: '/ month',
+    billingNote: { yearly: 'Billed $984 a year' },
+    features: ['Everything in Team', 'Unlimited seats', 'A person to call'],
+    action: { label: 'Choose Business', to: '/register' },
+  },
+]
+const cycles = [
+  { value: 'monthly', label: 'Monthly' },
+  { value: 'yearly', label: 'Yearly', badge: 'Two months free' },
+]
+
+const questions: FaqItem[] = [
+  { label: 'Can I try it before I pay?', content: 'Answer the question people ask most before they sign up.' },
+  { label: 'What happens to my data if I leave?', content: 'Answer plainly; this is where trust is won.' },
+  { label: 'Can I change plan later?', content: 'Say how, and what happens to what they have paid.' },
+]
+</script>
+
+<template>
+  <div id="top" data-weft-surface="landing">
+    <SiteHeader />
+    <Container>
+      <Stack :gap="8">
+        <Hero
+          headline="New"
+          title="One sentence that says what [[.Name]] does"
+          description="A second sentence for who it is for and why they should care. Keep it to what a visitor needs to decide to sign up."
+          :actions="actions"
+        />
+        <section id="features">
+          <FeatureGrid headline="Features" title="Everything you need to say yes" description="Six things it does, each in a line." :items="features" />
+        </section>
+        <section id="pricing">
+          <Pricing headline="Pricing" title="A plan for every size" description="Change a plan, or cancel, at any time." :plans="plans" :cycles="cycles" cycle-label="Billing" />
+        </section>
+        <section id="questions">
+          <Faq headline="Questions" title="Asked before signing up" :items="questions" collapsible />
+        </section>
+        <Cta variant="soft" title="Ready to start?" description="It takes two minutes, and the first project is free." :actions="[actions[0]!]" />
+      </Stack>
+    </Container>
+    <SiteFooter />
+  </div>
+</template>

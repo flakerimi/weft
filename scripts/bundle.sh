@@ -50,7 +50,7 @@ pnpm --filter @weft/themes --filter @weft/ui build >&2
 
 # Move what an earlier run wrote into a fresh temporary folder; nothing is deleted.
 old=$(mktemp -d)
-for d in weft template; do
+for d in weft template templates; do
 	if [ -e "$out/$d" ]; then
 		mv "$out/$d" "$old/"
 		echo "scripts/bundle.sh: the earlier $d is in $old." >&2
@@ -115,4 +115,9 @@ cp catalog/components.json "$out/weft/catalog/"
 
 if [ -d templates/app ]; then
 	copy_tree templates/app "$out/template"
+	# The other templates, each a layer over the default: templates/<name>/.
+	for layer in templates/*/; do
+		layer=${layer%/}
+		[ "$layer" = templates/app ] || copy_tree "$layer" "$out/templates/${layer#templates/}"
+	done
 fi

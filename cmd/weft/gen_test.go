@@ -873,6 +873,10 @@ func withoutClient(t *testing.T, app string) {
 	hello := "<script setup vapor lang=\"ts\">\nimport { onMounted, ref } from 'vue'\n\nconst message = ref('Loading')\n\nonMounted(async () => {\n  message.value = ((await (await fetch('/api/hello')).json()) as { message: string }).message\n})\n</script>\n\n<template>\n  <Badge :label=\"message\" />\n</template>\n"
 	if err := os.WriteFile(filepath.Join(app, "web", "components", "Hello.vue"), []byte(hello), 0o644); err != nil {
 		t.Fatal(err)
+	} // The front page's island reads the login's settings through the client: without the login it draws nothing.
+	links := "<template>\n  <span></span>\n</template>\n"
+	if err := os.WriteFile(filepath.Join(app, "web", "components", "AccountLinks.vue"), []byte(links), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

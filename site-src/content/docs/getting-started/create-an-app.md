@@ -12,14 +12,27 @@ On this page you make an app, add a resource to it, run it while you change a pa
 weft create myapp
 ```
 
-It writes the app into a new folder, `myapp`, puts Weft's packages in `myapp/.weft/`, and runs `pnpm install`, which fetches Vue, Vite and the other public packages from the npm registry, `go mod download`, which fetches Warp from GitHub and the SQLite driver, and `weft gen`, which writes the typed client. Then it prints:
+It writes the app into a new folder, `myapp`, puts Weft's packages in `myapp/.weft/`, and runs `pnpm install`, which fetches Vue, Vite and the other public packages from the npm registry, `go mod download`, which fetches Warp from GitHub and the SQLite driver, and `weft gen`, which writes the typed client. On a terminal it first asks whose the owner, the app's first account, is:
 
 ```text
-Set AUTH_OWNER_EMAIL in myapp/.env to the owner's email address; it is owner@example.com until you do.
-Created myapp. Next: cd myapp && weft dev
+The owner of myapp is its first account, and signs in with a password made for this app. Whose is it?
+  1. you@example.com (Enter)
+  2. another address
+  3. decide later: weft dev logs a link that sets the owner up
+Choose 1, 2 or 3:
 ```
 
-The app keeps its records in SQLite, and its first user is its owner, whose email is `AUTH_OWNER_EMAIL` in `.env`: set it to yours. The owner invites the others, whose mail is printed in the app's log until `MAIL=smtp` ([Accounts](../guides/accounts.md)). `.env` also holds `AUTH_SECRET`, 48 random bytes made for this app, which sign the session cookie.
+The first address is the one git has for you. It ends by saying how to sign in:
+
+```text
+Created myapp.
+  Sign in at /login as you@example.com with the password k7pd-m2xq-4fhw-b3ns (made for this app and kept as AUTH_OWNER_PASSWORD in myapp/.env; change it at /account).
+  Next: cd myapp && weft dev
+```
+
+The password is made for this app alone, from random bytes; no two apps share one. `--owner <email>` or `--owner link` answers the question ahead of time; with no terminal to ask on, it is the link.
+
+The app keeps its records in SQLite, and its first user is its owner, whose email is `AUTH_OWNER_EMAIL` in `.env`: set it to yours before the app is opened anywhere but on your computer ([Login](../guides/login.md#the-owner)). The owner invites the others, whose mail is printed in the app's log until `MAIL=smtp` ([Accounts](../guides/accounts.md)). `.env` also holds `AUTH_SECRET`, 48 random bytes made for this app, which sign the session cookie.
 
 If Go cannot fetch them (offline, or behind a proxy that refuses it), `weft create` says so and leaves the app; once Go can reach the module proxy, `cd myapp && weft gen` (or `weft dev`) fetches them and finishes.
 

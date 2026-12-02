@@ -1,0 +1,21 @@
+package hello_test
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/flakerimi/weft/warp/warptest"
+
+	"[[.Module]]/app"
+	"[[.Module]]/app/hello"
+)
+
+// The app's modules start, and GET /api/hello answers anyone.
+func TestHello(t *testing.T) {
+	c := warptest.New(t, map[string]string{}, app.Modules()...)
+	var got hello.Message
+	c.Get("/api/hello").Want(http.StatusOK).JSON(&got)
+	if got.Message != "Hello from Go" {
+		t.Errorf("GET /api/hello = %+v", got)
+	}
+}

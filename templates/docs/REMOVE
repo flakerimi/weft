@@ -1,0 +1,3 @@
+# The docs have no island that asks the API; app/hello stays, as the API's
+# first route.
+web/components/Hello.vue

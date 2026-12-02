@@ -1,0 +1,28 @@
+<script setup vapor lang="ts">
+// The frame round every signed-in page: the sidebar with the app's pages,
+// drawn on the server, and who is signed in, an island, at the top. Add a
+// page to `items` when you add one to web/pages.
+import type { NavItem } from '@weft/ui'
+import SessionBar from './SessionBar.vue'
+
+const props = defineProps<{
+  /** The address of the page being drawn, which the sidebar marks. */
+  current: string
+}>()
+
+const items: NavItem[] = [
+  { label: 'Dashboard', to: '/', icon: 'layout-dashboard' },
+  { label: 'Orders', to: '/orders', icon: 'receipt' },
+  { label: 'Users', to: '/users', icon: 'users' },
+  { label: 'Account', to: '/account', icon: 'user' },
+].map((item) => ({ ...item, active: item.to === props.current }))
+</script>
+
+<template>
+  <div data-weft-surface="app">
+    <AppShell :items="items" title="[[.Name]]">
+      <template #actions><Island when="load" :component="SessionBar" /></template>
+      <slot />
+    </AppShell>
+  </div>
+</template>

@@ -27,7 +27,7 @@ const notes = [
         <Island when="load" :component="Hello" />
       </Section>
       <Section title="Accounts">
-        <Stack :gap="3">
+        <Stack :gap="3" align="start">
           <Link to="/login">Sign in</Link>
           <Island when="load" :component="AccountLinks" />
         </Stack>

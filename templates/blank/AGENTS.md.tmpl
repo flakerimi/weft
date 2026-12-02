@@ -1,0 +1,61 @@
+# AGENTS.md
+
+[[.Name]] is a Weft app: Go serves the API (a `warp.App`, from `github.com/flakerimi/weft/warp`, with a list of modules) and the pages the build writes, in one binary. Weft [[.Version]] is unpacked in `.weft/`, which `weft` writes and you do not edit.
+[[if .LocalGo]]Go finds Warp in `.weft/go`, which `go.mod` replaces `github.com/flakerimi/weft` with, since a development build of `weft` made this app.[[else]]Go gets Warp from GitHub: `go.mod` requires `github.com/flakerimi/weft` at the tag of this app's Weft release, and `go.sum` holds its checksums; commit both, and move the version with `weft upgrade`, not by hand.[[end]]
+
+It was made with `weft create --[[.Template]]`: [[if eq .Template "landing"]]a marketing site, one page of Weft's landing blocks (`Hero`, `FeatureGrid`, `Testimonials`, `Pricing`, `Faq`, `Cta`) between a header and a footer[[else if eq .Template "docs"]]a documentation site, whose pages are the Markdown files of `web/content/docs/`[[else]]pages and a Go API[[end]], with no database and no login.
+
+## Commands
+
+```sh
+weft dev        # run the app, rebuilding pages and Go as you save
+weft build      # build the pages, then the binary
+weft gen        # write web/.weft-types/api.ts, the typed client, from the Go
+weft routes     # every route, with its module, name and permission
+weft upgrade    # move the app to the Weft version of the weft you run
+weft catalog    # the components; weft catalog <Name> for one, --find <word> to search
+weft check      # Weft's lint rules, the type check and go vet
+go test ./...   # the Go tests; in a fresh clone, run weft unpack first
+pnpm lint       # Weft's lint rules over web/; each finding names what to use instead
+pnpm typecheck  # check the Vue files
+```
+
+To add a route, add it in a module's `Register` with `warp.Get(app, "/path", fn)`; to add a module, make `app/<name>/` with a `Module()` and list it in `app/modules.go`. `weft dev` and `weft build` write the typed client again, so a page calls the new route as `api.<module>.<name>()`.
+
+To keep records, add the database: import a driver in `main.go` (`_ "modernc.org/sqlite"`, with `go get modernc.org/sqlite`), list `data.Module()` in `app/modules.go` after `middleware.Module()`, and set `DB_DRIVER` and `DB_URL` in `.env` (https://weft.base.al/docs/guides/data). To sign people in, list `mail.Module()` and `auth.Module()` after it and set `AUTH_SECRET` and `AUTH_OWNER_EMAIL` (https://weft.base.al/docs/guides/login); `weft create <name>` without a template makes an app that has both, with the pages, to copy from. `weft scaffold`, which writes a resource, needs both.
+
+Until the first `weft build`, `web/dist` holds only an empty marker (`weft create` writes it, `weft unpack` puts it back in a fresh clone), so Go commands work; a binary built from it refuses to start, saying the pages are not built.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `main.go`, `dist.go`, `dist_dev.go` | The server. `main.go` makes the `warp.App` and serves it; `dist.go` embeds `web/dist`; with `-tags dev`, as `weft dev` builds it, `dist_dev.go` embeds nothing |
+| `app/modules.go` | The one list of the app's modules: `middleware` (security headers, a request log, a rate limit) and `hello` |
+| `app/<name>/routes.go` | One module: its routes, under `/api` |
+| `.env`, `.env.sample` | The settings: the port, and the middleware's, commented with their defaults; `.env` is not committed, `.env.sample` is and says what each one is |
+| `eslint.config.js`, `.mcp.json` | Weft's lint rules for your editor and `weft check`, and the MCP server (`weft mcp`) a client such as Claude Code starts |
+| `web/pages/` | One page per `.vue` file; its path is the route |
+| `web/components/` | Your components; an island is one used with `Island` |
+[[- if eq .Template "docs"]]
+| `web/content/docs/` | The docs, a Markdown file a page: its path is the address under `/docs`, its frontmatter has `title`, `description` and `order`. The build stops on a broken link, a missing image or bad frontmatter |
+| `web/content.config.ts` | The collections of `web/content/`: `docs` |
+| `web/pages/docs/[...slug].vue` | The page every doc is drawn through: the sidebar, the page's headings, and the links to the pages before and after |
+| `web/styles/docs.css` | How a doc is laid out and its text set |
+[[- end]]
+| `web/.weft-types/api.ts` | The typed client `weft gen` writes; every call to the server goes through it |
+
+## Rules
+
+- Call the server only through `api` from `web/.weft-types/api.ts`; never write `fetch` or a URL under `/api`.
+- Use a Weft component wherever one exists: never write a raw `<button>`, `<input>`, `<select>` or `<dialog>`, and never hand-roll a menu, a popover or a date field.
+- Before you write markup, run `weft catalog` for the list of components, then `weft catalog <Name>` for each one you use: its props, events, slots and an example; `weft catalog --find <word>` when you do not know the name. Never read `.weft/catalog/components.json` whole: it is too large.
+- Lay pages out with `Page`, `Section`, `Stack` and `Grid`, not with custom CSS.
+- Every component is `<script setup vapor lang="ts">`. Never use the Options API, `getCurrentInstance` or VNode render functions, nor another UI library.
+- Weft components (`Page`, `Card`, `Button` and the rest) need no import in a `.vue` file. `useHead` is a function, so import it from `@weft/ui`.
+- Styles use only `--weft-*` tokens, each with a fallback.
+- Components adapt from inside; do not write a mobile variant of a component.
+- Go: use the standard library and `github.com/flakerimi/weft/warp`; add a dependency only for what the standard library cannot do, such as a database driver.
+- Do not edit `.weft/` or `web/.weft-types/`: `weft` writes them.
+
+More for agents: https://weft.base.al/index.md and https://weft.base.al/llms.txt

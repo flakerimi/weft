@@ -12,7 +12,8 @@ the owner; each milestone gets its own design or plan before it is built.
 
 Written 2026-12-01, for 1.0.0, which the owner asked for by 2026-12-02. It is
 0.0.31 and the agent kit, and nothing unproven: what was planned for 0.5.0 and
-0.6.0 and is not built moves to 1.1 and 1.2, as additions, which the promise
+0.6.0 and is not built moves to later 1.x releases (1.2 and 1.3, since 1.1.0
+went to the owner's first hour with 1.0), as additions, which the promise
 of 1.0.0 allows. Each promise below, as it stands on the day:
 
 | Promise | Stands |
@@ -137,7 +138,7 @@ What a newcomer meets first works, on every platform.
 - Charts that take live data: `LineChart`, `AreaChart`, `BarChart`,
   `DonutChart`, `Sparkline`.
 
-### 0.5.0: app routes and the agent kit (the agent kit is in 1.0.0; app routes move to 1.1)
+### 0.5.0: app routes and the agent kit (the agent kit is in 1.0.0; app routes move to 1.2)
 
 - App routes (Weft phase 4c): a client-side router and `layouts/`, for an app
   whose pages switch without loading a document.
@@ -145,7 +146,7 @@ What a newcomer meets first works, on every platform.
   `weft mcp`, so an agent is told when it writes markup Weft has a component for
   (done; the page budgets of `weft check` moved to phase 6b).
 
-### 0.6.0: the rest of the modules (W7) and site features (6b) (moved to 1.2)
+### 0.6.0: the rest of the modules (W7) and site features (6b) (moved to 1.3)
 
 - `jobs` (work on a schedule), `i18n` (translated fields), `docs` (an OpenAPI
   document at `/api/openapi.json`).
@@ -173,14 +174,22 @@ candidate `1.0.0-rc.1` was published and tried from the same code, with
 nothing changed but the version. "Where 1.0.0
 stands", above, says which promises hold in full and which do not yet.
 
-### 1.1: app routes
+### 1.1.0: the first hour
+
+What the owner met in the first hour with 1.0, recorded in `feedback.md` and
+built as one release (2026-12-02): a new app whose owner can sign in, with a
+password made for that app; `weft create` with templates (`blank`, `landing`,
+`docs`, `dashboard`, `saas`) and a help that explains it; and a CLI that names
+each step, shows a sign of life and uses colour on a terminal. All additions.
+
+### 1.2: app routes
 
 - App routes (Weft phase 4c): a client-side router and `layouts/`, for an app
   whose pages switch without loading a document. A design first.
 - The workflows on GitHub turned back on, so the suite runs on macOS, Linux
   and Windows on every push.
 
-### 1.2: the rest of the modules (W7) and site features (6b)
+### 1.3: the rest of the modules (W7) and site features (6b)
 
 - `jobs`, `i18n`, the OpenAPI document; `<Image>`, actions, environment
   values, the development overlay, `weft deploy`, and the page budgets of

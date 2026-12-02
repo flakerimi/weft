@@ -45,7 +45,10 @@ func buildCmd(args []string, stdout, stderr io.Writer) int {
 	// prints something else) is said, as weft dev says it, and the pages are
 	// built with the file as it was; one that does not compile or exits with
 	// an error stops the build.
-	if _, err := genTypes(context.Background(), "build", appDir, stderr); err != nil {
+	if err := step(stdout, stderr, "Building the Go to write the typed client", true, func(_, stderr io.Writer) error {
+		_, err := genTypes(context.Background(), "build", appDir, stderr)
+		return err
+	}); err != nil {
 		switch {
 		case errors.Is(err, errKeptClient):
 			fail(stderr, "build", err)
@@ -71,7 +74,9 @@ func buildCmd(args []string, stdout, stderr io.Writer) int {
 	// reads a Go field that was renamed stops the build, not the browser. An
 	// app without vue-tsc or web/tsconfig.json is not checked.
 	if isFile(filepath.Join(appDir, "web", "tsconfig.json")) && isFile(filepath.Join(appDir, "node_modules", ".bin", "vue-tsc")) {
-		if err := runIn(appDir, stdout, stderr, "pnpm", "exec", "vue-tsc", "-p", filepath.Join("web", "tsconfig.json"), "--noEmit"); err != nil {
+		if err := step(stdout, stderr, "Checking the types (vue-tsc)", true, func(stdout, stderr io.Writer) error {
+			return runIn(appDir, stdout, stderr, "pnpm", "exec", "vue-tsc", "-p", filepath.Join("web", "tsconfig.json"), "--noEmit")
+		}); err != nil {
 			fmt.Fprintln(stderr, "weft build: the app's TypeScript does not type-check; fix what vue-tsc says above and run weft build again.")
 			return 1
 		}
@@ -81,7 +86,9 @@ func buildCmd(args []string, stdout, stderr io.Writer) int {
 	if cfg.Theme != "" {
 		pages = append(pages, "--theme", cfg.Theme)
 	}
-	if err := runIn(appDir, stdout, stderr, "pnpm", pages...); err != nil {
+	if err := step(stdout, stderr, "Building the pages", false, func(stdout, stderr io.Writer) error {
+		return runIn(appDir, stdout, stderr, "pnpm", pages...)
+	}); err != nil {
 		fmt.Fprintln(stderr, "weft build: the page build (weft-build-pages) failed; fix what its output above says and run weft build again.")
 		return 1
 	}
@@ -103,12 +110,14 @@ func buildCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	goCmd := exec.Command("go", goBuildArgs(target)...)
 	goCmd.Dir, goCmd.Env = appDir, goBuildEnv(os.Environ())
-	goCmd.Stdout, goCmd.Stderr = stdout, stderr
-	if err := goCmd.Run(); err != nil {
+	if err := step(stdout, stderr, "Building the binary (go build)", true, func(stdout, stderr io.Writer) error {
+		goCmd.Stdout, goCmd.Stderr = stdout, stderr
+		return goCmd.Run()
+	}); err != nil {
 		fmt.Fprintln(stderr, "weft build: go build failed; fix what its output above says and run weft build again.")
 		return 1
 	}
-	fmt.Fprintf(stdout, "Built %s\n", shown)
+	fmt.Fprintf(stdout, "%s %s\n", paint(stdout, green, "Built"), paint(stdout, bold, shown))
 	return 0
 }
 

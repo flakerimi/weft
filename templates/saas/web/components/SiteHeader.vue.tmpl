@@ -1,0 +1,26 @@
+<script setup vapor lang="ts">
+// The bar at the top of every page, drawn on the server; who is signed in
+// is an island inside it. On a narrow screen its links are in the menu the
+// Header opens.
+import SessionLinks from './SessionLinks.vue'
+
+const links = [
+  { label: 'Features', to: '/#features' },
+  { label: 'Pricing', to: '/#pricing' },
+  { label: 'Questions', to: '/#questions' },
+]
+</script>
+
+<template>
+  <Header title="[[.Name]]" sticky>
+    <Stack direction="row" :gap="4" align="center">
+      <Link v-for="link in links" :key="link.to" :to="link.to" standalone>{{ link.label }}</Link>
+    </Stack>
+    <template #actions><Island when="load" :component="SessionLinks" /></template>
+    <template #menu="{ close }">
+      <Stack :gap="2">
+        <Link v-for="link in links" :key="link.to" :to="link.to" standalone @click="close()">{{ link.label }}</Link>
+      </Stack>
+    </template>
+  </Header>
+</template>

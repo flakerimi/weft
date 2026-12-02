@@ -1,0 +1,5 @@
+# The dashboard's first module is orders, and its front page is the
+# dashboard: the default's hello route and welcome page's parts go.
+app/hello
+web/components/Hello.vue
+web/components/AccountLinks.vue
