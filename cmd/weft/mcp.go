@@ -21,9 +21,11 @@ import (
 // message a line, each way. It serves the revision of 2026-07-28, in which
 // every request names its protocol version in _meta and none depends on
 // another, and it answers the initialize handshake of the revisions before
-// it, which most clients still open with. It writes no file and reaches no
-// network; its three tools read the catalogue this weft carries and run the
-// checks weft check runs.
+// it, which most clients still open with. Its catalogue tools
+// only read the catalogue this weft carries. Its check tool runs what weft
+// check runs, the app's own ESLint configuration, vue-tsc and go vet, as the
+// user: it is for a project whose code the user trusts, and holding its
+// paths inside the app is no sandbox.
 
 const (
 	// mcpModern is the revision served request by request.

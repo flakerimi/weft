@@ -19,7 +19,7 @@ of 1.0.0 allows. Each promise below, as it stands on the day:
 | --- | --- |
 | 1. Semantic versioning | From this release. |
 | 2. `weft upgrade` across 1.x | Tested from 0.0.31 and from the release candidate to 1.0.0; the test for later 1.x releases comes with the first of them. |
-| 3. Three platforms on every push | macOS and Linux are proven before each release (the suite on the Mac, `scripts/linux-test.sh`). GitHub's workflows are off since 2026-11-30 and run by hand: Windows is built for every release and was last run in full on GitHub for the release this table is written for (see `CHANGELOG.md`). **Not yet "on every push".** |
+| 3. Three platforms on every push | **Not yet.** 1.0.0 is proven on macOS, the bar the owner set for it (the whole suite on the Mac), with the Go suite on Linux in podman. GitHub's workflows are off since 2026-11-30 and run by hand; there the web suite's Linux job has two failing tests of the dev server's watcher. All six archives are built for every release; Windows is not proven for this one. Turning the workflows back on is in 1.1. |
 | 4. Pinned, tested dependencies | Go 1.26, Node 22.18 or later, Vue 3.6.0-rc.17, pinned exactly. |
 | 5. Reviewed | Each phase was reviewed as it was built by someone who did not write it, the security of the login, the data layer, uploads, streams and mail among them; a security pass over the whole and an accessibility pass over the gallery were made for 1.0.0, and `CHANGELOG.md` says what each covered. **A full audit of every component with a screen reader is not done.** |
 | 6. Documented | Every component (the catalogue), every command (the CLI reference) and a guide for each module; checked by the site's tests. |
@@ -168,8 +168,9 @@ No new features; only what 1.0.0 promises.
 
 ### 1.0.0
 
-Tagged 2026-12-02 from the release candidate `1.0.0-rc.1`, which changed
-nothing but its version, on the owner's decision of 2026-12-01. "Where 1.0.0
+Tagged 2026-12-02, on the owner's decision of 2026-12-01, after the release
+candidate `1.0.0-rc.1` was published and tried from the same code, with
+nothing changed but the version. "Where 1.0.0
 stands", above, says which promises hold in full and which do not yet.
 
 ### 1.1: app routes
