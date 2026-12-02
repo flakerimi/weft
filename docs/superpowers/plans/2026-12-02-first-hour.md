@@ -9,7 +9,7 @@
 - Additions only (`docs/roadmap.md`, "What 1.0.0 promises"). A sentence a script may read that changed is named in `CHANGELOG.md`.
 - `warp/` stays on the standard library; `cmd/weft` too.
 - No credential is shared between apps, and none is typed where a terminal shows it. A password `weft create` makes is said only to a terminal; any other output is told where it is.
-- Off a terminal the CLI writes what it wrote in 1.0.1: no step line, no escape code. `NO_COLOR` and `TERM=dumb` turn colour and the turning mark off on one.
+- Steps are written to standard error, and only when it is a terminal; standard output, and any stream that is not a terminal, gets what 1.0.1 wrote: no step line, no escape code. `NO_COLOR` and `TERM=dumb` turn Weft's colour and the turning mark off on a terminal, and leave the steps as plain lines.
 - Every template makes an app that passes `weft check`, its Go tests and `weft build` as created.
 - Templates are layers over `templates/app/`, not copies of it: a fix to the default reaches them.
 

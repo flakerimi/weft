@@ -34,7 +34,7 @@ Commands:
 
 ### On a terminal
 
-A slow step is named as it starts and timed when it ends, as `✓ Building the binary (go build) (4.2s)`; one whose tool is quiet turns with the seconds passing, and what the tool printed is written under its line. `weft <command>:` before what went wrong is red, `Created` and `Built` green. `NO_COLOR`, set to anything, or `TERM=dumb` turns the colour and the turning mark off; the steps stay, as plain lines. Where the output is not a terminal (a pipe, a file, `--json`), nothing is added.
+A slow step is named as it starts and timed when it ends, as `✓ Building the binary (go build) (4.2s)`; one whose tool is quiet turns with the seconds passing, and what the tool printed is written under its line. `weft <command>:` before what went wrong is red, `Created` and `Built` green. `NO_COLOR`, set to anything, or `TERM=dumb` turns the colour and the turning mark off; the steps stay, as plain lines. Steps go to standard error, and only when it is a terminal: `weft build | cat` shows them and pipes what it always did, and a stream that is not a terminal never gets a step or an escape code.
 
 ### weft version
 

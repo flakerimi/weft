@@ -51,7 +51,7 @@ func (module) Register(app *warp.App) error {
 
 ## Errors and configuration
 
-Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `warp.BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooLarge`, `UnsupportedMedia`, `Invalid(fields)` (422), `TooMany` (429) or `Unavailable` (503); any other error logs and answers 500 `internal`. `warp.WriteError` writes one from a plain handler.
+Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `warp.BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `TooLarge`, `UnsupportedMedia`, `Invalid(fields)` (422), `TooMany` (429) or `Unavailable` (503); any other logs and answers 500 `internal`. `warp.WriteError` writes one from a plain handler.
 
 `warp.FromEnv()` reads `.env`, then the environment, which wins: `PORT` (8080), `HOST`, `MAX_BODY_MB` (1), `APP_URL`, `TRUST_PROXY` (`on` behind a TLS proxy), `TRUSTED_ORIGINS`. Cross-site non-GET `/api` is 403. Read keys with `app.Config().Get` and `On`.
 
@@ -60,9 +60,9 @@ Errors are `{"error":{"code":"…","message":"…","fields":{…}}}`. Return `wa
 - `weft create` lists `middleware`, `data`, `mail`, `events`, `storage`, `auth`, `live` and `hello` (`DB_DRIVER=sqlite|postgres|mysql`, `DB_URL` in `.env`; import the driver in `main.go`). A model embeds `data.Record` (or `data.SoftRecord`); `data.Resource(app, "/products", data.NewStore[Product](data.For(app), "products"), data.PerAction(auth.Per("products")))` gives `list`, `all`, `show`, `create`, `update`, `remove`. `data:"sort,filter,search"` opens `?sort=-price&q=lamp&filter[status]=live`; `belongs_to=<table>`, `many_to_many=<table>` and `has_many=<table>` wire relations. `db.Migrate(...)` runs explicit steps (`data.AddForeignKey`, rename, drop); `weft db` diffs the database against the models.
 - `*data.File` (`data:"image,max=5MB"` or `data:"file,accept=application/pdf,public"`) stores files via `storage.Module()` (`STORAGE_DIR`, `STORAGE_MAX_MB`) at `/api/files/`.
 - `events.Module()` delivers store (`<table>.created`, `.updated`, `.deleted`, `.changed`) and custom (`events.For(app).Topic`, `On`, `Emit`) events after commit; `live.Module()` streams them at `GET /api/live` (`useLive`, `useLiveSeries`, `DataTable` `live`).
-- `auth.Module()` after data and mail: `AUTH_SECRET`, `AUTH_OWNER_EMAIL`; first start logs `<APP_URL>/setup#token=…`. Four roles; invitations via `mail` (`MAIL=smtp` or stderr). `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
+- `auth.Module()` after data and mail: `AUTH_SECRET`, `AUTH_OWNER_EMAIL`; first start logs `<APP_URL>/setup#token=…`, or makes the owner from `AUTH_OWNER_PASSWORD`. Four roles; invitations via `mail` (`MAIL=smtp` or stderr). `auth.Can("x:edit")` guards a route; `auth.UserOf(ctx)`.
 - `weft scaffold item title done:bool cover:image` writes `app/items/`, `app/modules.go` and pages (`--api` for Go only). [Types](https://weft.base.al/docs/reference/scaffold).
-- `weft dev` and `weft build` run `weft gen`, writing `web/.weft-types/api.ts`: `api.<module>.<name>()`, `ApiError`, and `schema` for `Form`.
+- `weft dev` and `weft build` write `web/.weft-types/api.ts` (`weft gen`): `api.<module>.<name>()`, `ApiError`, and `schema` for `Form`.
 
 ## Testing a module
 
@@ -87,7 +87,7 @@ Built with `-trimpath -ldflags "-s -w"` and `CGO_ENABLED=0` unless set. A `FROM 
 
 ## Do not
 
-- Go: use the standard library and `github.com/flakerimi/weft/warp`; add a dependency only for what the standard library cannot do, such as a database driver.
+- Go: use the standard library and Warp; add a dependency only for what they cannot do, such as a database driver.
 - Register from `init`, write `/api` in a route's path, or answer an error with your own JSON.
 - Compress, render or hash per request, or embed large media.
 - Run `scripts/publish-site.sh`, `scripts/rollback-site.sh` or `lisa` without `--dry-run`.

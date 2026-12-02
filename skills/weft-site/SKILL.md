@@ -5,13 +5,13 @@ description: Use when building or changing a site made with Weft's page build - 
 
 # Building a site with Weft
 
-A Weft site is a folder of Vue pages. `weft-build-pages` renders each page to HTML at build time, inlines the CSS of what it renders, and compresses everything. JavaScript ships only for what you wrap in an `Island`. Serving is the `weft-go` skill; choosing components is `weft-components`.
+A Weft site is a folder of Vue pages. `weft-build-pages` renders each to HTML at build time, inlines the CSS it renders, and compresses everything. JavaScript ships only for what you wrap in an `Island`. Serving is the `weft-go` skill; choosing components is `weft-components`.
 
 ## Where you work
 
-An app is made with `weft create <name>`: the `weft` command carries Weft's packages, which are not on npm, and unpacks them into the app's `.weft/`, which you never edit. You need Go 1.26, Node 22.18 or later and pnpm 10. The site is `web/`, its Go API `app/`:
+An app is made with `weft create <name>` (`--help` lists its templates: `--landing`, `--docs`, …): the `weft` command carries Weft's packages, which are not on npm, and unpacks them into the app's `.weft/`, which you never edit. You need Go 1.26, Node 22.18 or later and pnpm 10. The site is `web/`, its Go API `app/`:
 
-- `weft dev` runs the page dev server beside the Go API, rendering each page when asked for and reloading on a change;
+- `weft dev` runs the page dev server beside the Go API, rendering a page when asked for and reloading on a change;
 - `weft build` runs `weft-build-pages --root web --out web/dist` with the app's theme, then builds the binary. It prints `weft: built N pages into web/dist`.
 
 ## The layout of a site

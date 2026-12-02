@@ -70,6 +70,7 @@ func Module() warp.Module
 func For(app *warp.App) *Mailer
 type Message struct{ To, Subject, Text, HTML string }
 func (m *Mailer) Send(ctx context.Context, msg Message) error
+func (m *Mailer) Logged() bool    // mail is printed and not sent (MAIL=log)
 func (m *Mailer) Kept() []Message // the log driver's last 20, oldest first
 func (m *Mailer) Printed() int    // how many the log driver printed in all
 func NewTemplate(subject, text, html string) (*Template, error)
