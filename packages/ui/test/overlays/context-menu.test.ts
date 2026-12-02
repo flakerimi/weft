@@ -130,6 +130,31 @@ describe('ContextMenu', () => {
       expect($$('[role="menuitem"]', menu())).toHaveLength(2)
     })
 
+    it('keeps focus in the menu when the finger lifts: the mousedown a browser sends after a touch does not take it', async () => {
+      // After a touch ends the browser sends mousedown, mouseup and click
+      // where the finger was. The mousedown would move focus to what is
+      // there (the backdrop: nothing, so the body), out of the menu.
+      vi.useFakeTimers()
+      const m = mount(ContextCases, { input: 'touch' })
+      unmount = m.unmount
+      await vi.runAllTimersAsync()
+      touch($('.area'), 'pointerdown')
+      await vi.advanceTimersByTimeAsync(700)
+      expect(menu()).not.toBeNull()
+      const focused = active()
+      expect(menu().contains(focused)).toBe(true)
+      touch($('.area'), 'pointerup')
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      $('.weft-overlay-backdrop').dispatchEvent(down)
+      expect(down.defaultPrevented, 'the mousedown after the long press').toBe(true)
+      expect(active()).toBe(focused)
+      // Only that one: a press later is the user's own.
+      await vi.advanceTimersByTimeAsync(700)
+      const later = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      menu().dispatchEvent(later)
+      expect(later.defaultPrevented, 'a later mousedown').toBe(false)
+    })
+
     it('does not open when the finger moves (a scroll) or lifts early', async () => {
       vi.useFakeTimers()
       const m = mount(ContextCases, { input: 'touch' })

@@ -66,7 +66,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 100
     defaults:
       run:
         # Git Bash on Windows, for the repository's shell scripts, which the
@@ -94,7 +94,7 @@ jobs:
       - run: go vet ./cmd/weft ./warp/...
       # The shop's browser test runs where Chrome is found (Linux and macOS
       # here) and is skipped elsewhere; WEFT_BROWSER would name one.
-      - run: go test -timeout 30m . ./warp/... ./cmd/weft
+      - run: go test -timeout 75m . ./warp/... ./cmd/weft
 
   # Read-only, like every job but draft: it runs pnpm install and the whole
   # build, whose dependencies' code then runs with this job's token.

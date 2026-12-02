@@ -9,6 +9,11 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+- `ContextMenu`: after a long press on touch opens it, focus stays in the menu when the finger lifts. The `mousedown` a browser sends after a touch moved it to the page.
+- 1.0.0's code passed GitHub's workflows in full on macOS, Linux (Go, with PostgreSQL and MySQL) and Windows, started by hand, once `cmd/weft` had 75 minutes there (it had 30, and timed out). So Windows was proven for 1.0.0 after all, by one run; the web suite's Linux job still has its two failing tests of the dev server's watcher.
+
 ## 1.0.0
 
 The first release that promises to keep an app working: within 1.x no name, prop, event, slot, command, flag, setting, error code or sentence a test may match changes incompatibly, and what goes is deprecated for a minor release first. It is 0.0.31 and what follows; `docs/roadmap.md` says which of 1.0.0's promises hold in full (and that two do not yet: the suite on Windows on every push, and an audit of every component with a screen reader), and what comes in 1.1 (app routes) and 1.2.

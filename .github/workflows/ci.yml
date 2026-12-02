@@ -90,7 +90,9 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # cmd/weft makes and installs apps: 17 minutes on a fast Mac, and past 30
+    # on these runners since a created app installs the lint rules too.
+    timeout-minutes: 100
     permissions:
       contents: read
     defaults:
@@ -118,4 +120,4 @@ jobs:
       # The tests stage a bundle with scripts/bundle.sh, which builds the packages.
       - run: pnpm install --frozen-lockfile
       - run: go vet ./cmd/weft ./warp/...
-      - run: go test -timeout 30m . ./warp/... ./cmd/weft
+      - run: go test -timeout 75m . ./warp/... ./cmd/weft
