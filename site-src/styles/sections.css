@@ -1,0 +1,72 @@
+/* The landings of the two halves, /weft (the frontend) and /warp (the
+   backend): the home page's hero and bands (landing.css), each with its own
+   picture where the home page has the weave, the same size, in the same
+   place, under the same fade (docs/design/hero-2026-12-02/). Only the
+   picture's files differ, so only background-image is set here. */
+@import './landing.css';
+
+.landing-hero--weft .landing-hero__ground::after {
+  background-image: image-set(url(../images/weft-1024.avif) type("image/avif"), url(../images/weft-1024.webp) type("image/webp"));
+}
+.landing-hero--warp .landing-hero__ground::after {
+  background-image: image-set(url(../images/warp-1024.avif) type("image/avif"), url(../images/warp-1024.webp) type("image/webp"));
+}
+/* Narrow: a 1× screen gets the 640 px files, as the weave's are given. */
+@media (max-width: 900px) {
+  .landing-hero--weft .landing-hero__ground::after {
+    background-image: image-set(url(../images/weft-640.avif) type("image/avif"), url(../images/weft-1024.avif) type("image/avif") 2x, url(../images/weft-640.webp) type("image/webp"), url(../images/weft-1024.webp) type("image/webp") 2x);
+  }
+  .landing-hero--warp .landing-hero__ground::after {
+    background-image: image-set(url(../images/warp-640.avif) type("image/avif"), url(../images/warp-1024.avif) type("image/avif") 2x, url(../images/warp-640.webp) type("image/webp"), url(../images/warp-1024.webp) type("image/webp") 2x);
+  }
+}
+
+/* The hero's copy: which half this is, above the heading; the ways on, under the lead. */
+.section-kicker {
+  margin: 0 0 16px;
+  font: 600 14px/1.4 var(--weft-font-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--site-saffron);
+}
+.section-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-block-start: 8px; }
+.section-other { margin: 20px 0 0; font-size: 15px; color: var(--weft-color-text-muted); }
+
+/* /warp: where the home page has its two frames, the Go a resource is
+   written in and the call a page makes, set low in the column as the frames
+   are, so the picture's pegged edge rises above them. */
+.section-code { display: grid; gap: 16px; align-content: start; margin: 170px 0 0; }
+.section-code .landing-code pre { overflow-x: auto; }
+@media (max-width: 1279.98px) {
+  .section-code { margin: 0; max-inline-size: 760px; }
+}
+
+/* The groups of components, and the modules: a list of links in columns. */
+.section-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.section-list li {
+  display: grid;
+  gap: 6px;
+  padding: 20px;
+  border: var(--weft-border-width, 1px) solid var(--weft-color-border);
+  border-radius: 16px;
+  background: var(--weft-color-surface);
+}
+.section-list a { font-size: 19px; font-weight: 600; }
+.section-list span { color: var(--weft-color-text-muted); }
+.section-list small { font: 13px/1.5 var(--weft-font-mono); color: var(--weft-color-text-muted); }
+@media (max-width: 900px) {
+  .section-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 639.98px) {
+  .section-list { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The last band: where to go next, and room under it. */
+.section-end { padding-block-end: 120px; }

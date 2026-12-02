@@ -1,7 +1,9 @@
 <script setup vapor lang="ts">
-// The site's header: a skip link, the wordmark, then its sections. Plain
+// The site's header: a skip link, the wordmark, then its sections: the two
+// halves, Weft (the frontend, with the components' gallery) and Warp (the
+// backend), then the docs and the pages for agents. Plain
 // links, so it works without JavaScript at every width; on a narrow screen
-// Components and GitHub give way. GitHub is there only when the build says
+// For agents and GitHub give way. GitHub is there only when the build says
 // the repository is public (WEFT_REPO_PUBLIC=1). For agents is /skills: the
 // skills, llms.txt and the catalogue. The section the page is in
 // is marked aria-current="true"; its own front page, "page". A page with a sidebar names it in `menu`: under 768 px a
@@ -15,8 +17,10 @@ import ThemeMenu from './ThemeMenu.vue'
 import '../styles/site.css'
 
 /** The site's sections, each by its front page. */
-type Section = 'docs' | 'components' | 'agents'
-const FRONT: Record<Section, string> = { docs: '/docs', components: '/components', agents: '/skills' }
+type Section = 'weft' | 'warp' | 'docs' | 'components' | 'agents'
+const FRONT: Record<Section, string> = { weft: '/weft', warp: '/warp', docs: '/docs', components: '/components', agents: '/skills' }
+/** The gallery is Weft's: a page of it marks Weft, as a page of its own section. */
+const sectionOf = (s?: Section) => (s === 'components' ? 'weft' : s)
 
 const props = withDefaults(
   defineProps<{
@@ -36,7 +40,7 @@ const props = withDefaults(
 
 const repoPublic = __WEFT_REPO_PUBLIC__
 /** aria-current for a section's link: "page" on its front page, "true" anywhere else in it. */
-const currentOf = (section: Section) => (props.current !== section ? undefined : props.path === FRONT[section] ? 'page' : 'true')
+const currentOf = (section: Section) => (sectionOf(props.current) !== section ? undefined : props.path === FRONT[section] ? 'page' : 'true')
 </script>
 
 <template>
@@ -44,9 +48,10 @@ const currentOf = (section: Section) => (props.current !== section ? undefined :
   <Header :sticky="sticky">
     <template #leading><SiteMark /></template>
     <nav class="site-nav" aria-label="Site">
+      <Link to="/weft" standalone :aria-current="currentOf('weft')">Weft</Link>
+      <Link to="/warp" standalone :aria-current="currentOf('warp')">Warp</Link>
       <Link to="/docs" standalone :aria-current="currentOf('docs')">Docs</Link>
-      <Link to="/components" standalone class="site-wide" :aria-current="currentOf('components')">Components</Link>
-      <Link to="/skills" standalone :aria-current="currentOf('agents')">For agents</Link>
+      <Link to="/skills" standalone class="site-wide" :aria-current="currentOf('agents')">For agents</Link>
       <Link v-if="repoPublic" to="https://github.com/flakerimi/weft" standalone class="site-wide">GitHub</Link>
     </nav>
     <template v-if="menu || themes" #actions>

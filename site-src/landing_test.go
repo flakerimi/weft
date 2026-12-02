@@ -118,6 +118,7 @@ func TestLandingPage(t *testing.T) {
 		got = append(got, text(m[1]))
 	}
 	want := []string{
+		"One system, two halves.",
 		"Screens you’d ship, made from the parts on this site.",
 		"Write a component once. It adapts.",
 		"One binary, nothing left to do per request.",

@@ -232,6 +232,12 @@
 .landing-intro p { max-inline-size: 46ch; margin: 0; font-size: 18px; color: var(--weft-color-text-muted); }
 .landing-intro code { font-size: 0.9em; }
 
+/* The two halves, by name: Weft is the frontend, Warp the backend. */
+.landing-halves { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.landing-halves > div { padding: 28px; border: var(--weft-border-width, 1px) solid var(--weft-color-border); border-radius: 16px; background: var(--weft-color-surface); }
+.landing-halves h3 { margin: 0 0 8px; font-size: 24px; }
+.landing-halves p { margin: 0 0 16px; font-size: 18px; color: var(--weft-color-text-muted); }
+
 /* Screens you'd ship: a bento of tiles, 5 + 7 then 4 + 4 + 4 columns. */
 .landing-bento { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
 .landing-tile {
@@ -502,6 +508,7 @@
   #agent-prompt { margin-inline: 12px; }
   .landing-tile__stage { padding: 24px 16px; }
   .landing-end { grid-template-columns: minmax(0, 1fr); }
+  .landing-halves { grid-template-columns: minmax(0, 1fr); }
   /* On a phone the phone picture follows the install block closely, a short
      band of weave between them: the weave starts where the copy ends, fades
      in over that band, and is whole behind the phone and beside it (580 + 56

@@ -121,6 +121,25 @@ for (const s of scenes) {
         <span class="landing-thread" aria-hidden="true" />
       </section>
 
+      <section id="halves" class="landing-wrap landing-band" aria-labelledby="halves-title">
+        <div class="landing-intro">
+          <h2 id="halves-title">One system, two halves.</h2>
+          <p>You build one app. Under it the frontend and the backend each have a name, and <code>weft gen</code> writes the typed client that keeps them in step.</p>
+        </div>
+        <div class="landing-halves">
+          <div>
+            <h3>Weft, the frontend</h3>
+            <p>Vue components that adapt to a finger or a mouse, six themes, and a page build that ships HTML first.</p>
+            <Link to="/weft">See Weft</Link>
+          </div>
+          <div>
+            <h3>Warp, the backend</h3>
+            <p>A Go API of typed routes, with data, a login, mail, files and live events, serving the pages from one binary.</p>
+            <Link to="/warp">See Warp</Link>
+          </div>
+        </div>
+      </section>
+
       <section id="screens" class="landing-wrap landing-band" aria-labelledby="screens-title">
         <div class="landing-intro">
           <h2 id="screens-title">Screens you’d ship, made from the parts on this site.</h2>

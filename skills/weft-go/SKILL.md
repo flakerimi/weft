@@ -94,4 +94,4 @@ Built with `-trimpath -ldflags "-s -w"` and `CGO_ENABLED=0` unless set. A `FROM 
 
 ## Not yet
 
-Planned, not built (https://weft.base.al/docs/coming-next): S3, signed URLs, image resizing, shared event bus; `jobs`, `i18n`, CORS, `docs`; `weft deploy`.
+Not built yet (https://weft.base.al/docs/coming-next): S3, signed URLs, image resizing, shared event bus; `jobs`, `i18n`, CORS, `docs`; `weft deploy`.

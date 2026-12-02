@@ -270,8 +270,11 @@ func TestLandingHeroInsideTheScreen(t *testing.T) {
 		if len(got.Out) > 0 {
 			t.Errorf("%s: past the screen's edge: %s", b.doing, strings.Join(got.Out, ", "))
 		}
-		if !slices.Contains(got.Nav, "Docs") || !slices.Contains(got.Nav, "For agents") {
-			t.Errorf("%s: the header shows %v, want Docs and For agents", b.doing, got.Nav)
+		// The two halves and the docs are in the header at every width; For agents and GitHub give way on a narrow one.
+		for _, name := range []string{"Weft", "Warp", "Docs"} {
+			if !slices.Contains(got.Nav, name) {
+				t.Errorf("%s: the header shows %v, want Weft, Warp and Docs", b.doing, got.Nav)
+			}
 		}
 	}
 }
