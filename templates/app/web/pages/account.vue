@@ -7,10 +7,16 @@ useHead({ title: 'Your account', description: 'Your name, password, sessions and
 
 <template>
   <div data-weft-surface="app">
-    <Page title="Your account" description="Your name, password, sessions and API keys.">
-      <Section>
-        <Island when="load" :component="AccountPanel" />
-      </Section>
-    </Page>
+    <!-- A form is easier to read in a column than across the page. -->
+    <Container style="--weft-page-max: 44rem">
+      <Page title="Your account" description="Your name, password, sessions and API keys.">
+        <Section>
+          <Island when="load" :component="AccountPanel" />
+        </Section>
+        <Section>
+          <Link to="/">Back to the front page</Link>
+        </Section>
+      </Page>
+    </Container>
   </div>
 </template>

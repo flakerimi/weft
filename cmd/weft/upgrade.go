@@ -109,7 +109,7 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	// AGENTS.md is the app's own, written over by nothing: the new
 	// template's goes into .weft, for the author to compare.
-	ownAgents, err := writeTemplateAgents(bundle, appDir, name)
+	ownAgents, err := writeTemplateAgents(bundle, appDir, name, templateOf(appDir, cfg))
 	if err != nil {
 		return fail(stderr, "upgrade", err)
 	}
@@ -121,7 +121,10 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "weft upgrade: listed mail.Module() before auth.Module() in app/modules.go, which the login needs from Weft 0.2.0.")
 	}
 	login, middleware := listsModule(moduleList, authPackage), listsModule(moduleList, middlewarePackage)
-	if login {
+	// The account pages came with 0.2.0: an app from before has no /password,
+	// and gets them all. With /password there, a file the author removed, or
+	// the app's template left out, stays out.
+	if _, noPassword := os.Stat(filepath.Join(appDir, "web", "pages", "password.vue")); login && errors.Is(noPassword, fs.ErrNotExist) {
 		added, err := addAccountFiles(bundle, appDir)
 		for _, f := range added {
 			fmt.Fprintln(stdout, "Added "+f)
@@ -148,7 +151,8 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if login && !middleware {
 		fmt.Fprintln(stdout, `Next: list middleware.Module() in app/modules.go, first, so the lines the other modules log are in its format, with the import "github.com/flakerimi/weft/warp/middleware"; it adds security headers, a request log and a rate limit on /api.`)
 	}
-	if len(moduleList) > 0 && (!listsModule(moduleList, eventsPackage) || !listsModule(moduleList, storagePackage) || !listsModule(moduleList, livePackage)) {
+	// Said to an app that keeps records: one with no database (a blank, landing or docs app) has no use for them.
+	if listsModule(moduleList, dataPackage) && (!listsModule(moduleList, eventsPackage) || !listsModule(moduleList, storagePackage) || !listsModule(moduleList, livePackage)) {
 		fmt.Fprintln(stdout, "For files and live data (Weft 0.4.0), list events.Module(), storage.Module() and live.Module() in app/modules.go if you want them; see .weft/AGENTS.md.")
 	}
 	// Weft's lint rules came with 0.5.0. An app from before has no line for
@@ -335,12 +339,47 @@ func compareNumbers(a, b string) int {
 	return strings.Compare(a, b)
 }
 
+// madeWith is the sentence a template's AGENTS.md has, which names it.
+var madeWith = regexp.MustCompile("It was made with `weft create --([a-z]+)`")
+
+// templateOf is the template the app was made from: the one package.json
+// names; for an app Weft 1.1.0 made, which kept no name, the one the app's
+// AGENTS.md says, if it still does; otherwise the default, app.
+func templateOf(appDir string, cfg appConfig) string {
+	name := cfg.Template
+	if name == "" {
+		if agents, err := os.ReadFile(filepath.Join(appDir, "AGENTS.md")); err == nil {
+			if m := madeWith.FindSubmatch(agents); m != nil {
+				name = string(m[1])
+			}
+		}
+	}
+	for _, t := range appTemplates {
+		if t.name == name {
+			return name
+		}
+	}
+	return "app"
+}
+
 // writeTemplateAgents writes the template's AGENTS.md, rendered for the app
 // named name at this weft's version, into the app's .weft/AGENTS.md, and says
 // whether the app has an AGENTS.md of its own. A bundle with no AGENTS.md in
 // its template writes nothing.
-func writeTemplateAgents(bundle fs.FS, appDir, name string) (own bool, err error) {
-	src, err := fs.ReadFile(bundle, "template/AGENTS.md.tmpl")
+func writeTemplateAgents(bundle fs.FS, appDir, name, tmpl string) (own bool, err error) {
+	// The template's own: the last of its layers that has one, or the default's.
+	file := "template/AGENTS.md.tmpl"
+	for _, t := range appTemplates {
+		if t.name != tmpl {
+			continue
+		}
+		for _, layer := range t.layers {
+			if _, err := fs.Stat(bundle, "templates/"+layer+"/AGENTS.md.tmpl"); err == nil {
+				file = "templates/" + layer + "/AGENTS.md.tmpl"
+			}
+		}
+	}
+	src, err := fs.ReadFile(bundle, file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -352,7 +391,7 @@ func writeTemplateAgents(bundle fs.FS, appDir, name string) (own bool, err error
 		return false, err
 	}
 	var b strings.Builder
-	if err := t.Execute(&b, templateData{Name: name, Version: weft.Version, LocalGo: localModule(weft.Version)}); err != nil {
+	if err := t.Execute(&b, templateData{Name: name, Version: weft.Version, LocalGo: localModule(weft.Version), Template: tmpl}); err != nil {
 		return false, err
 	}
 	if err := os.WriteFile(filepath.Join(appDir, ".weft", "AGENTS.md"), []byte(b.String()), 0o644); err != nil {

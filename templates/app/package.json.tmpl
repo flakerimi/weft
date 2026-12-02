@@ -2,7 +2,7 @@
   "name": "[[.Name]]",
   "private": true,
   "type": "module",
-  "weft":{"version":"[[.Version]]","theme":"[[.Theme]]"},
+  "weft":{"version":"[[.Version]]","theme":"[[.Theme]]"[[if ne .Template "app"]],"template":"[[.Template]]"[[end]]},
   "scripts": {
     "lint": "eslint web",
     "typecheck": "vue-tsc -p web/tsconfig.json"

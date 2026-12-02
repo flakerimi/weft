@@ -284,6 +284,10 @@ func TestCreateTemplates(t *testing.T) {
 			if text := readFile(t, filepath.Join(app, "AGENTS.md")); !strings.Contains(text, "weft create --"+c.name+"`") {
 				t.Errorf("AGENTS.md does not say the app was made with --%s:\n%s", c.name, text)
 			}
+			// The SaaS app lets anyone sign up: its notes say that a sign-up reads every record guarded by role alone.
+			if text := readFile(t, filepath.Join(app, "AGENTS.md")); strings.Contains(text, "Who can read what") != (c.name == "saas") {
+				t.Errorf("%s: AGENTS.md warns who can read what: %v, want it only for saas", c.name, strings.Contains(text, "Who can read what"))
+			}
 
 			t.Chdir(app)
 			if code, out, errs := runCmd("check"); code != 0 || out != "weft check: no findings.\n" {
@@ -347,4 +351,27 @@ func getWith(t *testing.T, url, cookie string) (int, string) {
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
 	return res.StatusCode, string(body)
+}
+
+// What a template's .env sets, its .env.sample sets too: .env is not
+// committed, so a clone of the app starts from the sample, and must not come
+// up as another app (the SaaS template's sign-up would be closed).
+func TestTemplatesSampleSettings(t *testing.T) {
+	inTempDir(t, "work")
+	for _, tmpl := range appTemplates {
+		dir := "my-" + tmpl.name
+		if code, _, errs := create(t, dir, "--no-install", "--template", tmpl.name, "--owner", "link"); code != 0 {
+			t.Fatalf("%s: exit %d: %s", tmpl.name, code, errs)
+		}
+		env, sample := envLines(readFile(t, filepath.Join(dir, ".env"))), envLines(readFile(t, filepath.Join(dir, ".env.sample")))
+		for key, value := range env {
+			switch key {
+			case "AUTH_SECRET", "AUTH_OWNER_EMAIL", "AUTH_OWNER_PASSWORD":
+				continue // each app's own
+			}
+			if got, ok := sample[key]; !ok || got != value {
+				t.Errorf("%s: .env sets %s=%s and .env.sample has %q (there: %v)", tmpl.name, key, value, got, ok)
+			}
+		}
+	}
 }

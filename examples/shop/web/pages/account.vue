@@ -9,10 +9,12 @@ useHead({ title: 'Your account', description: 'Your name, password, sessions and
 <template>
   <div data-weft-surface="app">
     <ShopHeader />
-    <Page title="Your account" description="Your name, password, sessions and API keys.">
-      <Section>
-        <Island when="load" :component="AccountPanel" />
-      </Section>
-    </Page>
+    <Container style="--weft-page-max: 44rem">
+      <Page title="Your account" description="Your name, password, sessions and API keys.">
+        <Section>
+          <Island when="load" :component="AccountPanel" />
+        </Section>
+      </Page>
+    </Container>
   </div>
 </template>

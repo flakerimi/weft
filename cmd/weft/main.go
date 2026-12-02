@@ -63,9 +63,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return cmd.run(args[1:], stdout, stderr)
 }
 
+// help says what weft is, where a person starts, and each command in a line.
 func help(w io.Writer) {
-	fmt.Fprintln(w, "weft — one UI system for Go and Vue applications")
-	fmt.Fprintln(w, "\nUsage: weft <command>\n\nCommands:")
+	b := func(s string) string { return paint(w, bold, s) }
+	fmt.Fprintln(w, b("weft")+" — one UI system for Go and Vue applications")
+	fmt.Fprintf(w, "\n%s\n  %s      make an app (weft create --help lists its templates)\n  %s   run it while you work\n", b("Start:"), paint(w, cyan, "weft create myapp"), paint(w, cyan, "cd myapp && weft dev"))
+	fmt.Fprintf(w, "\n%s weft <command>\n\n%s\n", b("Usage:"), b("Commands:"))
 	names := make([]string, 0, len(commands))
 	for n := range commands {
 		names = append(names, n)
@@ -74,6 +77,7 @@ func help(w io.Writer) {
 	for _, n := range names {
 		fmt.Fprintf(w, "  %-10s %s\n", n, commands[n].summary)
 	}
+	fmt.Fprintln(w, "\nRun weft <command> --help for a command's usage.")
 }
 
 // flagsFailed answers what a command's fl.Parse returned. -h or --help asks

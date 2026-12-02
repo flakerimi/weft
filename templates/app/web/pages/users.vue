@@ -7,10 +7,15 @@ useHead({ title: 'Users', description: 'Who has an account, and the invitations 
 
 <template>
   <div data-weft-surface="app">
-    <Page title="Users" description="Who has an account, and the invitations not yet taken.">
-      <Section>
-        <Island when="load" :component="UsersPanel" />
-      </Section>
-    </Page>
+    <Container>
+      <Page title="Users" description="Who has an account, and the invitations not yet taken.">
+        <Section>
+          <Island when="load" :component="UsersPanel" />
+        </Section>
+        <Section>
+          <Link to="/">Back to the front page</Link>
+        </Section>
+      </Page>
+    </Container>
   </div>
 </template>

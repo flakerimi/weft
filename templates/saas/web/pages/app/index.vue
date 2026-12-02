@@ -9,10 +9,12 @@ useHead({ title: 'Your workspace', description: 'The app, for people who are sig
 <template>
   <div data-weft-surface="app">
     <SiteHeader />
-    <Page title="Your workspace" description="The app, for people who are signed in.">
-      <Section>
-        <Island when="load" :component="Workspace" />
-      </Section>
-    </Page>
+    <Container>
+      <Page title="Your workspace" description="The app, for people who are signed in.">
+        <Section>
+          <Island when="load" :component="Workspace" />
+        </Section>
+      </Page>
+    </Container>
   </div>
 </template>

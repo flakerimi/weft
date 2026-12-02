@@ -71,9 +71,12 @@
   padding-block: 136px 72px;
 }
 .landing-hero__copy { color: var(--weft-color-text); }
+/* At most 60 px: in Rubik "One component" is 448 px there, inside the copy's
+   470 px beside the frames, so the heading stays three lines (at 64 px it
+   was 478 px, and four). */
 .landing .landing-hero h1 {
   margin: 0 0 24px;
-  font-size: clamp(42px, 4.5vw, 64px);
+  font-size: clamp(42px, 4.5vw, 60px);
   font-weight: 700;
   line-height: 0.98;
   letter-spacing: -0.045em;
