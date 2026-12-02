@@ -32,6 +32,10 @@ Commands:
 
 `weft`, `weft help`, `weft -h` and `weft --help` print this. An unknown command prints `weft: unknown command "x". Run "weft help".` (exit 2). `-h` or `--help` after a command prints that command's usage, such as `Usage is weft dev [--port n].` (exit 0).
 
+### On a terminal
+
+A slow step is named as it starts and timed when it ends, as `✓ Building the binary (go build) (4.2s)`; one whose tool is quiet turns with the seconds passing, and what the tool printed is written under its line. `weft <command>:` before what went wrong is red, `Created` and `Built` green. `NO_COLOR`, set to anything, or `TERM=dumb` turns the colour and the turning mark off. Where the output is not a terminal (a pipe, a file, `--json`), nothing is added.
+
 ### weft version
 
 Prints the version and the platform it was built for:

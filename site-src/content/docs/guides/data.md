@@ -112,7 +112,7 @@ Steps are `data.RenameTable(from, to)`, `data.DropTable(table)`, `data.RenameCol
 - **Immutable history:** keep applied migrations in `db.Migrate` in order and never edit their steps; add a new `Migration` at the end instead. Every module's migrations run as one list, in `app/modules.go`'s order, so a new one goes after the last that ran, in its module or one listed later. Removing, reordering, or editing an applied migration stops startup. Never drop `_warp_migrations` by hand.
 - **Transactions:** SQLite and PostgreSQL run the pending migrations in one transaction. MySQL commits each step and records it, so after step `k+1` fails, fix it and start again to resume there.
 
-Run `weft db` (or `WARP_DB_DIFF=1`) to compare the live database against the models and `db.Migrate` without changing it: `The database matches the app's records.` (exit 0), or a table of differences (exit 1).
+Run `weft db` (or `WARP_DB_DIFF=1`) to compare the live database against the models and `db.Migrate` without changing it: `The database matches the app's records.` (exit 0), or a table of differences (`TABLE`, `ITEM`, `DATABASE`, `MODEL`; exit 1).
 
 ## The six routes
 

@@ -54,6 +54,8 @@ The app has:
 
 `--theme lisa` or `--theme weft` picks another theme, and `--module` sets the Go module path, which is the app's name otherwise. See [weft create](../reference/create.md) for every template, flag and refusal.
 
+`weft create` makes other apps too: `--blank` (pages and a Go API, no database, no login), `--landing` (a marketing page), `--docs` (a documentation site in Markdown), `--dashboard` (charts and a live table over an `orders` resource) and `--saas` (a landing page with pricing, sign-up, and a page behind the sign-in). `weft create --help` lists them.
+
 ## Scaffold a resource
 
 The app's records are resources: a model, its six routes and its test, in a module of its own. `weft scaffold` writes one from its name and typed fields:
