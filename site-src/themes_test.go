@@ -20,9 +20,8 @@ var menuThemes = []struct{ label, name string }{
 }
 
 var (
-	themeTrigger  = regexp.MustCompile(`<button class="weft-button site-theme"[^>]*><span class="weft-button__content">Theme</span></button>`)
-	prePaint      = regexp.MustCompile(`<script data-weft-prepaint>([\s\S]*?)</script>`)
-	themeSheetURL = regexp.MustCompile(`/assets/([a-z]+)-[0-9a-f]{8}\.css`)
+	themeTrigger = regexp.MustCompile(`<button class="weft-button site-theme"[^>]*><span class="weft-button__content">Theme</span></button>`)
+	prePaint     = regexp.MustCompile(`<script data-weft-prepaint>([\s\S]*?)</script>`)
 )
 
 // themeSheets is each of the five themes besides weft by name, with the
