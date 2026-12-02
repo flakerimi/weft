@@ -2,6 +2,9 @@
 // An island on /app, the page behind the sign-in: a visitor who is not
 // signed in is sent to sign in and back. What it shows is a start: who is
 // signed in, with which role, and that the API answers.
+// Everyone who signs up is a viewer, and a viewer may read every record a
+// route guards by role alone: what belongs to one account needs routes that
+// answer only that account's records (AGENTS.md, "Who can read what").
 import { onMounted, ref } from 'vue'
 import { requireSession, type SessionUser } from '@weft/ui'
 import Hello from './Hello.vue'

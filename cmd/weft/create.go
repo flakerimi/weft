@@ -472,10 +472,12 @@ func newPassword() string {
 	return t[0:4] + "-" + t[4:8] + "-" + t[8:12] + "-" + t[12:16]
 }
 
-// isAddress reports whether s is an email address and nothing more.
+// isAddress reports whether s is an email address and nothing more, and one
+// .env gives back as it is written: with no quote, space or tab in it, and
+// not beginning with an apostrophe, which .env would take for a quoted value.
 func isAddress(s string) bool {
 	a, err := mail.ParseAddress(s)
-	return err == nil && a.Address == s
+	return err == nil && a.Address == s && !strings.ContainsAny(s, "\" \t") && !strings.HasPrefix(s, "'")
 }
 
 // gitEmail is the address git has for the person at the keyboard, or "";

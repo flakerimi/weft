@@ -276,7 +276,8 @@ func TestCreateOwner(t *testing.T) {
 		t.Fatalf("--owner link: exit %d", code)
 	}
 	link(out, "two", "owner@example.com")
-	for _, bad := range []string{"me", "default", "Ana <ana@example.org>", "a@b c"} {
+	// The last two are addresses, and would not be read back from .env as written: a quoted name, and one that starts with a quote.
+	for _, bad := range []string{"me", "default", "Ana <ana@example.org>", "a@b c", `"a b"@example.org`, "'a@example.org"} {
 		code, _, errs = create(t, "three", "--no-install", "--owner", bad)
 		if want := "weft create: --owner is " + strconv.Quote(bad) + "; give the owner's email address, who gets a password made for this app, or link, for the setup link weft dev logs.\n"; code != 2 || errs != want {
 			t.Errorf("--owner %s: exit %d, stderr %q, want %q", bad, code, errs, want)

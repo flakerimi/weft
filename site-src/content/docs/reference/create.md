@@ -23,7 +23,7 @@ Pick a starting point with `--template <name>` or the flag of its name (`--blank
 | `landing` | `blank`, with a marketing page of the landing blocks (`Hero`, `FeatureGrid`, `Testimonials`, `Pricing`, `Faq`, `Cta`) between a header and a footer |
 | `docs` | `blank`, with a documentation site: the Markdown files of `web/content/docs/` are its pages, drawn with a sidebar, "On this page" and links to the pages before and after ([Markdown content](../guides/markdown.md)) |
 | `dashboard` | The default, with an `orders` resource as [`weft scaffold`](scaffold.md) writes one, `GET /api/orders/stats`, and a front page of `StatCard`, `BarChart` and `DonutChart` over a live `DataTable`, inside an `AppShell`. A button adds sample orders |
-| `saas` | The default, with a landing page with pricing by month and year, sign-ups open (`AUTH_REGISTRATION=open`), and `/app`, the page behind the sign-in. Taking payment is not built |
+| `saas` | The default, with a landing page with pricing by month and year, sign-ups open (`AUTH_REGISTRATION=open`), and `/app`, the page behind the sign-in. Taking payment is not built, and neither is keeping one account's records from another's: every sign-up is a `viewer`, who may read every record guarded by role alone ([Accounts](../guides/accounts.md)), so scope a customer's records to their user before you keep any |
 
 Every template's app passes `weft check`, its Go tests and `weft build` as created, and its `AGENTS.md` says which template made it.
 

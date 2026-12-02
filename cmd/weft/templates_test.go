@@ -284,6 +284,10 @@ func TestCreateTemplates(t *testing.T) {
 			if text := readFile(t, filepath.Join(app, "AGENTS.md")); !strings.Contains(text, "weft create --"+c.name+"`") {
 				t.Errorf("AGENTS.md does not say the app was made with --%s:\n%s", c.name, text)
 			}
+			// The SaaS app lets anyone sign up: its notes say that a sign-up reads every record guarded by role alone.
+			if text := readFile(t, filepath.Join(app, "AGENTS.md")); strings.Contains(text, "Who can read what") != (c.name == "saas") {
+				t.Errorf("%s: AGENTS.md warns who can read what: %v, want it only for saas", c.name, strings.Contains(text, "Who can read what"))
+			}
 
 			t.Chdir(app)
 			if code, out, errs := runCmd("check"); code != 0 || out != "weft check: no findings.\n" {

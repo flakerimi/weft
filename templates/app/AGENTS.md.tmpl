@@ -6,6 +6,8 @@
 It was made with `weft create --dashboard`: the front page is a dashboard of the `orders` resource (`app/orders/`, as `weft scaffold` writes one, with `GET /api/orders/stats` beside its six routes), drawn by `web/components/OrdersOverview.vue` with `StatCard`, `BarChart` and `DonutChart` and read again as orders change; every signed-in page is inside `web/components/AppFrame.vue`, whose sidebar lists the pages.
 [[else if eq .Template "saas"]]
 It was made with `weft create --saas`: the front page is a landing page with pricing (`web/pages/index.vue`), anyone may sign up (`AUTH_REGISTRATION=open` in `.env`), and `/app` (`web/pages/app/index.vue`, its island `web/components/Workspace.vue`) is the page behind the sign-in, where the product goes. Taking payment is not built.
+
+**Who can read what.** Everyone who signs up is a `viewer`, and a viewer may read every record of every resource guarded by role (`auth.Per`, as `weft scaffold` writes it): one customer would read another's. Before you keep anything that belongs to one account, give the record its owner (the user's id, from `auth.UserOf(ctx)`) and have its routes answer only that user's records; `auth.Per` alone does not.
 [[end]]
 ## Commands
 
