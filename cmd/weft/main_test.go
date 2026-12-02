@@ -35,11 +35,23 @@ func TestUnknownCommand(t *testing.T) {
 	}
 }
 
+// weft alone, and weft help, say where to start before the list of
+// commands: the two lines that make an app and run it, and that a command
+// explains itself with --help. Every command is listed, and nothing is
+// coloured off a terminal.
 func TestHelp(t *testing.T) {
-	for _, args := range [][]string{{}, {"help"}} {
-		code, out, _ := runCmd(args...)
-		if code != 0 || !strings.Contains(out, "version") {
-			t.Fatalf("args %v: exit %d, stdout %q", args, code, out)
+	for _, args := range [][]string{{}, {"help"}, {"--help"}, {"-h"}} {
+		code, out, errs := runCmd(args...)
+		if code != 0 || errs != "" || !strings.HasPrefix(out, "weft — one UI system for Go and Vue applications\n\nStart:\n  weft create myapp      make an app (weft create --help lists its templates)\n  cd myapp && weft dev   run it while you work\n\nUsage: weft <command>\n\nCommands:\n") {
+			t.Fatalf("args %v: exit %d, stdout %q, stderr %q", args, code, out, errs)
+		}
+		if !strings.HasSuffix(out, "\nRun weft <command> --help for a command's usage.\n") || strings.Contains(out, "\x1b") {
+			t.Errorf("args %v: the help does not end by saying how to ask a command, or is coloured: %q", args, out)
+		}
+		for name, c := range commands {
+			if !strings.Contains(out, "\n  "+name+" ") || !strings.Contains(out, c.summary+"\n") {
+				t.Errorf("args %v: the help does not list %s with its summary", args, name)
+			}
 		}
 	}
 }
