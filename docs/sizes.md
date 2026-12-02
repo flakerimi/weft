@@ -54,7 +54,7 @@ component uses. Neither is counted in the rows below.
 | CommandPalette | 11.60 | — | 1.92 | 13.51 |
 | ConfirmDialog | 6.70 | 0.70 | 1.96 | 8.66 |
 | Container | 0.77 | — | 0.14 | 0.92 |
-| ContextMenu | 14.64 | — | 1.90 | 16.54 |
+| ContextMenu | 14.61 | — | 1.90 | 16.51 |
 | Cta | 2.70 | 0.69 | 1.79 | 4.49 |
 | DataTable | 42.84 | 2.06 | 5.71 | 48.56 |
 | DatePicker | 11.83 | 14.84 | 2.72 | 14.55 |
