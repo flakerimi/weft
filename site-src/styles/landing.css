@@ -92,8 +92,8 @@
    command by hand: each a deep bar with CopyCommand's saffron (warning)
    button, the prompt's edged in saffron. The prompt shows two lines at
    most, cut with an ellipsis (the whole text is in the page, and its button
-   copies it whole); the command stays on one line, and scrolls in its box
-   where it is longer. */
+   copies it whole); the command wraps when the box is narrower than it is,
+   rather than scrolling sideways. */
 .landing-label { margin: 0 0 8px; font-size: 14px; color: var(--weft-color-text-muted); }
 .landing-prompt, .landing-install { max-inline-size: 480px; }
 .landing-prompt { margin-block-end: 20px; }
@@ -130,12 +130,9 @@
   --weft-tone-fg: var(--weft-color-text);
 }
 .landing-install .copy-command__text {
-  padding: 14px 16px;
-  font-size: 13.5px;
-  white-space: nowrap;
-  overflow-wrap: normal;
-  overflow-x: auto;
-  scrollbar-width: none;
+  padding: 14px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .landing-install .copy-command__text::before { content: "$ "; color: var(--site-saffron); }
 .landing-prompt .copy-button, .landing-install .copy-command .copy-button {
@@ -501,7 +498,7 @@
   .landing-adapt { grid-template-columns: minmax(0, 1fr); grid-template-areas: "code" "pointer" "touch" "demo"; }
   .landing-band { padding-block-start: 88px; }
   .landing-bench { padding: 20px; }
-  .landing-install .copy-command__text { padding: 13px 12px; font-size: 13px; }
+  .landing-install .copy-command__text { padding: 13px 12px; }
   #agent-prompt { margin-inline: 12px; }
   .landing-tile__stage { padding: 24px 16px; }
   .landing-end { grid-template-columns: minmax(0, 1fr); }
