@@ -14,9 +14,17 @@ label. `title` names the app at the top of the sidebar (and in the header
 when there is no sidebar), linking to `to`; the `brand` slot replaces it.
 Slots: `header` (the header's middle), `actions` (its end), `sidebar` (in
 place of the navigation built from `items`), `footer` (the bottom of the
-sidebar, and of the menu sheet), and the default slot, the page in `<main>`.
+sidebar, and of the menu sheet), and the default slot, the page in `<main>`
+(a `Page` in it draws no `<main>` of its own).
 It emits `select(item, event)` for an item chosen anywhere; sheets close
 when an item is chosen.
+
+**In a page of a Weft app.** The toggle and the sheets run in the browser,
+and an island takes props, not slots, so a shell cannot be an island round
+a page drawn on the server. Draw the shell and what is inside it in one
+component, a screen, and make that the page's island:
+`<Island when="load" :component="OrdersScreen" />`. A shell that no island
+holds keeps its links, and its toggle and menu button do nothing.
 
 Inside a WeftProvider marked `inset` (a preview drawn inside a page) the
 default slot goes in a `<div>`, so that page keeps its one `<main>`, and the

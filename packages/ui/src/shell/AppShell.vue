@@ -37,6 +37,7 @@ import { useViewportWidth } from '../adaptive/useWidth.ts'
 import { focus, focused } from '../headless/dom.ts'
 import { useControllable } from '../headless/useControllable.ts'
 import { useId } from '../headless/useId.ts'
+import { provideMain } from '../layout/landmark.ts'
 import NavigationMenu from '../navigation/NavigationMenu.vue'
 import { navGroups, type NavItem } from '../navigation/nav.ts'
 import Sheet from '../overlays/Sheet.vue'
@@ -95,6 +96,8 @@ const weft = useWeft()
 // its own, and keeps nothing: a sidebar collapsed in a preview must not
 // collapse the next one drawn.
 const inset = weft.inset.value
+// Where it draws the <main>, a Page inside it draws none of its own.
+if (!inset) provideMain(true)
 const persist = inset ? false : props.persist
 const id = useId('app-shell')
 const sidebarId = `${id}-sidebar`

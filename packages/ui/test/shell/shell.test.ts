@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import HeaderCases from '../fixtures/shell/HeaderCases.vue'
 import ShellCases from '../fixtures/shell/ShellCases.vue'
+import ShellPageCase from '../fixtures/shell/ShellPageCase.vue'
 import { splitBar } from '../../src/shell/appShell.ts'
 import { mount } from '../mount.ts'
 import { press as pressKey } from '../keyboard.ts'
@@ -57,6 +58,15 @@ describe('AppShell, wide', () => {
     } finally {
       unstyle()
     }
+  })
+
+  it('is the one main landmark when a Page is inside it: the Page keeps its h1 and draws no main of its own', async () => {
+    // A document has one main. The shell draws it, and a Page inside, as an
+    // app's page is, was drawing a second one inside the first.
+    await mountAt(ShellPageCase as unknown as typeof ShellCases, {})
+    expect($$('main')).toHaveLength(1)
+    expect($('main.weft-app-shell__main div.weft-page .inside')).not.toBeNull()
+    expect($('main.weft-app-shell__main h1.weft-page__title')!.textContent).toBe('Reports')
   })
 
   it('inside a WeftProvider marked inset (a preview of a page), draws its content in no main landmark', async () => {
