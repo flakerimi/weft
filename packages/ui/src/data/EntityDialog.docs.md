@@ -28,7 +28,11 @@ whose label defaults to the sentence-cased field name (`firstName` →
 - `enum` (or a `fields` entry's `items`) with four or fewer choices renders a
   horizontal `RadioGroup` on regular and wide viewports and a `Select` when
   narrow; five or more choices render a `Select`. An optional non-nullable
-  enum prepends `labels.noneOption` (default `"None"`).
+  enum prepends `labels.noneOption` (default `"None"`). A required number
+  chosen from `items`, as a relation's id is from the related records,
+  starts unchosen (`null`) unless `defaults` gives it or 0 is one of the
+  choices: the control shows its `placeholder`, and the form says it is
+  required, where it used to show "0".
 - `kind: 'boolean'` (or `type: 'boolean'`) renders a `Checkbox` (or a `Switch`
   with `control: 'switch'`).
 - `kind: 'number'` (or `type: 'number'`) renders an `InputNumber` with `min`

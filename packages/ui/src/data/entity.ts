@@ -255,7 +255,14 @@ export function initialDraft<T extends object, TInput extends object>(
     } else if (k === 'boolean') {
       out[name] = false
     } else if (k === 'number') {
-      out[name] = rule?.enum?.length ? Number(rule.enum[0]) : 0
+      // A required number chosen from a list, as a relation's id is from the
+      // related records, starts unchosen when 0 is not one of the choices: 0
+      // would be shown as "0" and sent as a record there is not. Unchosen,
+      // the control shows its placeholder and the form says it is required.
+      const items = fields?.find((f) => f.name === name)?.items
+      const zeroIsAChoice = items?.some((item) => (typeof item === 'object' ? item.value : Number(item)) === 0)
+      if (rule?.enum?.length) out[name] = Number(rule.enum[0])
+      else out[name] = rule?.required && items && !zeroIsAChoice ? null : 0
     } else if (k === 'list') {
       out[name] = []
     } else if (k === 'record' || k === 'object') {

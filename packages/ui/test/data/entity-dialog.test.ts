@@ -88,6 +88,31 @@ describe('entity helpers', () => {
     })
   })
 
+  it('starts a required number that is chosen from a list unchosen, when 0 is not one of the choices', () => {
+    // A relation's id is a required number picked from the related records.
+    // It started as 0, which the select showed as "0" and which no record has;
+    // unchosen, the select shows its placeholder and the form says "This is required."
+    const schema: EntitySchema = {
+      customer_id: { kind: 'number', required: true },
+      total: { kind: 'number', required: true },
+      level: { kind: 'number', required: true },
+      rank: { kind: 'number' },
+    }
+    const fields: EntityFieldConfig[] = [
+      { name: 'customer_id', control: 'select', items: [{ label: 'Ada', value: 3 }] },
+      // 0 is one of these choices, so it is where the field starts.
+      { name: 'level', control: 'select', items: [{ label: 'None', value: 0 }, { label: 'One', value: 1 }] },
+      // Not required: it keeps 0, which the control offers as its "none".
+      { name: 'rank', control: 'select', items: [{ label: 'First', value: 1 }] },
+    ]
+    expect(initialDraft(schema, null, undefined, fields)).toEqual({ customer_id: null, total: 0, level: 0, rank: 0 })
+    // The choices may still be on their way: unchosen all the same.
+    expect(initialDraft(schema, null, undefined, [{ name: 'customer_id', control: 'select', items: [] }])).toMatchObject({ customer_id: null, total: 0 })
+    // A default, and the record being edited, still give the value.
+    expect(initialDraft(schema, null, { customer_id: 3 }, fields)).toMatchObject({ customer_id: 3 })
+    expect(initialDraft(schema, { customer_id: 7, total: 2, level: 1, rank: 1 }, undefined, fields)).toEqual({ customer_id: 7, total: 2, level: 1, rank: 1 })
+  })
+
   it('diffs only changed fields against the original record, normalizing nullable empty to null', () => {
     const was: Item = { id: 1, name: 'Kettle', price: 32, sale: 24, status: 'live' }
     expect(changes({ name: 'Kettle', price: 32, sale: 24, status: 'live' }, was, SCHEMA)).toEqual({})
