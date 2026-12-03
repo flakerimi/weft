@@ -11,9 +11,54 @@ installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
 ## Unreleased
 
-From the team's reviews of the whole (Codex: security and the site and CLI in a browser; Neon: docs against code and the templates in a browser), which 1.1.1 went out without.
+The whole of Weft reviewed by three, every finding fixed, and the app `weft create` makes redesigned (the owner, 2026-12-03: "we want full release", "make beautiful templates for kick start new app"). Codex read the security of the whole and drove the site and the CLI in a browser; Neon read the docs against the code and drove the six templates in a browser at 390, 768 and 1440 px; Fable redesigned the templates and wrote the fixes with Neon. 1.1.1 went out without those reviews.
+
+### A new app, as it first looks
+
+- **The default and blank apps open on the page asking the app's Go API**, and showing the answer and how long it took, live: the two ends named by their files, a thread drawn across when it asks, **Ask again**. Under it, what to change first, each with its file. Change the message in `app/hello/routes.go`, save, press Ask again.
+- **The landing and SaaS pages read as finished pages**: real words for one made-up product, an order desk for small shops, a picture of it in the hero drawn by Weft's own components, how it works in three steps, what shops say, prices, questions. Replace the words, list by list.
+- **The docs template's front page lists the docs themselves**, each with what it is for, read from `web/content/docs/` at build.
+- **The dashboard's totals are money and a status has its colour.**
+- **A new app has an icon**, `web/public/favicon.svg`, so its console no longer starts with a 404.
+
+### What did nothing when pressed (Neon's browser pass, U-5 to U-9)
+
+A control that needs the browser was drawn with no island round it, in four of the six templates as 1.1.1 made them. An app made with 1.1.0 or 1.1.1 has these too: the fix is in the template, so compare with a new one.
+
+- **dashboard:** the sidebar's toggle and, on a narrow screen, the menu did nothing. Each page now draws its screen, the frame and what is in it, as one island (`web/components/DashboardScreen.vue` and its four siblings).
+- **docs:** under 860 px there was no way to the other pages. The sidebar is now a drawer the header's Menu button opens, by HTML's own `popover`, so the docs still ship no script.
+- **landing and SaaS:** the header's menu on a narrow screen, the questions, which never opened, and the SaaS prices' switch between a month and a year. Each is an island now; the landing's header only where the screen is narrow.
+- **Every page has one main landmark.** The dashboard's had two, and five front pages none.
+- The dashboard opened a live stream, and was refused, for a visitor on the way to sign in. In the SaaS app, setting up the owner or choosing a password ended on the landing page; it ends in `/app`.
+- So that it stays so, the tests read every page `weft build` writes for each template and fail for a control that needs the browser outside an island, and for a page without exactly one main.
+
+### Security (Codex, S-1 to S-5)
 
 - **The SaaS template gives a sign-up nothing** (S-1, high). Anyone may sign up to it, a sign-up is a viewer, and a viewer's default reads every record guarded by role, so the first resource scaffolded into the app would have shown every customer every other's records. `warp/auth` has a new option, `auth.Only(role, permissions...)`, which gives a role exactly what it names in place of its default; the template's `app/modules.go` gives the viewer nothing and the member `*:read`, and its `app/access_test.go` fails if a viewer can read. An app 1.1.0 or 1.1.1 made with `--saas` should take the same line: `auth.Module(auth.Only(auth.RoleViewer), auth.Grant(auth.RoleMember, "*:read"))`. Records scoped to their user, with an example, come next (`coming-next.md`).
+- **`weft upgrade` writes nothing outside the app** (S-2). A folder of the app that is a link to somewhere else took the files written into it there: the account pages an older app lacks, the module list, `.weft/AGENTS.md`, the `web/dist` marker. They are now read and written through the app's folder opened as a root; such a link stops the upgrade before anything is written, with a sentence naming the file.
+- **`weft update` reads no more than a release holds** (S-3): the version, the checksums, the archive (128 MB) and the `weft` unpacked from it (256 MB) each have a bound, and past one the update stops and the installed `weft` stays.
+- **A download that begins on HTTPS stays on it** (S-5): `weft update` and the installer for macOS and Linux follow no redirect to plain HTTP. **Open:** the Windows installer, `install.ps1`, is unchanged; PowerShell 7.4 and later refuse that redirect themselves, Windows PowerShell 5.1 may not, and there was no Windows to run a change on.
+- A template layer's list of what it takes out of the app is checked with `filepath.Localize` and applied inside the app's folder (S-4).
+
+### The CLI (Neon, with Codex's findings)
+
+- `weft dev` on a colour terminal showed none of its steps, and gave its child processes no terminal (G-24); and a new app's `weft dev` logged `OPTIONS / status=404` before its address (U-CLI-2).
+- `weft catalog <a near name>`, and the MCP's `catalog_get`, offer the names that start with or hold what was typed first, each once: `weft catalog tab` now says Tabs, Table, DataTable (G-25).
+- `weft version --help` and `weft update --help` print their usage on standard output and exit 0, as every command does, and refuse what is not a flag with exit 2 (U-CLI-1, G-16).
+- A scaffolded detail page asks the session again on a 401, as the list does, and carries no helper it does not use (G-11).
+- `weft create` says of a folder it cannot read that it cannot be read.
+
+### The docs, against the code (Neon, G-6 to G-23)
+
+- The components skill no longer lists `weft mcp`, `weft check` and the lint rules as planned; the first Go handler's test compiles as written; "Create an app" shows the owner made with a password, and the page counts a new app builds; the README's status is 1.1's.
+- An app's own notes say what is true of its template: who `GET /api/hello` answers, how others get an account, what `weft scaffold` needs (only `data.Module()`).
+- The guides on Warp, types from Go and serving, and the Go reference, have the modules, routes, fields and `warp.Differ` the code has.
+- New in the guide to pages and islands, and in the site skill: what belongs in an island, an island of a `@weft/ui` component, and a frame and its page as one island.
+
+### Components
+
+- A `Page` inside an `AppShell` draws a `<div>` and keeps its `h1`: the shell's `<main>` is the page's one.
+- A `Sparkline` in a narrow container drew its plot 180 px tall in its 40 px, over what stood under it.
 
 ## 1.1.1
 

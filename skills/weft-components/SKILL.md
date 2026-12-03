@@ -90,7 +90,7 @@ const save = (values: typeof state) => api.settings.save(values)
 </template>
 ```
 
-On a page the build renders, a form works only inside an `Island` (see `weft-site`).
+On a page the build renders, what opens, switches or sends when pressed (a form, a menu, tabs, an accordion) works only inside an `Island` (see `weft-site`); a Weft component can be the island itself: `<Island when="visible" :component="Faq" :props="{ items }" />`.
 
 ## The adaptive rules
 
