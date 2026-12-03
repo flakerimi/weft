@@ -725,7 +725,7 @@ func (r *resource) viewVue() string {
 	}
 	ui := "entityProblem, useParams"
 	if r.Auth {
-		ui = "entityProblem, requireSession, useParams"
+		ui = "entityProblem, requireSession, sessionEnded, useParams"
 	}
 	if userField != nil {
 		ui += ", useSession"
@@ -760,9 +760,33 @@ func (r *resource) viewVue() string {
 		fmt.Fprintf(&b, "    const id = idOf(useParams('/%s/:id').id)\n    if (id === null) missing.value = true\n    else record.value = await api.%s.show(id)\n", r.Plural, r.API)
 	}
 	b.WriteString("  } catch (e) {\n    if (e instanceof ApiError && e.status === 404) missing.value = true\n")
+	if r.Auth {
+		b.WriteString("    else if (e instanceof ApiError && e.status === 401) void sessionEnded()\n")
+	}
 	b.WriteString("    // Said as the components say it: no answer, a non-Warp answer, or a bug.\n    else problem.value = entityProblem(e, new Set()).message\n")
 	b.WriteString("  } finally {\n    loading.value = false\n  }\n})\n\n")
-	b.WriteString("const shown = (v: unknown) => (v == null ? '' : String(v))\nconst number = (v: number | null | undefined) => (v == null ? '' : v.toLocaleString())\nconst moment = (v: string | null | undefined) => (v == null ? '' : new Date(v).toLocaleString())\nconst yesNo = (v: boolean | null | undefined) => (v == null ? '' : v ? 'Yes' : 'No')\n")
+	var hasShown, hasNumber, hasBool bool
+	for _, f := range r.Fields {
+		switch f.Type {
+		case "belongs_to", "many_to_many", "date", "datetime", "image", "file":
+		case "int", "float":
+			hasNumber = true
+		case "bool":
+			hasBool = true
+		default:
+			hasShown = true
+		}
+	}
+	if hasShown {
+		b.WriteString("const shown = (v: unknown) => (v == null ? '' : String(v))\n")
+	}
+	if hasNumber {
+		b.WriteString("const number = (v: number | null | undefined) => (v == null ? '' : v.toLocaleString())\n")
+	}
+	b.WriteString("const moment = (v: string | null | undefined) => (v == null ? '' : new Date(v).toLocaleString())\n")
+	if hasBool {
+		b.WriteString("const yesNo = (v: boolean | null | undefined) => (v == null ? '' : v ? 'Yes' : 'No')\n")
+	}
 	b.WriteString("</script>\n\n<template>\n")
 	// The record, which a Guard holds when the routes have permissions.
 	var v strings.Builder

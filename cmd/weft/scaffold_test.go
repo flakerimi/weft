@@ -278,7 +278,7 @@ func TestScaffoldDateFieldsWritePages(t *testing.T) {
 	}
 	view := files["web/components/EventView.vue"]
 	for _, want := range []string{
-		"import { entityProblem, requireSession, useParams, wireTimeText } from '@weft/ui'",
+		"import { entityProblem, requireSession, sessionEnded, useParams, wireTimeText } from '@weft/ui'",
 		"<span>Due: {{ wireTimeText(record.due, 'date') }}</span>",
 		"<span>Starts: {{ wireTimeText(record.starts, 'datetime') }}</span>",
 	} {
@@ -858,7 +858,8 @@ func TestScaffoldWritesPages(t *testing.T) {
 	view := files["web/components/LineItemView.vue"]
 	for _, want := range []string{
 		"<script setup vapor lang=\"ts\">",
-		"import { entityProblem, requireSession, useParams } from '@weft/ui'",
+		"import { entityProblem, requireSession, sessionEnded, useParams } from '@weft/ui'",
+		"else if (e instanceof ApiError && e.status === 401) void sessionEnded()",
 		// A failure is said as the components say it: a non-Warp answer
 		// (code http) the unavailable sentence, no reach the unreachable one.
 		"else problem.value = entityProblem(e, new Set()).message",
@@ -903,9 +904,14 @@ func TestScaffoldPagesUsePerm(t *testing.T) {
 				t.Errorf("NotesTable.vue lacks %q:\n%s", want, table)
 			}
 		}
-		for _, want := range []string{"<Guard perm=\"notes:read\">", "requireSession({ perm: 'notes:read' })"} {
+		for _, want := range []string{"<Guard perm=\"notes:read\">", "requireSession({ perm: 'notes:read' })", "if (e instanceof ApiError && e.status === 401) void sessionEnded()"} {
 			if !strings.Contains(view, want) {
 				t.Errorf("NoteView.vue lacks %q:\n%s", want, view)
+			}
+		}
+		for _, unused := range []string{"const yesNo", "const number"} {
+			if strings.Contains(view, unused) {
+				t.Errorf("NoteView.vue has unused helper %q:\n%s", unused, view)
 			}
 		}
 		for name, src := range map[string]string{"NotesTable.vue": table, "NoteView.vue": view} {
@@ -924,6 +930,11 @@ func TestScaffoldPagesUsePerm(t *testing.T) {
 	}
 	if src := files["web/components/NotesTable.vue"]; !strings.Contains(src, "<DataTable\n    :resource=\"api.notes\"") {
 		t.Errorf("NotesTable.vue:\n%s", src)
+	}
+	// A resource with a bool field emits yesNo; one with an int/float emits number.
+	files, _ = planned(t, templateModules, false, "task", "title", "done:bool")
+	if view := files["web/components/TaskView.vue"]; !strings.Contains(view, "const yesNo = ") || !strings.Contains(view, "yesNo(record.done)") || strings.Contains(view, "const number = ") {
+		t.Errorf("TaskView.vue:\n%s", view)
 	}
 }
 
@@ -1015,7 +1026,7 @@ func TestScaffoldUserBelongsToPages(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"import { entityProblem, requireSession, useParams, useSession, type SessionUser } from '@weft/ui'",
+		"import { entityProblem, requireSession, sessionEnded, useParams, useSession, type SessionUser } from '@weft/ui'",
 		"    const visitor = await requireSession({ perm: 'notes:read' })\n    if (!visitor) return\n",
 		"      userName.value = await userNameOf(record.value.user_id, record.value.user?.name, visitor)\n",
 		"  if (id === visitor.id) return visitor.email\n",
