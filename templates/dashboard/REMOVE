@@ -3,3 +3,4 @@
 app/hello
 web/components/Hello.vue
 web/components/AccountLinks.vue
+web/components/OwnerNotice.vue

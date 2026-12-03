@@ -28,18 +28,97 @@ const defaultBase = "https://weft.base.al"
 // executablePath finds the binary to replace; tests point it elsewhere.
 var executablePath = os.Executable
 
-var httpClient = &http.Client{Timeout: 2 * time.Minute}
+var httpClient = &http.Client{Timeout: 2 * time.Minute, CheckRedirect: staysOnHTTPS}
+
+// What an update reads is bounded, each by itself, so a server that answers
+// without end, or an archive that unpacks to far more than it is, stops the
+// update and fills neither memory nor disk. A release's archive is about
+// 5 MB and the weft inside about 13 MB; tests lower the bounds.
+var (
+	maxPointer int64 = 1 << 10   // releases/latest: one version
+	maxSums    int64 = 64 << 10  // SHA256SUMS: a line for each archive
+	maxArchive int64 = 128 << 20 // the archive, as downloaded
+	maxBinary  int64 = 256 << 20 // the weft unpacked from it
+)
+
+// insecureRedirect is a redirect from HTTPS to anything else. It is not
+// followed: the version, the archive and its checksums would all come over a
+// line that anyone on the way can write to.
+type insecureRedirect struct{ from, to string }
+
+func (e *insecureRedirect) Error() string {
+	return fmt.Sprintf("%s redirects to %s, which is not HTTPS, so nothing was downloaded.", e.from, e.to)
+}
+
+// staysOnHTTPS is the client's redirect policy: at most ten, as net/http's
+// own, and none from HTTPS to another scheme. A redirect that stays on HTTPS
+// is followed (the site sends an older version's files to its GitHub
+// Release), and so is one from plain HTTP, which only a WEFT_BASE someone set
+// to a local mirror begins on.
+func staysOnHTTPS(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return &insecureRedirect{from: via[0].URL.String(), to: req.URL.Scheme + "://" + req.URL.Host + req.URL.Path}
+	}
+	return nil
+}
+
+// tooLarge is an answer longer than its bound.
+type tooLarge struct {
+	url   string
+	limit int64
+}
+
+func (e *tooLarge) Error() string {
+	return fmt.Sprintf("%s is larger than %s, which it never is in a release of weft, so nothing was installed; check WEFT_BASE if you set it.", e.url, sizeText(e.limit))
+}
+
+// asTooLarge is errors.As for a tooLarge.
+func asTooLarge(err error, target **tooLarge) bool { return errors.As(err, target) }
+
+// sizeText is n bytes as a bound is said: in MB or KB when it is that much.
+func sizeText(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%d MB", n>>20)
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KB", n>>10)
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// refused is the sentence of a download that was stopped for what it is, a
+// redirect off HTTPS or an answer past its bound, which says more than that
+// the file could not be had.
+func refused(err error) (updateError, bool) {
+	var off *insecureRedirect
+	var big *tooLarge
+	switch {
+	case errors.As(err, &off):
+		return updateError(off.Error()), true
+	case errors.As(err, &big):
+		return updateError(big.Error()), true
+	}
+	return "", false
+}
 
 type updateError string
 
 func (e updateError) Error() string { return string(e) }
 
 func updateCmd(args []string, stdout, stderr io.Writer) int {
+	const usage = "usage is weft update [--check] [--version <version>]."
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	check := fs.Bool("check", false, "only report whether a newer version exists")
 	pinned := fs.String("version", "", "install this version instead of the latest")
-	if err := fs.Parse(args); err != nil {
+	if code, done := flagsFailed(fs.Parse(args), "update", usage, stdout, stderr); done {
+		return code
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "weft update: %q is not a flag; %s\n", fs.Arg(0), usage)
 		return 2
 	}
 	if err := update(stdout, *check, *pinned); err != nil {
@@ -69,8 +148,11 @@ func update(stdout io.Writer, check bool, pinned string) error {
 
 	target := pinned
 	if target == "" {
-		latest, err := fetch(base + "/releases/latest")
+		latest, err := fetch(base+"/releases/latest", maxPointer)
 		if err != nil {
+			if said, ok := refused(err); ok {
+				return said
+			}
 			return updateError(fmt.Sprintf("could not reach %s to find the latest version.", base))
 		}
 		target = strings.TrimSpace(string(latest))
@@ -91,12 +173,18 @@ func update(stdout io.Writer, check bool, pinned string) error {
 	platform := runtime.GOOS + "/" + runtime.GOARCH
 	name := archiveName(runtime.GOOS, runtime.GOARCH)
 	url := fmt.Sprintf("%s/releases/%s", base, target)
-	archive, err := fetch(url + "/" + name)
+	archive, err := fetch(url+"/"+name, maxArchive)
 	if err != nil {
+		if said, ok := refused(err); ok {
+			return said
+		}
 		return updateError(fmt.Sprintf("there is no weft %s for %s at %s.", target, platform, base))
 	}
-	sums, err := fetch(url + "/SHA256SUMS")
+	sums, err := fetch(url+"/SHA256SUMS", maxSums)
 	if err != nil {
+		if said, ok := refused(err); ok {
+			return said
+		}
 		return updateError(fmt.Sprintf("could not download %s/SHA256SUMS.", url))
 	}
 	if !checksumMatches(sums, name, archive) {
@@ -113,7 +201,9 @@ func update(stdout io.Writer, check bool, pinned string) error {
 	return nil
 }
 
-func fetch(url string) ([]byte, error) {
+// fetch reads what url answers, up to limit bytes: an answer that says it is
+// longer is not read, and one that turns out longer is read no further.
+func fetch(url string, limit int64) ([]byte, error) {
 	res, err := httpClient.Get(url)
 	if err != nil {
 		return nil, err
@@ -122,7 +212,33 @@ func fetch(url string) ([]byte, error) {
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", url, res.Status)
 	}
-	return io.ReadAll(res.Body)
+	if res.ContentLength > limit {
+		return nil, &tooLarge{url, limit}
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, &tooLarge{url, limit}
+	}
+	return body, nil
+}
+
+// readBinary reads the weft an archive holds, up to maxBinary.
+func readBinary(r io.Reader) ([]byte, error) {
+	binary, err := io.ReadAll(io.LimitReader(r, maxBinary+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(binary)) > maxBinary {
+		return nil, errBinaryTooLarge()
+	}
+	return binary, nil
+}
+
+func errBinaryTooLarge() error {
+	return fmt.Errorf("the weft inside is larger than %s", sizeText(maxBinary))
 }
 
 func checksumMatches(sums []byte, name string, data []byte) bool {
@@ -158,23 +274,31 @@ func extract(name string, archive []byte) ([]byte, error) {
 	}
 	for _, f := range zr.File {
 		if path.Base(f.Name) == "weft.exe" && f.Mode().IsRegular() {
+			if f.UncompressedSize64 > uint64(maxBinary) {
+				return nil, errBinaryTooLarge()
+			}
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err
 			}
 			defer rc.Close()
-			return io.ReadAll(rc)
+			return readBinary(rc)
 		}
 	}
 	return nil, errors.New("no weft.exe inside")
 }
+
+// tarSlack is what a tar holding one weft has besides it: headers and padding.
+const tarSlack = 1 << 20
 
 func extractBinary(archive []byte) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		return nil, err
 	}
-	tr := tar.NewReader(gz)
+	// What is unpacked on the way to the weft counts too: an entry before it
+	// that unpacks without end is read no further than the bound.
+	tr := tar.NewReader(io.LimitReader(gz, maxBinary+tarSlack))
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -184,7 +308,10 @@ func extractBinary(archive []byte) ([]byte, error) {
 			return nil, err
 		}
 		if filepath.Base(h.Name) == "weft" && h.Typeflag == tar.TypeReg {
-			return io.ReadAll(tr)
+			if h.Size > maxBinary {
+				return nil, errBinaryTooLarge()
+			}
+			return readBinary(tr)
 		}
 	}
 }

@@ -34,7 +34,7 @@ component uses. Neither is counted in the rows below.
 | --- | ---: | ---: | ---: | ---: |
 | Accordion | 2.79 | — | 0.76 | 3.55 |
 | Alert | 2.85 | 0.70 | 1.72 | 4.57 |
-| AppShell | 18.57 | 0.70 | 3.79 | 22.36 |
+| AppShell | 18.62 | 0.70 | 3.79 | 22.41 |
 | AreaChart | 4.81 | — | 1.45 | 6.26 |
 | Avatar | 1.33 | — | 0.52 | 1.85 |
 | AvatarGroup | 1.35 | — | 0.40 | 1.74 |
@@ -83,14 +83,14 @@ component uses. Neither is counted in the rows below.
 | InputNumber | 3.10 | — | 1.00 | 4.10 |
 | InputTags | 4.67 | — | 1.24 | 5.91 |
 | InputTime | 6.42 | — | 0.95 | 7.37 |
-| Island | 0.77 | — | 0.25 | 1.03 |
+| Island | 0.81 | — | 0.25 | 1.06 |
 | Kbd | 0.59 | — | 0.27 | 0.86 |
 | LineChart | 4.67 | — | 1.45 | 6.12 |
 | Link | 0.87 | — | 0.32 | 1.20 |
 | Listbox | 8.67 | — | 1.54 | 10.21 |
 | NavigationMenu | 16.78 | 0.70 | 3.04 | 19.82 |
 | OverlayPanel | 1.98 | 0.70 | 1.51 | 3.49 |
-| Page | 1.90 | 0.70 | 1.39 | 3.29 |
+| Page | 1.92 | 0.70 | 1.39 | 3.30 |
 | Pagination | 3.22 | 0.70 | 1.41 | 4.62 |
 | PinInput | 2.94 | — | 0.53 | 3.47 |
 | Popover | 13.64 | 0.70 | 2.55 | 16.19 |
@@ -104,7 +104,7 @@ component uses. Neither is counted in the rows below.
 | Sheet | 6.60 | 0.70 | 2.27 | 8.87 |
 | Skeleton | 0.53 | — | 0.45 | 0.97 |
 | Slider | 3.38 | — | 1.02 | 4.39 |
-| Sparkline | 2.89 | — | 1.50 | 4.38 |
+| Sparkline | 2.89 | — | 1.50 | 4.39 |
 | Spinner | 0.51 | — | 0.53 | 1.04 |
 | Stack | 0.35 | — | 0.27 | 0.62 |
 | StatCard | 2.83 | — | 1.06 | 3.88 |
@@ -121,7 +121,7 @@ component uses. Neither is counted in the rows below.
 | ToggleGroup | 3.70 | 0.70 | 1.39 | 5.09 |
 | Tooltip | 10.87 | 0.69 | 1.71 | 12.58 |
 | Tree | 3.95 | — | 0.74 | 4.69 |
-| WeftProvider | 0.98 | — | 0.27 | 1.25 |
+| WeftProvider | 1.00 | — | 0.27 | 1.27 |
 
 The five heaviest: DataTable (48.56 KB), EntityDialog (38.30 KB), DateRangePicker (28.47 KB), Combobox (25.05 KB), Select (22.70 KB).
 

@@ -59,9 +59,8 @@ func interrupt(cmd *exec.Cmd) error {
 	return cmd.Process.Signal(os.Interrupt)
 }
 
-// pin and unpin do nothing on Unix: no id is given out again before its
+// unpin does nothing on Unix: no id is given out again before its
 // process is waited for, and child.stop signals a group only before then.
-func pin(*exec.Cmd)   {}
 func unpin(*exec.Cmd) {}
 
 // setAside does nothing: on Unix a build replaces a running binary's file,

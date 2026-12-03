@@ -1,19 +1,13 @@
 <script setup vapor lang="ts">
+// The account of whoever is signed in. The page is its screen, one island: the frame's sidebar toggle
+// and its menu on a narrow screen run in the browser, and an island takes
+// no slot, so the frame and what is inside it hydrate together.
 import { useHead } from '@weft/ui'
-import AccountPanel from '../components/AccountPanel.vue'
-import AppFrame from '../components/AppFrame.vue'
+import AccountScreen from '../components/AccountScreen.vue'
 
 useHead({ title: 'Your account', description: 'Your name, password, sessions and API keys.' })
 </script>
 
 <template>
-  <AppFrame current="/account">
-    <Container style="--weft-page-max: 44rem">
-      <Page title="Your account" description="Your name, password, sessions and API keys.">
-        <Section>
-          <Island when="load" :component="AccountPanel" />
-        </Section>
-      </Page>
-    </Container>
-  </AppFrame>
+  <Island when="load" :component="AccountScreen" />
 </template>

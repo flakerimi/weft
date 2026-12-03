@@ -200,6 +200,18 @@ The server renders the button, so it shows before any script runs. The island ru
 - **Props that JSON can carry:** strings, finite numbers, booleans, `null`, arrays and plain objects. The build refuses anything else and names the prop.
 - **Its own CSS.** The page inlines the CSS of everything the island's file uses, not only what the server drew, since the browser may draw the rest later. That includes what it loads on demand with `import()`, such as a DatePicker's popover and calendar.
 
+### What belongs in an island
+
+Whatever a person presses that then opens, switches or sends: outside an island it is drawn, and pressing it does nothing. Of Weft's components that is an `Accordion` (so a `Faq`), a `Pricing` with `cycles`, a `Header` with a `menu` slot, `Tabs`, a `Dialog`, a `Form`, a `DataTable`, and an `AppShell`, for its sidebar toggle and its menu on a narrow screen. A link, a `Button` with `to`, a `Card` or a `Hero` needs none.
+
+The island may be a component of `@weft/ui` itself, when its props are plain data:
+
+```vue
+<Island when="visible" :component="Faq" :props="{ title: 'Questions', items, collapsible: true }" />
+```
+
+An island takes props, not slots, so a frame that runs in the browser cannot be an island round content the server draws. Draw the frame and what is inside it in one component, a screen, and make that the page's island: `weft create --dashboard` does, in `web/components/DashboardScreen.vue`. A `Header` whose menu is needed only on a narrow screen is an island only there: `when="media" media="(max-width: 639.98px)"`, as `weft create --landing` draws its own.
+
 A page with islands loads one small module script, the loader (about 0.5 KB), which sets each island's trigger. The first island that starts fetches the runtime, Vue and the hydration, once for the page; every island then shares it and loads its own code. A page with an island that starts on `load` preloads the runtime with the loader; one whose islands wait (`idle`, `visible`, `media`) fetches nothing more until one starts.
 
 ## Components without imports

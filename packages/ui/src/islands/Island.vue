@@ -1,6 +1,7 @@
 <script setup vapor lang="ts">
 import { inject, provide, useSSRContext, type Component } from 'vue'
 import { ID_SCOPE, type IdScope } from '../headless/useId.ts'
+import { provideMain } from '../layout/landmark.ts'
 import '../styles/base.css'
 
 export type IslandWhen = 'load' | 'idle' | 'visible' | 'media'
@@ -99,6 +100,9 @@ if (server) {
   // The island's ids count from its position on the page, as the island
   // runtime counts them when it hydrates the island as an app of its own.
   provide<IdScope>(ID_SCOPE, { prefix: `i${ctx?.islands?.length ?? 0}`, next: 0 })
+  // The browser hydrates the island as an app of its own, which knows of no
+  // AppShell around it: a Page the island draws is a <main> there, so here too.
+  provideMain(false)
   if (ctx) (ctx.islands ??= []).push(id)
 }
 </script>

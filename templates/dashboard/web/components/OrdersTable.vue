@@ -16,11 +16,14 @@ function listFailed(e: unknown) {
 // The dialog's date and time controls: a DatePicker, and an InputTime beside it.
 useDateFields()
 
-const number = (v: unknown) => (v == null ? '' : (v as number).toLocaleString())
+// A total is money, said as the cards over the table say it.
+const money = (v: unknown) => (v == null ? '' : (v as number).toLocaleString(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }))
+// What a status looks like: waiting, done, on its way.
+const tones = { pending: 'warning', paid: 'success', shipped: 'primary' } as const
 
 const columns: TableColumn<Order>[] = [
   { key: 'customer', label: 'Customer', sortable: true, rowHeader: true },
-  { key: 'total', label: 'Total', sortable: true, align: 'end', format: number },
+  { key: 'total', label: 'Total', sortable: true, align: 'end', format: money },
   { key: 'status', label: 'Status', sortable: true },
   { key: 'placed', label: 'Placed', sortable: true, format: (v) => wireTimeText(v, 'date') },
 ]
@@ -56,7 +59,7 @@ const fields: EntityFieldConfig[] = [
         <Link :to="`/orders/${row.id}`">{{ row.customer }}</Link>
       </template>
       <template #status-cell="{ row }">
-        <Badge v-if="row.status" :label="row.status" variant="soft" />
+        <Badge v-if="row.status" :label="row.status" variant="soft" :tone="tones[row.status as keyof typeof tones] ?? 'neutral'" />
       </template>
     </DataTable>
     <template #loading><Skeleton height="12rem" /></template>

@@ -20,7 +20,7 @@ Or on Windows, in PowerShell:
 irm https://weft.base.al/install.ps1 | iex
 ```
 
-It downloads the release for your system from `weft.base.al`, checks it against the release's `SHA256SUMS`, and puts `weft` (`weft.exe` on Windows) in `~/.local/bin` (`$HOME\.local\bin` on Windows). On macOS and Linux it tells you if that folder is not on your `PATH`; on Windows it adds the folder to your user `PATH`. Each release is also a [GitHub Release](https://github.com/flakerimi/weft/releases), `v<version>`, with the same archives and the same `SHA256SUMS`. Windows builds start with 0.0.21.
+It downloads the release for your system from `weft.base.al`, checks it against the release's `SHA256SUMS`, and puts `weft` (`weft.exe` on Windows) in `~/.local/bin` (`$HOME\.local\bin` on Windows). On macOS and Linux a download that begins on HTTPS follows no redirect to plain HTTP. On macOS and Linux it tells you if that folder is not on your `PATH`; on Windows it adds the folder to your user `PATH`. Each release is also a [GitHub Release](https://github.com/flakerimi/weft/releases), `v<version>`, with the same archives and the same `SHA256SUMS`. Windows builds start with 0.0.21.
 
 Check that it works:
 

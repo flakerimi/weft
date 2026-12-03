@@ -3,7 +3,7 @@
 [[.Name]] is a Weft app: Go serves the API (a `warp.App`, from `github.com/flakerimi/weft/warp`, with a list of modules) and the pages the build writes, in one binary. Weft [[.Version]] is unpacked in `.weft/`, which `weft` writes and you do not edit.
 [[if .LocalGo]]Go finds Warp in `.weft/go`, which `go.mod` replaces `github.com/flakerimi/weft` with, since a development build of `weft` made this app.[[else]]Go gets Warp from GitHub: `go.mod` requires `github.com/flakerimi/weft` at the tag of this app's Weft release, and `go.sum` holds its checksums; commit both, and move the version with `weft upgrade`, not by hand.[[end]]
 
-It was made with `weft create --[[.Template]]`: [[if eq .Template "landing"]]a marketing site, one page of Weft's landing blocks (`Hero`, `FeatureGrid`, `Testimonials`, `Pricing`, `Faq`, `Cta`) between a header and a footer[[else if eq .Template "docs"]]a documentation site, whose pages are the Markdown files of `web/content/docs/`[[else]]pages and a Go API[[end]], with no database and no login.
+It was made with `weft create --[[.Template]]`: [[if eq .Template "landing"]]a marketing site, one page of Weft's landing blocks (`Hero`, `FeatureGrid`, `Testimonials`, `Pricing`, `Faq`, `Cta`) between a header and a footer, written for a made-up product, to replace; its questions, and its header where the screen is narrow, are islands, since each has something to press[[else if eq .Template "docs"]]a documentation site, whose pages are the Markdown files of `web/content/docs/`, listed on the front page; on a narrow screen its sidebar is a drawer the header's Menu button opens, with no script[[else]]pages and a Go API[[end]], with no database and no login.
 
 ## Commands
 
@@ -22,7 +22,7 @@ pnpm typecheck  # check the Vue files
 
 To add a route, add it in a module's `Register` with `warp.Get(app, "/path", fn)`; to add a module, make `app/<name>/` with a `Module()` and list it in `app/modules.go`. `weft dev` and `weft build` write the typed client again, so a page calls the new route as `api.<module>.<name>()`.
 
-To keep records, add the database: import a driver in `main.go` (`_ "modernc.org/sqlite"`, with `go get modernc.org/sqlite`), list `data.Module()` in `app/modules.go` after `middleware.Module()`, and set `DB_DRIVER` and `DB_URL` in `.env` (https://weft.base.al/docs/guides/data). To sign people in, list `mail.Module()` and `auth.Module()` after it and set `AUTH_SECRET` and `AUTH_OWNER_EMAIL` (https://weft.base.al/docs/guides/login); `weft create <name>` without a template makes an app that has both, with the pages, to copy from. `weft scaffold`, which writes a resource, needs both.
+To keep records, add the database: import a driver in `main.go` (`_ "modernc.org/sqlite"`, with `go get modernc.org/sqlite`), list `data.Module()` in `app/modules.go` after `middleware.Module()`, and set `DB_DRIVER` and `DB_URL` in `.env` (https://weft.base.al/docs/guides/data). To sign people in, list `mail.Module()` and `auth.Module()` after it and set `AUTH_SECRET` and `AUTH_OWNER_EMAIL` (https://weft.base.al/docs/guides/login); `weft create <name>` without a template makes an app that has both, with the pages, to copy from. `weft scaffold`, which writes a resource, needs `data.Module()` (without `auth.Module()`, its routes are open).
 
 Until the first `weft build`, `web/dist` holds only an empty marker (`weft create` writes it, `weft unpack` puts it back in a fresh clone), so Go commands work; a binary built from it refuses to start, saying the pages are not built.
 
@@ -36,7 +36,8 @@ Until the first `weft build`, `web/dist` holds only an empty marker (`weft creat
 | `.env`, `.env.sample` | The settings: the port, and the middleware's, commented with their defaults; `.env` is not committed, `.env.sample` is and says what each one is |
 | `eslint.config.js`, `.mcp.json` | Weft's lint rules for your editor and `weft check`, and the MCP server (`weft mcp`) a client such as Claude Code starts |
 | `web/pages/` | One page per `.vue` file; its path is the route |
-| `web/components/` | Your components; an island is one used with `Island` |
+| `web/components/` | Your components; an island is one used with `Island`, and the only thing that runs in the browser: a form, a menu, tabs, a dialog, an accordion, a table that edits or an `AppShell` drawn outside one does nothing when pressed. An island takes props, not slots, and may be a `@weft/ui` component itself (`<Island when="visible" :component="Faq" :props="{ items }" />`) |
+| `web/public/` | Files served as they are; `favicon.svg` is the icon in the browser's tab, yours to replace |
 [[- if eq .Template "docs"]]
 | `web/content/docs/` | The docs, a Markdown file a page: its path is the address under `/docs`, its frontmatter has `title`, `description` and `order`. The build stops on a broken link, a missing image or bad frontmatter |
 | `web/content.config.ts` | The collections of `web/content/`: `docs` |
@@ -49,6 +50,7 @@ Until the first `weft build`, `web/dist` holds only an empty marker (`weft creat
 
 - Call the server only through `api` from `web/.weft-types/api.ts`; never write `fetch` or a URL under `/api`.
 - Use a Weft component wherever one exists: never write a raw `<button>`, `<input>`, `<select>` or `<dialog>`, and never hand-roll a menu, a popover or a date field.
+- What opens, switches or sends when pressed works only in an `Island`.
 - Before you write markup, run `weft catalog` for the list of components, then `weft catalog <Name>` for each one you use: its props, events, slots and an example; `weft catalog --find <word>` when you do not know the name. Never read `.weft/catalog/components.json` whole: it is too large.
 - Lay pages out with `Page`, `Section`, `Stack` and `Grid`, not with custom CSS.
 - Every component is `<script setup vapor lang="ts">`. Never use the Options API, `getCurrentInstance` or VNode render functions, nor another UI library.

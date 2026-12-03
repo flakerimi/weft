@@ -58,7 +58,7 @@ Ctrl-C stops `weft dev`.
 weft build
 ```
 
-It prints `weft: built 3 pages into web/dist`, for `index`, `about` and `404`, then `Built myapp`.
+It prints `weft: built 10 pages into web/dist`, for the app's nine pages and `about`, then `Built myapp`.
 
 ## What the build writes
 

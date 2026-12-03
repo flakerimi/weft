@@ -9,9 +9,9 @@ A Weft site is a folder of Vue pages. `weft-build-pages` renders each to HTML at
 
 ## Where you work
 
-An app is made with `weft create <name>` (`--help` lists its templates): the `weft` command carries Weft's packages, which are not on npm, and unpacks them into the app's `.weft/`, which you never edit. You need Go 1.26, Node 22.18 or later and pnpm 10. The site is `web/`, its Go API `app/`:
+An app is made with `weft create <name>` (`--help` lists its templates): `weft` carries Weft's packages, which are not on npm, and unpacks them into the app's `.weft/`, which you never edit. You need Go 1.26, Node 22.18 or later and pnpm 10. The site is `web/`, its Go API `app/`:
 
-- `weft dev` runs the page dev server beside the Go API, rendering a page when asked for and reloading on a change;
+- `weft dev` runs the page dev server beside the Go API, rendering a page when asked and reloading on a change;
 - `weft build` runs `weft-build-pages --root web --out web/dist` with the app's theme, then builds the binary. It prints `weft: built N pages into web/dist`.
 
 ## The layout of a site
@@ -31,9 +31,9 @@ myapp/
   main.go               the server (see weft-go)
 ```
 
-The build writes icon tags in every page's `<head>` itself, one for each of `favicon.ico`, `favicon.svg` and `apple-touch-icon.png` in `web/public/`, with no setting: leave them out of `useHead`.
+The build writes an icon tag in every page's `<head>` for each of `favicon.ico`, `favicon.svg` and `apple-touch-icon.png` in `web/public/`: leave them out of `useHead`.
 
-In the Weft repository a site is a workspace package (like `site-src/`) whose `build` runs `weft-build-pages --root . --out dist`; its page dev server is `weft-dev --root <site>`, from `@weft/vite`.
+In the Weft repository a site is a workspace package (`site-src/`): `weft-build-pages --root . --out dist` builds it, and `weft-dev --root <site>` serves it while you work.
 
 ## Pages and routes
 
@@ -76,7 +76,7 @@ const props = defineProps<{ slug: string }>()
 </script>
 ```
 
-A page for records made after the build exports `runtime = true` instead: built once, it is served as a shell for every matching path no other page has. An island on it reads the params in the browser with `useParams(route)` in `onMounted`.
+A page for records made after the build exports `runtime = true` instead: built once, it is the shell of every matching path no other page has. An island on it reads the params in the browser with `useParams(route)` in `onMounted`.
 
 `useHead({ title, description, image })` writes `<title>`, description and Open Graph tags. Every page gets speculation rules and view transitions.
 
@@ -90,6 +90,7 @@ Wrap only what must run in the browser, such as a form, a menu or a dialog:
 
 - `when` is `load`, `idle`, `visible` or `media` (then also `media="(min-width: 1024px)"`).
 - The island's file name is its id: two islands may not share one.
+- It takes props, not slots: an `AppShell` and its page are one island.
 - Props must survive JSON: strings, finite numbers, booleans, `null`, arrays and plain objects; anything else fails the build, naming the prop.
 - The server renders the island too, so it shows before any script runs. Read input and width through `useWeft()` and `useWidth()`, which answer `pointer` and `wide` on the server; `useLive`, `useLiveSeries`, `useDateFields()` and `useFileFields()` run inside the island.
 - `usePrePaint(id, code)` runs before the first paint: to measure width-adaptive components (`useWidth`), copy a stored preference onto `<html>`, or, as `Form` does, stop a submit before the island is live (so `Form` belongs in an island).
@@ -112,7 +113,7 @@ export default { docs: { schema: { section: 'string?' } } } satisfies ContentCon
 
 - Every page needs `title` and `description`; `order` is optional; the `schema` adds fields.
 - A collection takes `base`, the route it is served at (default `/<name>`); `dir`, a folder outside `content/` such as `../skills`; `index`, the file that is its folder's page, such as `SKILL.md`; and `titleField`, which reads the title from another field, such as `name`.
-- A collection's folder holds only pages and their images; any other file fails the build, so a skill kept as a collection (`skills/<name>/SKILL.md`) cannot yet carry supporting files like scripts or templates.
+- A collection's folder holds only pages and their images; any other file fails the build, so a skill kept as a collection (`skills/<name>/SKILL.md`) cannot yet carry scripts or templates.
 
 Pages read content on the server only, from `virtual:weft/content`:
 
@@ -124,7 +125,7 @@ A code block marked `sh copy` is a part of its own, so the page can put a copy i
 
 ## Raw files beside the pages
 
-A page's setup can write a file into the build, such as JSON for agents, compressed and listed in the manifest:
+A page's setup can write a file into the build, compressed and listed in the manifest:
 
 ```ts
 import { useFile } from 'virtual:weft/files'
@@ -136,7 +137,7 @@ The path starts with `/` and is not under `/pages/` or `/assets/`. Two pages may
 
 ## Checks that fail the build
 
-The build stops with one sentence naming the file, and often the line, when:
+The build stops with a sentence naming the file, often the line, when:
 
 - two files make the same route, or a dynamic page has neither `getPaths()` nor `runtime`, or both;
 - an island's prop is not JSON, or an island is not a `.vue` file the page imports;
@@ -152,8 +153,8 @@ Fix the cause; never weaken the check.
 
 ## Do not
 
-- Use `createApp`, `createVaporApp` or a client router for pages: the build renders them and `Island` hydrates.
-- Make an island of content that never changes, or of a whole page.
+- Use `createApp`, `createVaporApp` or a client router: the build renders pages and `Island` hydrates.
+- Make an island of content that never changes, or of a whole site page.
 - Read `window`, `document` or `localStorage` during setup; do it in `onMounted`.
 - Add a dependency without checking the latest version with `npm view <pkg> version`.
 - Commit `dist/`: it is ignored and rebuilt.

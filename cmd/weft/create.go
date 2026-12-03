@@ -196,7 +196,11 @@ func createCmd(args []string, stdout, stderr io.Writer) int {
 	if entries, err := os.ReadDir(name); err == nil && len(entries) > 0 {
 		fmt.Fprintf(stderr, "weft create: %s already exists and is not empty; choose another name or move it away.\n", name)
 		return 1
-	} else if _, statErr := os.Stat(name); err != nil && statErr == nil {
+	} else if info, statErr := os.Stat(name); err != nil && statErr == nil {
+		if info.IsDir() {
+			fmt.Fprintf(stderr, "weft create: %s already exists and cannot be read; choose another name or move it away.\n", name)
+			return 1
+		}
 		fmt.Fprintf(stderr, "weft create: %s already exists and is not a folder; choose another name or move it away.\n", name)
 		return 1
 	}
@@ -322,10 +326,6 @@ func (t appTemplate) ownerLines(app string, o owner) string {
 	return ownerLines(app, o)
 }
 
-// writeTemplate writes the bundle's template/ folder into dir. A file ending
-// .tmpl is rendered with the delimiters [[ and ]] (Vue uses {{ }}) and loses
-// the suffix; gitignore.tmpl, env.tmpl and env.sample.tmpl become .gitignore,
-// .env and .env.sample.
 // writeLayer writes a template's layer over the app in dir: the paths its
 // REMOVE file lists are taken out (a path a line, of a file or a folder of
 // the app, # for a comment), then its files are written as writeTemplate
@@ -336,22 +336,42 @@ func writeLayer(bundle fs.FS, layer, dir string, data templateData) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	// What a list names is taken out inside the app's folder, opened as a
+	// root: a name that leaves it is the layer's mistake, and is refused by
+	// the system too, whatever the name turns out to mean on this one.
+	var root *os.Root
 	for line := range strings.SplitSeq(string(list), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		// Inside the app, by its own name: a path that leaves it is the layer's mistake.
-		if !fs.ValidPath(line) || line == "." {
+		// Localize takes a path of slashes to this system's, and refuses one
+		// that is not a plain path below here: .., a root, and on Windows a
+		// drive, a backslash or a device's name, which fs.ValidPath lets by.
+		local, err := filepath.Localize(line)
+		if err != nil || line == "." {
 			return fmt.Errorf("%s/REMOVE names %q, which is not a path inside the app", folder, line)
 		}
-		if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(line))); err != nil {
+		if root == nil {
+			if root, err = os.OpenRoot(dir); err != nil {
+				return err
+			}
+			defer root.Close()
+		}
+		if err := root.RemoveAll(local); err != nil {
+			if leavesApp(err) {
+				return fmt.Errorf("%s/REMOVE names %q, which is not a path inside the app: a link on the way to it leaves the app's folder", folder, line)
+			}
 			return err
 		}
 	}
 	return writeTemplate(bundle, folder, dir, data)
 }
 
+// writeTemplate writes the bundle's folder into dir. A file ending .tmpl is
+// rendered with the delimiters [[ and ]] (Vue uses {{ }}) and loses the
+// suffix; gitignore.tmpl, env.tmpl and env.sample.tmpl become .gitignore,
+// .env and .env.sample.
 func writeTemplate(bundle fs.FS, folder, dir string, data templateData) error {
 	src, err := fs.Sub(bundle, folder)
 	if err != nil {

@@ -19,7 +19,7 @@ On this page you learn how people other than the owner get an account: by an inv
 
 Any other value stops the app: `AUTH_REGISTRATION is "maybe"; set it to open, invite or closed in .env.` `GET /api/auth/settings` answers `{"registration": "invite", "api_keys": false, "setup": false, "mail_logged": true}` (`setup` while no user exists, `mail_logged` while mail is printed and not sent), which the login page reads to show a link to sign up.
 
-**`open` suits only an app whose records every account may read.** A `viewer` has `*:read`, so a stranger who signs up can read every record of every resource guarded by `auth.Per`. Leave it at `invite` unless that is what you want; an owner can raise a viewer's role on `/users`.
+**`open` suits only an app whose records every account may read.** A `viewer` has `*:read`, so a stranger who signs up can read every record of every resource guarded by `auth.Per`. Leave it at `invite` unless that is what you want, or give the viewer nothing with [`auth.Only`](login.md#roles-and-permissions), as the SaaS template does; an owner can raise a viewer's role on `/users`.
 
 ## The mailed link
 

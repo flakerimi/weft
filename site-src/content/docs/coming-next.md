@@ -39,7 +39,7 @@ The login works today, with four roles, sessions, invitations, sign-up, password
 
 ## Scaffolding and app blocks
 
-`weft scaffold`, the app template, `DataTable` (server-side paging, sorting, debounced search and filtering over the list shape) and `EntityDialog` (creating and editing records from a form schema, dates, times and files included) work today ([weft scaffold](reference/scaffold.md), [Components](/components)).
+`weft scaffold`, the app template, `DataTable` (server-side paging, sorting, debounced search and filtering over the list shape) and `EntityDialog` (creating and editing records from a form schema, dates, times and files included) work today ([weft scaffold](reference/scaffold.md), [Components](/weft/components)).
 
 ## The browser's rules and Go's
 
@@ -57,7 +57,7 @@ The login works today, with four roles, sessions, invitations, sign-up, password
 Phase W7: `jobs`, for work on a schedule; `i18n`, for translated fields; and `docs`, an OpenAPI document at `/api/openapi.json`. The [middleware](guides/middleware.md) module works today; not yet, also W7:
 
 - CORS, for an API called from pages on another origin;
-- a `Content-Security-Policy` with `script-src`, naming the page build's inline scripts by their hashes (in 0.6.0).
+- a `Content-Security-Policy` with `script-src`, naming the page build's inline scripts by their hashes.
 
 ## Errors
 

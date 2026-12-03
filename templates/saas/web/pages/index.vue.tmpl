@@ -1,55 +1,69 @@
 <script setup vapor lang="ts">
 // The landing page: Weft's landing blocks, top to bottom, drawn on the
-// server. The words are placeholders: each block reads the list beside it
-// here. Every plan's button leads to /register, where anyone may sign up
+// server. The words are for a made-up product, an order desk for small
+// shops, so the page reads as a finished one: replace them with yours, list
+// by list, take a block out, or add one (weft catalog --find landing). The
+// picture in the hero is web/components/ProductPreview.vue.
+// Every plan's button leads to /register, where anyone may sign up
 // (AUTH_REGISTRATION=open in .env); taking payment is yours to add.
-import { useHead, type ActionItem, type FaqItem, type FeatureItem, type PricingPlan } from '@weft/ui'
+//
+// Three parts run in the browser, so each is an island: the header, which
+// says who is signed in and, on a narrow screen, opens its menu; the prices,
+// for their switch between a month and a year; and the questions, which open
+// when pressed. A block with something to press belongs in an island; the
+// rest ships no script.
+import { Faq, Pricing, useHead, type ActionItem, type FaqItem, type FeatureItem, type PricingPlan, type TestimonialItem } from '@weft/ui'
+import ProductPreview from '../components/ProductPreview.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import SiteHeader from '../components/SiteHeader.vue'
 
-useHead({ title: '[[.Name]]', description: 'Say in one sentence what [[.Name]] does and who it is for.' })
+useHead({ title: '[[.Name]] — every order, from paid to shipped, on one screen', description: '[[.Name]] gathers a shop’s orders, customers and payments in one place, and keeps the list current as they change.' })
 
 const actions: ActionItem[] = [
   { label: 'Start free', to: '/register' },
-  { label: 'See the plans', to: '/#pricing' },
+  { label: 'See how it works', to: '/#how' },
 ]
 
-const features: FeatureItem[] = [
-  { icon: 'zap', title: 'Fast from the first visit', description: 'Say the first thing people get: what is quicker, simpler or cheaper with you.' },
-  { icon: 'shield', title: 'Safe by default', description: 'Say what they no longer have to worry about.' },
-  { icon: 'users', title: 'Made for teams', description: 'The owner invites people from /users, each with a role.' },
-  { icon: 'chart-line', title: 'Numbers you can act on', description: 'Say what they can see or measure that they could not before.' },
-  { icon: 'plug', title: 'An API with keys', description: 'Set API_KEYS=on and each account makes keys on /account.' },
-  { icon: 'life-buoy', title: 'Help when you need it', description: 'Say how people reach you, and how soon you answer.' },
+/** The three steps, in the order they happen. */
+const steps: FeatureItem[] = [
+  { icon: 'plug', title: 'Connect your shop', description: 'Point your checkout at [[.Name]], or bring in a file of the orders you already have.' },
+  { icon: 'inbox', title: 'Orders arrive as they are placed', description: 'Each one is on the list the moment it is made, with its customer and its total.' },
+  { icon: 'package-check', title: 'Mark them paid, then shipped', description: 'One press each. Everyone looking at the list sees the change at once.' },
+]
+
+const quotes: TestimonialItem[] = [
+  { quote: 'We stopped keeping a spreadsheet next to the till. The list is the truth now.', author: 'Avery Quinn', role: 'Northline Cycles' },
+  { quote: 'I check what is waiting to be paid before my first coffee, on my phone.', author: 'Sam Okafor', role: 'Brightside Books' },
+  { quote: 'Two of us work the same morning rush without stepping on each other.', author: 'Mira Castell', role: 'Juniper Tea' },
 ]
 
 const plans: PricingPlan[] = [
   {
     title: 'Starter',
-    description: 'For trying it out.',
+    description: 'For a shop finding its feet.',
     price: 'Free',
-    features: ['One project', 'Community help'],
+    features: ['100 orders a month', 'One shop', 'Export to a file'],
     action: { label: 'Start free', to: '/register' },
   },
   {
-    title: 'Team',
-    description: 'For a team that ships.',
+    title: 'Shop',
+    description: 'For a shop with a queue.',
     price: { monthly: '$29', yearly: '$24' },
     period: '/ month',
     billingNote: { yearly: 'Billed $288 a year' },
-    badge: 'Most popular',
+    badge: 'Most shops choose this',
     highlight: true,
-    features: ['Unlimited projects', 'Five seats', 'Email help within a day'],
-    action: { label: 'Choose Team', to: '/register' },
+    features: ['Unlimited orders', 'Everyone in the shop', 'Reminders for unpaid orders'],
+    action: { label: 'Choose Shop', to: '/register' },
   },
   {
-    title: 'Business',
-    description: 'For a company.',
-    price: { monthly: '$99', yearly: '$82' },
+    title: 'Several shops',
+    description: 'For more than one counter.',
+    price: { monthly: '$79', yearly: '$66' },
     period: '/ month',
-    billingNote: { yearly: 'Billed $984 a year' },
-    features: ['Everything in Team', 'Unlimited seats', 'A person to call'],
-    action: { label: 'Choose Business', to: '/register' },
+    billingNote: { yearly: 'Billed $792 a year' },
+    features: ['Everything in Shop', 'Up to ten shops', 'A person to call'],
+    action: { label: 'Choose Several shops', to: '/register' },
   },
 ]
 const cycles = [
@@ -58,35 +72,67 @@ const cycles = [
 ]
 
 const questions: FaqItem[] = [
-  { label: 'Can I try it before I pay?', content: 'Answer the question people ask most before they sign up.' },
-  { label: 'What happens to my data if I leave?', content: 'Answer plainly; this is where trust is won.' },
-  { label: 'Can I change plan later?', content: 'Say how, and what happens to what they have paid.' },
+  { label: 'Do I need a card to try it?', content: 'No. Starter is free for as long as you like, and asks for no card.' },
+  { label: 'What happens to my orders if I stop paying?', content: 'They stay yours. A shop that goes back to Starter keeps every order it has, and can export them at any time.' },
+  { label: 'Does it work with the checkout I already have?', content: 'If your checkout can send a webhook or export a file, yes. If you are not sure, ask us and we will look at it with you.' },
 ]
 </script>
 
 <template>
   <div id="top" data-weft-surface="landing">
-    <SiteHeader />
-    <Container>
-      <Stack :gap="8">
-        <Hero
-          headline="New"
-          title="One sentence that says what [[.Name]] does"
-          description="A second sentence for who it is for and why they should care. Keep it to what a visitor needs to decide to sign up."
-          :actions="actions"
-        />
-        <section id="features">
-          <FeatureGrid headline="Features" title="Everything you need to say yes" description="Six things it does, each in a line." :items="features" />
-        </section>
-        <section id="pricing">
-          <Pricing headline="Pricing" title="A plan for every size" description="Change a plan, or cancel, at any time." :plans="plans" :cycles="cycles" cycle-label="Billing" />
-        </section>
-        <section id="questions">
-          <Faq headline="Questions" title="Asked before signing up" :items="questions" collapsible />
-        </section>
-        <Cta variant="soft" title="Ready to start?" description="It takes two minutes, and the first project is free." :actions="[actions[0]!]" />
-      </Stack>
-    </Container>
+    <Island when="load" :component="SiteHeader" />
+    <main>
+      <Container>
+        <div class="site-flow">
+          <Hero
+            title="Every order, from paid to shipped, on one screen."
+            description="[[.Name]] gathers a shop’s orders, customers and payments in one place, and keeps the list current as they change. Nobody has to ask what happened to an order."
+            :actions="actions"
+            orientation="horizontal"
+          >
+            <template #background><div class="site-warp" /></template>
+            <ProductPreview />
+          </Hero>
+          <section id="how">
+            <FeatureGrid title="How it works" description="Three steps, and the first takes a few minutes." :items="steps" variant="plain" :cols="{ narrow: 1, regular: 3, wide: 3 }" />
+          </section>
+          <Testimonials title="From shops that use it" :items="quotes" />
+          <section id="pricing">
+            <Island
+              when="visible"
+              :component="Pricing"
+              :props="{ align: 'start', title: 'One price for the shop', description: 'However many of you work the counter. Change plan, or stop, at any time.', plans, cycles, cycleLabel: 'Billing' }"
+            />
+          </section>
+          <section id="questions">
+            <Island when="visible" :component="Faq" :props="{ title: 'Before you start', items: questions, collapsible: true }" />
+          </section>
+          <Cta variant="soft" title="Start with your next order." description="Setting up takes a few minutes, and Starter is free." :actions="[actions[0]!]" />
+        </div>
+      </Container>
+    </main>
     <SiteFooter />
   </div>
 </template>
+
+<style>
+/* The page's blocks, one under another with more air between them than a
+   Stack's widest gap, which is for the parts of one block. */
+.site-flow {
+  display: grid;
+  gap: clamp(3.5rem, 2rem + 5vw, 6rem);
+  padding-block-end: clamp(3.5rem, 2rem + 5vw, 6rem);
+}
+.site-flow > * { min-inline-size: 0; }
+
+/* Behind the heading: hairlines that fade out downwards, as the threads a
+   loom holds. Only --weft-* tokens, each with a fallback, so the page takes
+   any theme, light or dark. */
+.site-warp {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(90deg, var(--weft-color-border, #d0d5dd) 0 1px, transparent 1px 56px);
+  opacity: 0.55;
+  mask-image: linear-gradient(to bottom, black, transparent 92%);
+}
+</style>

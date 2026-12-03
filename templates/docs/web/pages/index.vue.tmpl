@@ -1,27 +1,41 @@
 <script setup vapor lang="ts">
-// The front page: what the docs are for, and the way in. The docs
-// themselves are the Markdown files of web/content/docs/.
-import { useHead, type ActionItem, type FeatureItem } from '@weft/ui'
+// The front page: what the docs are for, the way in, and their contents,
+// read from web/content/docs/ when the site is built, so a page you add is
+// listed here too, in the sidebar's order. The sentence under the name is
+// yours to write.
+import { useHead, type ActionItem } from '@weft/ui'
+import { useCollection } from 'virtual:weft/content'
+import '../styles/docs.css'
 import SiteHeader from '../components/SiteHeader.vue'
 
 useHead({ title: '[[.Name]]', description: 'The documentation of [[.Name]].' })
 
 const actions: ActionItem[] = [{ label: 'Read the docs', to: '/docs' }]
-const sections: FeatureItem[] = [
-  { icon: 'rocket', title: 'Start here', description: 'What this is, and the first steps.', to: '/docs' },
-  { icon: 'pencil', title: 'Write a page', description: 'A Markdown file with a title is a page.', to: '/docs/guides/write-a-page' },
-  { icon: 'folder-tree', title: 'Organise', description: 'Folders, the order of the sidebar, and links.', to: '/docs/guides/organise' },
-]
+const pages = useCollection('docs')
 </script>
 
 <template>
   <div data-weft-surface="landing">
     <SiteHeader />
-    <Container>
-      <Stack :gap="8">
-        <Hero title="[[.Name]]" description="Say in a sentence what these docs cover and who they are for." :actions="actions" />
-        <FeatureGrid :items="sections" variant="plain" />
-      </Stack>
-    </Container>
+    <main>
+      <Container>
+        <Hero
+          title="[[.Name]]"
+          description="How [[.Name]] works and how to use it, from the first step on. Start at the top, or go straight to the page you need."
+          :actions="actions"
+          orientation="horizontal"
+        >
+          <nav class="docs-contents" aria-labelledby="docs-contents-title">
+            <p id="docs-contents-title">In these docs</p>
+            <ol>
+              <li v-for="page in pages" :key="page.slug">
+                <Link :to="page.path" standalone>{{ page.title }}</Link>
+                <span>{{ page.description }}</span>
+              </li>
+            </ol>
+          </nav>
+        </Hero>
+      </Container>
+    </main>
   </div>
 </template>

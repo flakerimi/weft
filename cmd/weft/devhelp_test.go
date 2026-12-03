@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -200,4 +203,65 @@ func refuses(addr string) bool {
 		c.Close()
 	}
 	return false
+}
+
+// readyListener closes ready once Serve has entered its Accept loop.
+type readyListener struct {
+	net.Listener
+	once  sync.Once
+	ready chan struct{}
+}
+
+func (l *readyListener) Accept() (net.Conn, error) {
+	l.once.Do(func() { close(l.ready) })
+	return l.Listener.Accept()
+}
+
+// listening probes the Go server's TCP listener without sending an HTTP
+// request, so a fresh app's middleware never logs an OPTIONS / 404 before
+// weft dev prints its address.
+func TestDevAPIProbeDoesNotHitHTTPHandler(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rl := &readyListener{Listener: ln, ready: make(chan struct{})}
+	var hits atomic.Int32
+	var srvErr syncBuffer
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		}),
+		ErrorLog: log.New(&srvErr, "", 0),
+	}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = srv.Serve(rl)
+	}()
+	t.Cleanup(func() {
+		srv.Close()
+		<-served
+	})
+	<-rl.ready
+
+	addr := ln.Addr().String()
+	if !listening(addr) {
+		t.Fatalf("listening(%q) = false while server is listening", addr)
+	}
+	// Shut down cleanly so every accepted connection finishes before we check hits.
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-served
+	if got := hits.Load(); got != 0 {
+		t.Errorf("listening(%q) sent %d HTTP requests, want 0", addr, got)
+	}
+	if got := srvErr.String(); got != "" {
+		t.Errorf("listening(%q) caused server error log %q, want empty", addr, got)
+	}
+	if listening(addr) {
+		t.Errorf("listening(%q) = true after shutdown, want false", addr)
+	}
 }

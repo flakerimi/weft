@@ -1,8 +1,10 @@
 <script setup vapor lang="ts">
-// The bar at the top of every page, drawn on the server. On a narrow screen
-// its links are in the menu the Header opens.
+// The bar at the top of every page. On a narrow screen its links are in a
+// menu the Header opens, which runs in the browser: so the page draws the
+// bar as an island, one that starts only where the screen is that narrow
+// (when="media"), and a wide screen gets it with no script.
 const links = [
-  { label: 'Features', to: '/#features' },
+  { label: 'How it works', to: '/#how' },
   { label: 'Pricing', to: '/#pricing' },
   { label: 'Questions', to: '/#questions' },
 ]

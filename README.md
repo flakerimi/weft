@@ -32,8 +32,7 @@ Weft is the set of pieces, built once:
   styled kit underneath, no third-party names in your app code.
 - **Adaptive by default.** You write `<DatePicker v-model="day" />` once. On a
   mouse it is a popover calendar; under a finger it is a sheet with big targets.
-  No `MobileDatePicker` to remember. (The primitives land next; the layout
-  components adapt today.)
+  No `MobileDatePicker` to remember.
 - **Go-first.** One binary serves your API and embeds your Vue app. No Node in
   production.
 - **Built for agents.** Big building blocks, one way to do each thing, and a
@@ -135,35 +134,37 @@ stylesheet, not a fork. Want Tailwind for your own components? Import
 
 ## Status
 
-1.0: within 1.x an app made with Weft keeps working, and what goes is deprecated first ([the roadmap](docs/roadmap.md) says what that covers, and what comes in 1.1 and 1.2). Weft runs on the latest Vue 3.6 build, a release candidate, pinned exactly. What exists today:
+1.x: within 1.x an app made with Weft keeps working, and what goes is deprecated first ([the roadmap](docs/roadmap.md) says what that covers, and what comes next). Weft runs on the latest Vue 3.6 build, a release candidate, pinned exactly. What exists today:
 
-- `weft` CLI (`create`, `dev`, `build`, `gen`, `routes`, `unpack`,
-  `upgrade`, `catalog`, `version`, `update`), which carries Weft's packages, and the curl installer
+- `weft` CLI (`create`, `dev`, `build`, `db`, `scaffold`, `gen`, `check`, `mcp`,
+  `routes`, `unpack`, `upgrade`, `catalog`, `version`, `update`), six starter
+  templates (`app`, `blank`, `landing`, `docs`, `dashboard`, `saas`), and the
+  shell and PowerShell installers
 - tokens and six themes: `neutral`, `lisa`, `weft`, `synthwave`, `editor` and `sandstorm`
-- the adaptive core: `useWeft`, `WeftProvider`, `useWidth`
-- the Vapor components of `@weft/ui`, from layout and forms to dates,
-  overlays, navigation and a table, on a headless layer for focus, dismissal,
-  roving focus, floating and typeahead
-- `@weft/vite`: the page build, server rendering, islands, Markdown content
-  and a dev server
+- the adaptive core (`useWeft`, `WeftProvider`, `useWidth`) and 90 Vapor
+  components in `@weft/ui`: layout, forms, dates, overlays, navigation, charts,
+  `DataTable`, `EntityDialog`, and landing blocks, on a headless layer for
+  focus, dismissal, roving focus, floating and typeahead
+- `@weft/vite`: the page build, server rendering, islands, run-time pages,
+  Markdown content collections and a dev server
 - Warp, the Go side (`github.com/flakerimi/weft/warp`): an app of modules,
-  typed routes with validation, one error shape, `.env` configuration, and
-  `warp.Serve` for the embedded pages; records in SQLite (`warp/data`), a
-  login with one owner (`warp/auth`) and a test kit (`warp/warptest`); and a
-  playground that uses all of it
-- `weft gen`, which writes the TypeScript types, a typed client and the form
-  rules from the app's Go types, and `weft routes`
-- `examples/shop`, a back office with a login, a products table and a page
-  per product, which `scripts/shop.sh` runs and the suite drives
-- weft.base.al: the docs, the component gallery, the skills, and the files
-  for agents, `/index.md` (the page to point an agent at, from the next
-  release) and `/llms.txt`
+  typed routes with validation, one error shape, `.env` configuration and
+  `warp.Serve` for embedded pages; `warp/data` (SQLite, PostgreSQL and MySQL,
+  relations, soft deletes, `db.Diff`), `warp/auth` (four roles, invitations,
+  sign-up, password reset, API keys), `warp/mail`, `warp/storage` (local files),
+  `warp/events`, `warp/live` (server-sent events), `warp/middleware` (security
+  headers, request log, timeout, rate limit) and `warp/warptest`
+- `weft gen` (TypeScript types, typed client and form rules from Go), `weft scaffold`
+  (model, routes, tests and CRUD pages), `weft routes` and `weft db`
+- the agent kit: `@weft/eslint-plugin`, `weft check`, `weft mcp`, `weft catalog`,
+  Claude Code skills, `/index.md` and `/llms.txt`
+- `examples/shop`, a back office with login, roles, file uploads, live updates
+  and a products table, which `scripts/shop.sh` runs and the suite drives
+- weft.base.al: the docs, the component gallery, the skills and the agent pages
 
-Next: widening the Warp slice (more database engines and relations;
-registration, reset, roles and mail; `weft scaffold` with app blocks; the app
-template taking the shop's shape), then Warp's W6 and W7 (attachments, live
-data and more modules), app routes, the rest of the
-agent kit (lint rules, `weft check`, MCP), site features, and landing blocks.
+Next: client-side app routes and `layouts/`, more Warp modules (`jobs`, `i18n`,
+OpenAPI `docs`), S3 storage, `<Image>`, page-size budgets in `weft check`,
+`weft deploy` and more landing blocks ([Coming next](site-src/content/docs/coming-next.md)).
 The designs are
 [`docs/superpowers/specs/2026-11-20-weft-design.md`](docs/superpowers/specs/2026-11-20-weft-design.md)
 and, for the Go side,

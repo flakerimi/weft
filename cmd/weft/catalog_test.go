@@ -108,7 +108,12 @@ func TestCatalogKnowsEveryField(t *testing.T) {
 	var c struct {
 		Components []json.RawMessage
 	}
-	json.Unmarshal(b, &c)
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Components) == 0 {
+		t.Fatal("catalog/components.json has no components")
+	}
 	for _, raw := range c.Components {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
@@ -372,6 +377,11 @@ func TestCatalogUnknownName(t *testing.T) {
 		{"Picker", `weft catalog: no component named "Picker"; did you mean DatePicker, DateRangePicker?` + "\n"},
 		{"Inpt", `weft catalog: no component named "Inpt"; did you mean Input?` + "\n"},
 		{"Spreadsheet", `weft catalog: no component named "Spreadsheet"; did you mean Sheet?` + "\n"},
+		// Direct prefix/substring matches win even when an earlier catalogue entry is within edit distance (e.g. Tag before Tabs/Table).
+		{"tab", `weft catalog: no component named "tab"; did you mean Tabs, Table, DataTable?` + "\n"},
+		{"nav", `weft catalog: no component named "nav"; did you mean NavigationMenu?` + "\n"},
+		// A component matching both prose and edit distance is listed only once.
+		{"scrollbar", `weft catalog: no component named "scrollbar"; did you mean ScrollArea?` + "\n"},
 		{"qqqqqq", `weft catalog: no component named "qqqqqq"; run weft catalog to list them.` + "\n"},
 	} {
 		code, out, errs := catalog(t, "Button", c.name)

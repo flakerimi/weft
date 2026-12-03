@@ -32,12 +32,19 @@ const (
 // sayTerminal reports whether w is a terminal, where a person reads the
 // steps; a test puts its own in its place.
 var sayTerminal = func(w io.Writer) bool {
-	// What errorWriter wraps is a terminal, or it would not have wrapped it.
-	if _, ok := w.(*prefixPainter); ok {
-		return true
+	for {
+		switch u := w.(type) {
+		case *lockedWriter:
+			w = u.w
+		case *prefixPainter:
+			// What errorWriter wraps is a terminal, or it would not have wrapped it.
+			return true
+		case *os.File:
+			return isTerminal(u)
+		default:
+			return false
+		}
 	}
-	f, ok := w.(*os.File)
-	return ok && isTerminal(f)
 }
 
 // sayColour reports whether w is a terminal that takes escape codes: colour,
@@ -164,13 +171,38 @@ func (h *held) replay(stdout, stderr io.Writer) {
 }
 
 // raw is the terminal under w when w is the writer that colours a command's
-// errors, and w itself otherwise: a tool is given the terminal, so it knows
-// it writes to one, and its lines are not read for a "weft <command>:".
+// errors (including when weft dev wraps it in a lock), and w itself otherwise:
+// a tool is given the terminal, so it knows it writes to one, and its lines
+// are not read for a "weft <command>:".
 func raw(w io.Writer) io.Writer {
-	if p, ok := w.(*prefixPainter); ok {
-		return p.w
+	switch u := w.(type) {
+	case *prefixPainter:
+		return raw(u.w)
+	case *lockedWriter:
+		inner := raw(u.w)
+		if _, ok := inner.(*os.File); ok {
+			return inner
+		}
+		if inner == u.w {
+			return u
+		}
+		return &sharedLockedWriter{mu: &u.mu, w: inner}
 	}
 	return w
+}
+
+// sharedLockedWriter guards inner with an existing lockedWriter's mutex, so a
+// tool writing to raw(stderr) in tests does not race with weft dev writing to
+// stderr itself.
+type sharedLockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l *sharedLockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // spin draws label with a turning mark and the seconds passed, on one line

@@ -266,10 +266,6 @@ func startGroup(cmd *exec.Cmd) error {
 	return nil
 }
 
-// pin does nothing on Windows: every child is started with startGroup, which
-// puts it in its Job Object while still suspended.
-func pin(*exec.Cmd) {}
-
 // unpin closes the Job Object handle for cmd, if any, and waits for its
 // active process count to reach 0. Because the job carries
 // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, closing its handle also terminates any

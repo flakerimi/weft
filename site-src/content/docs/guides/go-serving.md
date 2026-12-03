@@ -23,7 +23,8 @@ For each request that is not for the API, Serve sends:
 1. the page at that path, with or without a trailing slash;
 2. else the file the manifest lists at that exact path;
 3. else, under the app's prefix (see below), the app's `index.html`;
-4. else the not-found page, `pages/404.vue`, with status 404, or a plain 404.
+4. else the first [run-time page](pages-and-islands.md#pages-for-records-made-after-the-build) whose pattern matches (`"runtime": true` in `routes.json`, such as `/products/:id`), with status 200;
+5. else the not-found page, `pages/404.vue`, with status 404, or a plain 404.
 
 It never serves the build's own files: `manifest.json`, `routes.json`, `.weft-build`, and the page files under `/pages/`.
 

@@ -16,5 +16,6 @@ web/components/PasswordForm.vue
 web/components/AccountPanel.vue
 web/components/UsersPanel.vue
 web/components/AccountLinks.vue
+web/components/OwnerNotice.vue
 web/answers.ts
 web/session-check.ts

@@ -575,6 +575,31 @@ func TestCreateRefusesExistingFolder(t *testing.T) {
 	}
 }
 
+// A name taken by something that is not a folder, and by a folder that
+// cannot be read, are each said as what they are: the second was called
+// "not a folder".
+func TestCreateRefusesWhatItCannotUse(t *testing.T) {
+	inTempDir(t, "work")
+	if err := os.WriteFile("afile", []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := create(t, "afile", "--no-install"); code != 1 || errs != "weft create: afile already exists and is not a folder; choose another name or move it away.\n" {
+		t.Errorf("a file: exit %d, stderr %q", code, errs)
+	}
+	// Whoever runs as root reads any folder, and Windows keeps no such mode.
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return
+	}
+	if err := os.Mkdir("shut", 0o000); err != nil {
+		t.Fatal(err)
+	}
+	// So that the test's folder can be removed when it ends.
+	t.Cleanup(func() { os.Chmod("shut", 0o755) })
+	if code, _, errs := create(t, "shut", "--no-install"); code != 1 || errs != "weft create: shut already exists and cannot be read; choose another name or move it away.\n" {
+		t.Errorf("a folder that cannot be read: exit %d, stderr %q", code, errs)
+	}
+}
+
 func TestCreateRefusesBadName(t *testing.T) {
 	inTempDir(t, "work")
 	for _, name := range []string{"My App", "1app", "../x"} {
@@ -1052,6 +1077,9 @@ func TestCreatedAppIsTheFrame(t *testing.T) {
 	if !exists(t, filepath.Join(app, "web", "dist", "routes.json")) {
 		t.Error("weft build did not replace weft create's web/dist")
 	}
+	// No page of a new app draws a control that needs the browser outside an
+	// island, and each has its one main landmark.
+	checkBuiltPages(t, app)
 	env, err := os.OpenFile(filepath.Join(app, ".env"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)

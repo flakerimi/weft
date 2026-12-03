@@ -8,7 +8,7 @@ useHead({ title: 'Your account', description: 'Your name, password, sessions and
 
 <template>
   <div data-weft-surface="app">
-    <SiteHeader />
+    <Island when="load" :component="SiteHeader" />
     <Container style="--weft-page-max: 44rem">
       <Page title="Your account" description="Your name, password, sessions and API keys.">
         <Section>

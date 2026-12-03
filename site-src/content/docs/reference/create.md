@@ -14,16 +14,16 @@ weft create <name> [--template app|blank|landing|docs|dashboard|saas] [--theme n
 
 ## Templates
 
-Pick a starting point with `--template <name>` or the flag of its name (`--blank`, `--landing`, `--docs`, `--dashboard`, `--saas`); one at most.
+Pick a starting point with `--template <name>` or the flag of its name (`--app`, `--blank`, `--landing`, `--docs`, `--dashboard`, `--saas`); one at most.
 
 | Template | What it starts with |
 | --- | --- |
 | `app` | The default: a Go API, SQLite (`data`), the login (`auth`) with its pages (`/login`, `/setup`, `/register`, `/forgot`, `/password`, `/account`, `/users`), mail, storage, events, live data, middleware and a `hello` route |
 | `blank` | Pages and a Go API (`middleware` and `hello`), with no database and no login: `go.mod` requires only Weft. The app's `AGENTS.md` says how to add them |
-| `landing` | `blank`, with a marketing page of the landing blocks (`Hero`, `FeatureGrid`, `Testimonials`, `Pricing`, `Faq`, `Cta`) between a header and a footer |
-| `docs` | `blank`, with a documentation site: the Markdown files of `web/content/docs/` are its pages, drawn with a sidebar, "On this page" and links to the pages before and after ([Markdown content](../guides/markdown.md)) |
-| `dashboard` | The default, with an `orders` resource as [`weft scaffold`](scaffold.md) writes one, `GET /api/orders/stats`, and a front page of `StatCard`, `BarChart` and `DonutChart` over a live `DataTable`, inside an `AppShell`. A button adds sample orders |
-| `saas` | The default, with a landing page with pricing by month and year, sign-ups open (`AUTH_REGISTRATION=open`), and `/app`, the page behind the sign-in. Taking payment is not built, and neither is keeping one account's records from another's: every sign-up is a `viewer`, who may read every record guarded by role alone ([Accounts](../guides/accounts.md)), so scope a customer's records to their user before you keep any |
+| `landing` | `blank`, with a marketing page of the landing blocks (`Hero`, `FeatureGrid`, `Testimonials`, `Pricing`, `Faq`, `Cta`) between a header and a footer, written for a made-up product so it reads as a finished page. Its questions, and its header where the screen is narrow, are islands; the rest ships no script |
+| `docs` | `blank`, with a documentation site: the Markdown files of `web/content/docs/` are its pages, drawn with a sidebar, "On this page" and links to the pages before and after ([Markdown content](../guides/markdown.md)), and listed on the front page. Under 860 px the sidebar is a drawer the header's Menu button opens. It ships no script |
+| `dashboard` | The default, with an `orders` resource as [`weft scaffold`](scaffold.md) writes one, `GET /api/orders/stats`, and a front page of `StatCard`, `BarChart` and `DonutChart` over a live `DataTable`, inside an `AppShell`. Each page draws its screen, the frame and what is in it, as one island (`web/components/DashboardScreen.vue`), so the sidebar's toggle and the narrow screen's menu run. A button adds sample orders |
+| `saas` | The default, with a landing page with pricing by month and year, sign-ups open (`AUTH_REGISTRATION=open`), and `/app`, the page behind the sign-in, where setting up the owner or choosing a password ends. A sign-up is a `viewer`, and this app gives the viewer no permission (`auth.Only(auth.RoleViewer)`), so a resource you scaffold answers a sign-up 403 until you write routes that answer a user their own records ([Login](../guides/login.md#roles-and-permissions)). Taking payment is not built |
 
 Every template's app passes `weft check`, its Go tests and `weft build` as created, and its `AGENTS.md` says which template made it.
 
@@ -31,7 +31,7 @@ Every template's app passes `weft check`, its Go tests and `weft build` as creat
 
 | Flag | What it does |
 | --- | --- |
-| `--template <name>` | Starting template: `app` (the default), `blank`, `landing`, `docs`, `dashboard` or `saas`. Each template besides `app` also has a shorthand flag (`--blank`, `--landing`, `--docs`, `--dashboard`, `--saas`). |
+| `--template <name>` | Starting template: `app` (the default), `blank`, `landing`, `docs`, `dashboard` or `saas`. Each template also has a shorthand flag (`--app`, `--blank`, `--landing`, `--docs`, `--dashboard`, `--saas`). |
 | `--theme <name>` | `neutral` (the default), `lisa`, `weft`, `synthwave`, `editor` or `sandstorm`. See [Themes](../guides/themes.md). |
 | `--module <path>` | The Go module path in `go.mod`. Default: the name. |
 | `--owner <email>\|link` | How the first owner account is set up, in templates that include the login. See [Owner setup](#owner-setup) below. |
@@ -63,6 +63,6 @@ A template without the login (`blank`, `landing`, `docs`) has no owner and asks 
 
 ## Names and refusals
 
-The name is a lowercase letter, then lowercase letters, digits and hyphens, at most 64 characters. It is also the binary's name, so `web`, `api`, `app` and `dist` are refused: the binary would land in a folder of the app. Wrong usage, such as a bad name, template, theme or flag, is one sentence (exit 2).
+The name is a lowercase letter, then lowercase letters, digits and hyphens, at most 64 characters. It is also the binary's name, so `web`, `api`, `app`, `node_modules` and `dist` are refused: the binary would land in a folder of the app. Wrong usage, such as a bad name, template, theme or flag, is one sentence (exit 2).
 
 Before writing anything it checks that `go`, `node` 22.18 or later and `pnpm` 10 or later are on `PATH`, and that the folder is missing or empty; otherwise it says `weft create: <name> already exists and is not empty; choose another name or move it away.`, or names the missing tool (exit 1). If `pnpm install` fails, the app stays, and it says `weft create: pnpm install did not finish; run pnpm install in <name> to finish.` If Go cannot download the modules, it says so, naming the network and `GOPROXY`.

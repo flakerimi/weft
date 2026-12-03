@@ -1,7 +1,7 @@
 <script setup vapor lang="ts">
 // An island: sets the owner's password with the one-time token from the
 // link the app logs at its first start (/setup#token=…), which signs the
-// owner in. The token is in the address's fragment, which never reaches a
+// owner in, and goes to `home`. The token is in the address's fragment, which never reaches a
 // server log or a Referer header; once read it is taken out of the address
 // too, so it is not in the address bar, the history or a copied link. The
 // link pasted again into the same tab changes only the fragment, so the page
@@ -10,6 +10,14 @@ import { onMounted, onUnmounted, reactive, ref, useTemplateRef } from 'vue'
 import type { FormApi } from '@weft/ui'
 import { api, schema, type SetupInput } from '../.weft-types/api.ts'
 import { formProblem } from '../answers.ts'
+
+const props = withDefaults(
+  defineProps<{
+    /** Where the owner goes once set up: the front page, unless the app's first page is elsewhere. */
+    home?: string
+  }>(),
+  { home: '/' },
+)
 
 const state = reactive<SetupInput>({ token: '', password: '' })
 const problem = ref('')
@@ -34,7 +42,7 @@ async function setUp(values: SetupInput) {
   problem.value = ''
   try {
     await api.auth.setup(values)
-    location.assign('/')
+    location.assign(props.home)
   } catch (e) {
     const { fields, message } = formProblem(e)
     // The token has no field of its own: its message goes at the top.

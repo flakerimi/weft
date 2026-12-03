@@ -1,7 +1,7 @@
 <script setup vapor lang="ts">
 // An island: sets a password with the token a mailed link carries
 // (/password#token=…), for an invitation, a sign-up or a reset, then signs
-// in and goes to the front page. The token is in the address's fragment,
+// in and goes to `home`. The token is in the address's fragment,
 // which never reaches a server log or a Referer header; once read it is
 // taken out of the address too. api.auth.token says what the link is for
 // before the form is shown, so a link that no longer works says so at once.
@@ -9,6 +9,14 @@ import { onMounted, onUnmounted, reactive, ref, useTemplateRef } from 'vue'
 import { useSession, type FormApi } from '@weft/ui'
 import { api, schema, type PasswordInput, type TokenInfo } from '../.weft-types/api.ts'
 import { formProblem } from '../answers.ts'
+
+const props = withDefaults(
+  defineProps<{
+    /** Where someone goes once their password is set: the front page, unless the app's first page is elsewhere. */
+    home?: string
+  }>(),
+  { home: '/' },
+)
 
 const state = reactive<PasswordInput>({ token: '', password: '' })
 const info = ref<TokenInfo | null>(null)
@@ -51,7 +59,7 @@ async function setPassword(values: PasswordInput) {
   try {
     await api.auth.password(values)
     await useSession().refresh()
-    location.assign('/')
+    location.assign(props.home)
   } catch (e) {
     const { fields, message } = formProblem(e)
     // The token has no field of its own: its message goes at the top.

@@ -43,6 +43,7 @@ The app has:
 | `web/pages/` | The pages. `index.vue` is `/`, `login.vue` signs in, `setup.vue` sets the owner's password, `register.vue`, `forgot.vue` and `password.vue` ask for and use a mailed link, `account.vue` and `users.vue` manage accounts, and `404.vue` is the page for an unknown path. |
 | `web/components/` | The app's own components: `Hello.vue`, an island that asks the API for a message, and the forms and panels of those pages. |
 | `web/answers.ts`, `web/session-check.ts` | What a form says when a call fails, and a check that the generated `Me` fits `@weft/ui`'s session. |
+| `web/public/` | Files served as they are. `favicon.svg` is the icon in the browser's tab, yours to replace. |
 | `app/modules.go` | The one list of the app's Go modules: `middleware`, `data`, `mail`, `events`, `storage`, `auth`, `live` and `hello`. |
 | `app/hello/` | The first module: `routes.go` has the route `GET /api/hello`, which answers anyone, and `hello_test.go` its test. |
 | `main.go`, `dist.go`, `dist_dev.go` | The Go server, a `warp.App` from `github.com/flakerimi/weft/warp`, with the SQLite driver. `dist.go` embeds the built pages. |
@@ -84,13 +85,12 @@ weft dev
 It builds the Go server, starts it beside the page server, and prints the address to open once both answer:
 
 ```text
-2026/11/27 09:00:00 Set up the owner at http://localhost:5173/setup#token=…
 weft dev: http://localhost:5173
 ```
 
-Open the setup link to choose the owner's password; it works once, while no user exists. The front page shows three cards and a badge that says `Hello from Go`, which the `Hello` island fetched from `/api/hello`. The page server sends `/api` on to the Go server.
+With the password `weft create` wrote to `.env`, sign in at `/login` (with `--owner link`, or choice 3 above, `weft dev` logs a one-time `/setup#token=…` link instead, which works once while no user exists). The front page opens with a `Hero` holding the `Hello` island, which asks `/api/hello` and shows `Hello from Go`, how fast the Go API answered, and an **Ask again** button; below it, what to change first. The page server sends `/api` on to the Go server.
 
-`web/pages/index.vue` imports only `useHead` and `Hello`: Weft's components, such as `Page`, `Section` and `Card`, need no import in a `.vue` file.
+`web/pages/index.vue` imports `useHead` and its three islands (`AccountLinks`, `Hello`, `OwnerNotice`): Weft's components, such as `Hero`, `Section`, `Stack` and `Link`, need no import in a `.vue` file.
 
 ## Change a page
 
@@ -98,7 +98,7 @@ In `web/pages/index.vue`, change `title="Welcome"` to `title="My app"` and save.
 
 ## Change the API
 
-In `app/hello/routes.go`, change `"Hello from Go"` to `"Hello from my API"` and save. `weft dev` builds the Go code again and restarts the server, and `/api/hello` answers `{"message":"Hello from my API"}`. If the build fails, `weft dev` prints the compiler's output, the last build keeps serving `/api`, and the next save tries again.
+In `app/hello/routes.go`, change `"Hello from Go"` to `"Hello from my API"` and save. `weft dev` builds the Go code again and restarts the server; click **Ask again** and the panel shows `Hello from my API` (`/api/hello` answers `{"message":"Hello from my API"}`). If the build fails, `weft dev` prints the compiler's output, the last build keeps serving `/api`, and the next save tries again.
 
 Ctrl-C stops both servers.
 
@@ -111,7 +111,7 @@ weft build
 It builds the pages into `web/dist`, then the Go binary, which embeds them:
 
 ```text
-weft: built 4 pages into web/dist
+weft: built 9 pages into web/dist
 Built myapp
 ```
 

@@ -45,19 +45,27 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if name == "" {
 		name = filepath.Base(appDir)
 	}
+	// The module list and the account files are read and written through the
+	// app's folder, opened as a root: a path that a link takes outside it is
+	// refused by the system, whatever the link was when it was looked at.
+	root, err := os.OpenRoot(appDir)
+	if err != nil {
+		return fail(stderr, "upgrade", err)
+	}
+	defer root.Close()
 	if cfg.Version == weft.Version {
 		fmt.Fprintf(stdout, "%s is already on Weft %s\n", name, weft.Version)
 		// An app moved part-way, or by an older weft, has no /password, the
 		// page every mailed link opens: it catches up on the account files,
 		// written over nothing. With /password there, a page the author
 		// removed stays removed.
-		_, noPassword := os.Stat(filepath.Join(appDir, "web", "pages", "password.vue"))
-		if src, err := os.ReadFile(filepath.Join(appDir, "app", "modules.go")); err == nil && errors.Is(noPassword, fs.ErrNotExist) && listsModule(src, authPackage) {
+		_, noPassword := root.Stat(passwordPage)
+		if src, err := root.ReadFile(modulesFile); err == nil && errors.Is(noPassword, fs.ErrNotExist) && listsModule(src, authPackage) {
 			bundle, err := openBundle()
 			if err != nil {
 				return fail(stderr, "upgrade", err)
 			}
-			added, err := addAccountFiles(bundle, appDir)
+			added, err := addAccountFiles(bundle, root)
 			for _, f := range added {
 				fmt.Fprintln(stdout, "Added "+f)
 			}
@@ -82,8 +90,19 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	// An app made before 0.2.0 lists the login without mail. What refuses
 	// does so here, before anything is written, so a refused upgrade leaves
 	// the app as it was.
-	modulesGo := filepath.Join(appDir, "app", "modules.go")
-	modules, err := os.ReadFile(modulesGo)
+	modules, err := root.ReadFile(modulesFile)
+	if leavesApp(err) {
+		return fail(stderr, "upgrade", notInApp("app/modules.go", err))
+	}
+	// So are the two folders an upgrade writes into: .weft, for the packages
+	// and the new template's AGENTS.md, and web/dist, for its marker. One
+	// that is a link out of the app stops the upgrade here, before it has
+	// written anything.
+	for _, dir := range []string{".weft", "web/dist"} {
+		if _, err := root.Stat(filepath.FromSlash(dir)); leavesApp(err) {
+			return fail(stderr, "upgrade", notInApp(dir, err))
+		}
+	}
 	moduleList, addedMail := modules, false
 	if err == nil {
 		if moduleList, addedMail, err = addMailModule(modules); err != nil {
@@ -104,19 +123,19 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, "upgrade", err)
 	}
 	// An app made by 0.0.17 or before has no web/dist marker.
-	if err := keepDist(appDir); err != nil {
+	if err := keepDistIn(root); err != nil {
 		return fail(stderr, "upgrade", err)
 	}
 	// AGENTS.md is the app's own, written over by nothing: the new
 	// template's goes into .weft, for the author to compare.
-	ownAgents, err := writeTemplateAgents(bundle, appDir, name, templateOf(appDir, cfg))
+	ownAgents, err := writeTemplateAgents(bundle, root, name, templateOf(appDir, cfg))
 	if err != nil {
 		return fail(stderr, "upgrade", err)
 	}
 	// mail.Module(), checked above, and the pages for the links it mails.
 	if addedMail {
-		if err := os.WriteFile(modulesGo, moduleList, 0o644); err != nil {
-			return fail(stderr, "upgrade", err)
+		if err := root.WriteFile(modulesFile, moduleList, 0o644); err != nil {
+			return fail(stderr, "upgrade", notInApp("app/modules.go", err))
 		}
 		fmt.Fprintln(stdout, "weft upgrade: listed mail.Module() before auth.Module() in app/modules.go, which the login needs from Weft 0.2.0.")
 	}
@@ -124,8 +143,8 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	// The account pages came with 0.2.0: an app from before has no /password,
 	// and gets them all. With /password there, a file the author removed, or
 	// the app's template left out, stays out.
-	if _, noPassword := os.Stat(filepath.Join(appDir, "web", "pages", "password.vue")); login && errors.Is(noPassword, fs.ErrNotExist) {
-		added, err := addAccountFiles(bundle, appDir)
+	if _, noPassword := root.Stat(passwordPage); login && errors.Is(noPassword, fs.ErrNotExist) {
+		added, err := addAccountFiles(bundle, root)
 		for _, f := range added {
 			fmt.Fprintln(stdout, "Added "+f)
 		}
@@ -176,32 +195,68 @@ var accountFiles = []string{
 	"web/session-check.ts",
 }
 
+// The two files of the app that upgrade looks for by name, as the app's
+// root is asked for them.
+var (
+	modulesFile  = filepath.Join("app", "modules.go")
+	passwordPage = filepath.Join("web", "pages", "password.vue")
+)
+
 // addAccountFiles writes each of accountFiles from the bundle's template that
-// the app at appDir does not have, and returns those it wrote. A file the app
-// has is the author's and is never written over; nor are other template
-// files, so a page or module the author removed does not come back.
-func addAccountFiles(bundle fs.FS, appDir string) ([]string, error) {
+// the app, opened as root, does not have, and returns those it wrote. A file
+// the app has is the author's and is never written over, a link that leads
+// nowhere included: each is made new (O_EXCL), so one that appears between
+// the look and the write stops the upgrade too. Nor are other template files
+// written, so a page or module the author removed does not come back. A
+// folder on the way that is a link out of the app is refused, not followed.
+func addAccountFiles(bundle fs.FS, root *os.Root) ([]string, error) {
 	var added []string
 	for _, f := range accountFiles {
-		target := filepath.Join(appDir, filepath.FromSlash(f))
-		if _, err := os.Lstat(target); err == nil {
+		name := filepath.FromSlash(f)
+		if _, err := root.Lstat(name); err == nil {
 			continue
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return added, err
+			return added, notInApp(f, err)
 		}
 		content, err := fs.ReadFile(bundle, "template/"+f)
 		if err != nil {
 			return added, fmt.Errorf("the bundle's template has no %s (%v); reinstall weft", f, err)
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return added, err
+		if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return added, notInApp(f, err)
 		}
-		if err := os.WriteFile(target, content, 0o644); err != nil {
+		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return added, notInApp(f, err)
+		}
+		_, err = file.Write(content)
+		if closed := file.Close(); err == nil {
+			err = closed
+		}
+		if err != nil {
 			return added, err
 		}
 		added = append(added, f)
 	}
 	return added, nil
+}
+
+// leavesApp says whether err is os.Root's refusal of a path that a link on
+// the way to it, or the file itself, takes outside the root. The os package
+// gives the refusal no name to compare with, so it is known by its words,
+// which TestLeavesApp holds to.
+func leavesApp(err error) bool {
+	var refused *fs.PathError
+	return errors.As(err, &refused) && refused.Err != nil && refused.Err.Error() == "path escapes from parent"
+}
+
+// notInApp is the sentence for file, a path in the app with slashes, when
+// err is that refusal; any other error is returned as it is.
+func notInApp(file string, err error) error {
+	if !leavesApp(err) {
+		return err
+	}
+	return fmt.Errorf("%s is not inside the app: a folder on the way to it, or the file itself, is a link that leaves the app's folder, and weft upgrade writes nothing outside it; make it a folder of the app and run weft upgrade again", file)
 }
 
 // sayWeftServe says how to move an app whose Go, in its folder's .go files,
@@ -365,8 +420,9 @@ func templateOf(appDir string, cfg appConfig) string {
 // writeTemplateAgents writes the template's AGENTS.md, rendered for the app
 // named name at this weft's version, into the app's .weft/AGENTS.md, and says
 // whether the app has an AGENTS.md of its own. A bundle with no AGENTS.md in
-// its template writes nothing.
-func writeTemplateAgents(bundle fs.FS, appDir, name, tmpl string) (own bool, err error) {
+// its template writes nothing. The app is its folder opened as a root, so
+// the file is written inside it or not at all.
+func writeTemplateAgents(bundle fs.FS, root *os.Root, name, tmpl string) (own bool, err error) {
 	// The template's own: the last of its layers that has one, or the default's.
 	file := "template/AGENTS.md.tmpl"
 	for _, t := range appTemplates {
@@ -394,9 +450,45 @@ func writeTemplateAgents(bundle fs.FS, appDir, name, tmpl string) (own bool, err
 	if err := t.Execute(&b, templateData{Name: name, Version: weft.Version, LocalGo: localModule(weft.Version), Template: tmpl}); err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(filepath.Join(appDir, ".weft", "AGENTS.md"), []byte(b.String()), 0o644); err != nil {
-		return false, err
+	if err := root.WriteFile(filepath.Join(".weft", "AGENTS.md"), []byte(b.String()), 0o644); err != nil {
+		return false, notInApp(".weft/AGENTS.md", err)
 	}
-	_, err = os.Stat(filepath.Join(appDir, "AGENTS.md"))
+	_, err = root.Stat("AGENTS.md")
 	return err == nil, nil
+}
+
+// keepDistIn is keepDist for an upgrade, through the app's folder opened as
+// a root: an app that embeds web/dist (it has dist.go) and has none, or an
+// empty one, gets the marker of a page build with no files, written inside
+// the app or not at all.
+func keepDistIn(root *os.Root) error {
+	if info, err := root.Stat("dist.go"); err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	dist := filepath.Join("web", "dist")
+	if _, err := root.Lstat(dist); err == nil {
+		dir, err := root.Open(dist)
+		if err != nil {
+			return nil
+		}
+		entries, err := dir.ReadDir(1)
+		dir.Close()
+		if len(entries) > 0 || (err != nil && !errors.Is(err, io.EOF)) {
+			return nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	marker := filepath.Join(dist, ".weft-build")
+	err := root.MkdirAll(dist, 0o755)
+	if err == nil {
+		err = root.WriteFile(marker, []byte(unbuiltMarker), 0o644)
+	}
+	if leavesApp(err) {
+		return notInApp("web/dist/.weft-build", err)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot write %s (%v); make the app's folder writable and run the command again", filepath.Join(root.Name(), marker), err)
+	}
+	return nil
 }
