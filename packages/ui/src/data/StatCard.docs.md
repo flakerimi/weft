@@ -18,7 +18,8 @@ followed by `delta-unit` (`%`). Its sign picks the tone: success up, danger
 down, neutral for 0; `invert` swaps them for figures where less is better
 (churn, errors). It is drawn as `+4%` with an arrow and said as "up 4%",
 "down 2%" or "no change" (translate with `labels`). `description` follows
-the delta ("vs last month"). `icon` (or the leading slot) sits before the
+the delta ("vs last month"). The two are a figure's small print: one line
+in the mono face, the change in its tone and the rest muted. `icon` (or the leading slot) sits before the
 label.
 
 The `sparkline` slot holds a small chart under the figure, as wide as the
