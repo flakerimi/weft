@@ -23,3 +23,15 @@ const links = [
     </template>
   </Header>
 </template>
+
+<style>
+/* The bar's links are quiet until the pointer is on them: the one coloured
+   thing to press in the bar is its button. */
+.weft-header__center a.weft-link {
+  color: var(--weft-color-text-muted, #71717a);
+  text-decoration: none;
+}
+.weft-header__center a.weft-link:hover {
+  color: var(--weft-color-text, #18181b);
+}
+</style>

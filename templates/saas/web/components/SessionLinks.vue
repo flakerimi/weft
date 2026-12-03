@@ -25,7 +25,7 @@ async function leave() {
       <Button label="Sign out" variant="ghost" tone="neutral" size="sm" :loading="leaving" @click="leave" />
     </template>
     <template v-else-if="!session.loading">
-      <Link to="/login?next=%2Fapp" standalone>Sign in</Link>
+      <Button to="/login?next=%2Fapp" label="Sign in" variant="ghost" tone="neutral" size="sm" />
       <Button to="/register" label="Sign up" size="sm" />
     </template>
   </Stack>

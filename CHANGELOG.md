@@ -9,6 +9,17 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
+## Unreleased
+
+A second round on how a new app looks, after the owner saw 1.1.2's templates and pointed to a designer's before and after of a dashboard and a hero (2026-12-03: "We can do better"). 1.1.2's templates no longer looked generated in the loud way, and still looked like a kit laid out: cards of the same shape, pills, a stock chart, a hero made of more cards.
+
+- **The landing and SaaS pages have a hero of their own.** A dark panel in either scheme: a short claim ("Every order knows where it is."), one sentence, two small buttons; beside them a picture drawn for the product, one parcel on its way in halftone, with what happened to its order tagged where it happened, in the three colours the product gives an order's states; and the product itself coming up from the foot of the panel. The picture is an SVG drawn with the theme's tokens (`web/components/ParcelArt.vue`), so it takes any theme and ships no image.
+- **Under the hero the page is set, not boxed:** three numbered steps on hairlines, one customer at length beside two more, the prices, the questions, a last line with its button. The bar's and the foot's links are quiet. One stylesheet holds the look, `web/styles/site.css`.
+- **The dashboard says how things are going.** Its title is the days it covers; its figures are the last seven days against the seven before (revenue, orders, the average order), each with its change; revenue by day is an area, and the orders by state are one bar cut in three over a line for each. A state is a dot and a word, in the table too, and the same three colours mean the same three things everywhere, on the landing page's picture included.
+- **The dashboard's header has a search and one account menu.** Cmd+K (Ctrl+K), or a press, opens a palette that goes to a page and, as you type, finds an order by its customer, asking the server (`web/components/Launcher.vue`). Who is signed in is one button that opens the account, the users and signing out.
+- **`StatCard` draws its change as small print**, the amount in its tone and what it is measured against in the mono face, where it drew a tinted pill. Its markup and props are as they were.
+- The sample orders are twenty-eight over a fortnight, more of them lately, so the figures have something to compare.
+
 ## 1.1.2
 
 The whole of Weft reviewed by three, every finding fixed, and the app `weft create` makes redesigned (the owner, 2026-12-03: "we want full release", "make beautiful templates for kick start new app"). Codex read the security of the whole and drove the site and the CLI in a browser; Neon read the docs against the code and drove the six templates in a browser at 390, 768 and 1440 px; Fable redesigned the templates and wrote the fixes with Neon. 1.1.1 went out without those reviews. A release of fixes that carries one addition, `auth.Only`, which the fix of S-1 needed.

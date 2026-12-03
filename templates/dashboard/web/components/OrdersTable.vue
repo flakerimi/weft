@@ -18,8 +18,8 @@ useDateFields()
 
 // A total is money, said as the cards over the table say it.
 const money = (v: unknown) => (v == null ? '' : (v as number).toLocaleString(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }))
-// What a status looks like: waiting, done, on its way.
-const tones = { pending: 'warning', paid: 'success', shipped: 'primary' } as const
+// A status, said with a capital.
+const said = (status: string) => status.charAt(0).toUpperCase() + status.slice(1)
 
 const columns: TableColumn<Order>[] = [
   { key: 'customer', label: 'Customer', sortable: true, rowHeader: true },
@@ -56,10 +56,10 @@ const fields: EntityFieldConfig[] = [
       @error="listFailed"
     >
       <template #customer-cell="{ row }">
-        <Link :to="`/orders/${row.id}`">{{ row.customer }}</Link>
+        <Link class="dash-name" :to="`/orders/${row.id}`">{{ row.customer }}</Link>
       </template>
       <template #status-cell="{ row }">
-        <Badge v-if="row.status" :label="row.status" variant="soft" :tone="tones[row.status as keyof typeof tones] ?? 'neutral'" />
+        <span v-if="row.status" class="dash-state" :data-state="row.status"><i />{{ said(row.status) }}</span>
       </template>
     </DataTable>
     <template #loading><Skeleton height="12rem" /></template>

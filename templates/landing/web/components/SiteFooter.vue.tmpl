@@ -6,3 +6,14 @@
     <template #trailing><Link to="https://weft.base.al" standalone>Built with Weft</Link></template>
   </Footer>
 </template>
+
+<style>
+/* The foot's links are quiet, as the bar's are. */
+.weft-footer a.weft-link {
+  color: var(--weft-color-text-muted, #71717a);
+  text-decoration: none;
+}
+.weft-footer a.weft-link:hover {
+  color: var(--weft-color-text, #18181b);
+}
+</style>

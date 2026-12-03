@@ -1,0 +1,120 @@
+/* The dashboard's own look, over Weft's components: how a title, a figure's
+   small print and an order's state are set. The frame brings it to every
+   signed-in page. Only --weft-* tokens, each with a fallback, so the app
+   takes any theme, light or dark. */
+
+/* A page's title may say what it covers in a second, quieter part. */
+.dash-title span {
+  color: var(--weft-color-text-muted, #71717a);
+}
+
+/* Small print beside a figure: counts, sums, dates. In the mono face, so
+   digits line up down a column. */
+.dash-meta {
+  font-family: var(--weft-font-mono, ui-monospace, monospace);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--weft-color-text-muted, #71717a);
+}
+
+/* An order's state: a dot and a word. The dot carries the colour, and the
+   same three colours say the same three things wherever they are drawn. */
+.dash-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--weft-space-2, 0.5rem);
+  white-space: nowrap;
+}
+.dash-state i,
+.dash-states__bar i {
+  background: var(--weft-color-text-muted, #71717a);
+}
+.dash-state i {
+  flex: none;
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 50%;
+}
+[data-state="pending"] > i,
+i[data-state="pending"] { background: var(--weft-color-warning, #d97706); }
+[data-state="paid"] > i,
+i[data-state="paid"] { background: var(--weft-color-success, #16a34a); }
+[data-state="shipped"] > i,
+i[data-state="shipped"] { background: var(--weft-color-primary, #2563eb); }
+
+/* The orders by state: one bar, cut where one state ends and the next
+   begins, over a line for each with its count and its sum. */
+.dash-states {
+  display: grid;
+  gap: var(--weft-space-4, 1rem);
+}
+.dash-states__bar {
+  display: flex;
+  gap: 3px;
+  block-size: 0.625rem;
+}
+.dash-states__bar i {
+  flex: 1 1 0;
+  min-inline-size: 0.25rem;
+  border-radius: 2px;
+}
+.dash-states__all {
+  margin: 0;
+  font-size: 1.85em;
+  font-weight: var(--weft-weight-title, 700);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.dash-states__all .dash-meta { font-weight: 400; }
+.dash-states dl {
+  display: grid;
+  margin: 0;
+}
+.dash-states dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 6rem;
+  align-items: baseline;
+  gap: var(--weft-space-4, 1rem);
+  padding-block: var(--weft-space-3, 0.75rem);
+  border-block-start: var(--weft-border-width, 1px) solid var(--weft-color-border, #e4e4e7);
+}
+.dash-states dl > div:first-child { border-block-start: 0; }
+.dash-states dt,
+.dash-states dd { margin: 0; }
+.dash-states dd { text-align: end; font-variant-numeric: tabular-nums; }
+
+/* The chart beside the states: two parts to one where there is room. */
+.dash-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: var(--weft-space-4, 1rem);
+  align-items: stretch;
+}
+@media (max-width: 1099.98px) {
+  .dash-pair { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The search in the header: as wide as a field, since it stands for one. */
+.weft-button.launcher {
+  justify-content: flex-start;
+  min-inline-size: min(17rem, 40vw);
+  color: var(--weft-color-text-muted, #71717a);
+  font-weight: 400;
+}
+.launcher .weft-button__content { flex: 1; gap: var(--weft-space-1, 0.25rem); }
+.launcher__words { flex: 1; text-align: start; }
+
+/* A name in a table is a link, and looks like a name until the pointer is on it. */
+a.weft-link.dash-name {
+  color: inherit;
+  font-weight: 500;
+  text-decoration: none;
+}
+a.weft-link.dash-name:hover { text-decoration: underline; }
+
+/* Who is signed in: on a narrow screen the picture says it. */
+@media (max-width: 639.98px) {
+  .weft-button.launcher { min-inline-size: 0; }
+  .launcher .weft-kbd,
+  .dash-who__address { display: none; }
+}
