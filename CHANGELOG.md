@@ -9,7 +9,7 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## Unreleased
+## 1.1.3
 
 A second round on how a new app looks, after the owner saw 1.1.2's templates and pointed to a designer's before and after of a dashboard and a hero (2026-12-03: "We can do better"). 1.1.2's templates no longer looked generated in the loud way, and still looked like a kit laid out: cards of the same shape, pills, a stock chart, a hero made of more cards.
 

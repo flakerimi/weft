@@ -107,7 +107,7 @@ component uses. Neither is counted in the rows below.
 | Sparkline | 2.89 | — | 1.50 | 4.39 |
 | Spinner | 0.51 | — | 0.53 | 1.04 |
 | Stack | 0.35 | — | 0.27 | 0.62 |
-| StatCard | 2.83 | — | 1.06 | 3.88 |
+| StatCard | 2.83 | — | 1.05 | 3.88 |
 | Stepper | 3.36 | — | 1.04 | 4.40 |
 | Switch | 1.99 | — | 1.42 | 3.40 |
 | Table | 12.09 | 0.70 | 2.82 | 14.91 |
