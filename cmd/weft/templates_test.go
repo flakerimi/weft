@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"io/fs"
@@ -75,6 +76,29 @@ func TestTemplateLayers(t *testing.T) {
 	for _, e := range entries {
 		if e.IsDir() && e.Name() != "app" && !used[e.Name()] {
 			t.Errorf("templates/%s is a layer no template of weft create names", e.Name())
+		}
+	}
+}
+
+// The landing and SaaS templates draw the same hero, each from its own copy
+// of three files (the SaaS app is laid over the default, not over the
+// landing one). The copies are the same byte for byte, or one was changed
+// alone.
+func TestLandingAndSaasShareTheirHero(t *testing.T) {
+	root := filepath.Join("..", "..", "templates")
+	for _, f := range []string{"web/components/ParcelArt.vue", "web/components/ProductPreview.vue", "web/styles/site.css"} {
+		landing, err := os.ReadFile(filepath.Join(root, "landing", filepath.FromSlash(f)))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		saas, err := os.ReadFile(filepath.Join(root, "saas", filepath.FromSlash(f)))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if !bytes.Equal(landing, saas) {
+			t.Errorf("templates/landing/%[1]s and templates/saas/%[1]s differ; they are one file kept twice, so copy the one you changed over the other", f)
 		}
 	}
 }
@@ -232,8 +256,8 @@ func TestCreateTemplates(t *testing.T) {
 		},
 		{
 			name:   "landing",
-			pages:  map[string][]string{"/": {"Every order, from paid to shipped, on one screen.", "How it works", "From shops that use it", "One price for the shop", "Before you start", "Start with your next order.", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="media" data-media="(max-width: 639.98px)">`, `<weft-island data-id="Faq" data-when="visible">`}},
-			has:    []string{"web/components/SiteHeader.vue", "web/components/SiteFooter.vue", "web/components/ProductPreview.vue", "web/public/favicon.svg"},
+			pages:  map[string][]string{"/": {"Every order knows where it is.", "A parcel on its way", "How it works", "From shops that use it", "One price for the shop", "Before you start", "Start with your next order.", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="media" data-media="(max-width: 639.98px)">`, `<weft-island data-id="Faq" data-when="visible">`}},
+			has:    []string{"web/components/SiteHeader.vue", "web/components/SiteFooter.vue", "web/components/ProductPreview.vue", "web/components/ParcelArt.vue", "web/styles/site.css", "web/public/favicon.svg"},
 			lacks:  []string{"web/components/Hello.vue", "web/pages/login.vue", "go.sum", "REMOVE", "web/components/SiteHeader.vue.tmpl"},
 			goTest: "app/hello",
 		},
@@ -252,14 +276,14 @@ func TestCreateTemplates(t *testing.T) {
 		{
 			name: "dashboard",
 			pages: map[string][]string{
-				"/":         {"Dashboard", "Orders", `<weft-island data-id="DashboardScreen" data-when="load">`},
+				"/":         {"Dashboard", "Orders", "The last 14 days", "Search", `<weft-island data-id="DashboardScreen" data-when="load">`},
 				"/orders":   {"Orders", `<weft-island data-id="OrdersScreen" data-when="load">`},
 				"/orders/7": {"Order", `<weft-island data-id="OrderScreen" data-when="load">`},
 				"/login":    {"Sign in"},
 				"/account":  {"Your account", `<weft-island data-id="AccountScreen" data-when="load">`},
 				"/users":    {"Users", `<weft-island data-id="UsersScreen" data-when="load">`},
 			},
-			has:    []string{"app/orders/model.go", "app/orders/stats.go", "app/orders/orders_test.go", "web/components/OrdersOverview.vue", "web/components/AppFrame.vue", "web/components/DashboardScreen.vue", "web/components/OrdersScreen.vue", "web/components/OrderScreen.vue", "web/components/AccountScreen.vue", "web/components/UsersScreen.vue", "go.sum"},
+			has:    []string{"app/orders/model.go", "app/orders/stats.go", "app/orders/orders_test.go", "web/components/OrdersOverview.vue", "web/components/AppFrame.vue", "web/components/Launcher.vue", "web/styles/app.css", "web/components/DashboardScreen.vue", "web/components/OrdersScreen.vue", "web/components/OrderScreen.vue", "web/components/AccountScreen.vue", "web/components/UsersScreen.vue", "go.sum"},
 			lacks:  []string{"app/hello", "web/components/Hello.vue", "web/components/AccountLinks.vue", "web/components/OwnerNotice.vue", "REMOVE"},
 			goTest: "app/orders",
 			login:  true,
@@ -276,14 +300,14 @@ func TestCreateTemplates(t *testing.T) {
 		{
 			name: "saas",
 			pages: map[string][]string{
-				"/":         {"Every order, from paid to shipped, on one screen.", "One price for the shop", "Billing", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="load">`, `<weft-island data-id="Pricing" data-when="visible">`, `<weft-island data-id="Faq" data-when="visible">`},
+				"/":         {"Every order knows where it is.", "A parcel on its way", "One price for the shop", "Billing", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="load">`, `<weft-island data-id="Pricing" data-when="visible">`, `<weft-island data-id="Faq" data-when="visible">`},
 				"/app":      {"Your workspace", `<weft-island data-id="SiteHeader" data-when="load">`},
 				"/register": {"Sign up"},
 				"/login":    {"Sign in"},
 				"/setup":    {`<weft-island data-id="SetupForm" data-when="load"><script type="application/json">{"home":"/app"}</script>`},
 				"/password": {`<weft-island data-id="PasswordForm" data-when="load"><script type="application/json">{"home":"/app"}</script>`},
 			},
-			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "web/components/ProductPreview.vue", "app/hello/routes.go", "app/access_test.go", "go.sum"},
+			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "web/components/ProductPreview.vue", "web/components/ParcelArt.vue", "web/styles/site.css", "app/hello/routes.go", "app/access_test.go", "go.sum"},
 			lacks:  []string{"web/components/AccountLinks.vue", "web/components/OwnerNotice.vue", "REMOVE"},
 			goTest: "app/hello",
 			login:  true,

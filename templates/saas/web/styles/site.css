@@ -1,0 +1,186 @@
+/* The landing page's own look. Weft's components draw the header, the
+   prices, the questions and the buttons; this sheet sets the hero, the type
+   and the rules between things. Only --weft-* tokens, each with a fallback,
+   so the page takes any theme, light or dark. */
+
+.site {
+  /* Headings a step lighter than the theme's: at this size the letters carry
+     the weight themselves. */
+  --weft-weight-title: 600;
+}
+.site-flow {
+  display: grid;
+  gap: clamp(4rem, 2.5rem + 5vw, 7rem);
+  padding-block: var(--weft-space-6, 1.5rem) clamp(4rem, 2.5rem + 5vw, 7rem);
+}
+.site-flow > * { min-inline-size: 0; }
+
+/* The hero: a dark panel in either scheme (data-weft-scheme on it), the
+   words on the left, the picture on the right, lit from behind in the
+   theme's colour, and the product itself coming up from the foot. */
+.site-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  align-items: center;
+  column-gap: var(--weft-space-4, 1rem);
+  padding: clamp(2rem, 1rem + 3vw, 3.5rem) clamp(1.25rem, 0.5rem + 3.5vw, 4rem) 0;
+  color: var(--weft-color-text, #fafafa);
+  background: var(--weft-color-bg, #09090b);
+  border: var(--weft-border-width, 1px) solid var(--weft-color-border, #27272a);
+  border-radius: var(--weft-radius-panel, 16px);
+}
+.site-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(40rem 24rem at 72% 30%, color-mix(in srgb, var(--weft-color-primary, #3b82f6) 30%, transparent), transparent 70%),
+    radial-gradient(26rem 18rem at 100% 0%, color-mix(in srgb, var(--weft-color-primary, #3b82f6) 20%, transparent), transparent 72%);
+}
+.site-hero__words {
+  display: grid;
+  justify-items: start;
+  gap: var(--weft-space-6, 1.5rem);
+}
+.site-hero__words h1 {
+  margin: 0;
+  max-inline-size: 9.2em;
+  font-size: clamp(2.25rem, 1.4rem + 3vw, 3.75rem);
+  font-weight: 550;
+  line-height: 1.04;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.site-hero__words p {
+  margin: 0;
+  max-inline-size: 36ch;
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  color: var(--weft-color-text-muted, #a1a1aa);
+}
+.site-hero__art {
+  justify-self: end;
+  max-inline-size: 43rem;
+  margin-block: -2.5rem -2rem;
+  margin-inline-end: -1.5rem;
+}
+.site-hero__peek {
+  grid-column: 1 / -1;
+  block-size: clamp(10rem, 4rem + 16vw, 17.5rem);
+  margin-block-start: var(--weft-space-6, 1.5rem);
+  overflow: hidden;
+}
+
+/* A part of the page under the hero: its heading as the components draw
+   theirs, then what it holds. */
+.site-block {
+  display: grid;
+  gap: var(--weft-space-8, 2rem);
+}
+.site-block > header {
+  display: grid;
+  gap: var(--weft-space-3, 0.75rem);
+}
+.site-block h2,
+.site-close h2 {
+  margin: 0;
+  font-size: clamp(1.5rem, 3vw, 2.25rem);
+  font-weight: var(--weft-weight-title, 700);
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.site-block > header p,
+.site-close p {
+  margin: 0;
+  max-inline-size: 60ch;
+  color: var(--weft-color-text-muted, #71717a);
+}
+
+/* How it works: three steps in the order they happen, so they are numbered. */
+.site-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--weft-space-8, 2rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.site-steps li {
+  display: grid;
+  align-content: start;
+  gap: var(--weft-space-2, 0.5rem);
+  padding-block-start: var(--weft-space-4, 1rem);
+  border-block-start: var(--weft-border-width, 1px) solid var(--weft-color-border, #e4e4e7);
+}
+.site-steps__n,
+.site-said figcaption {
+  font-family: var(--weft-font-mono, ui-monospace, monospace);
+  font-size: 0.8125rem;
+  color: var(--weft-color-text-muted, #71717a);
+}
+.site-steps h3 {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.site-steps p {
+  margin: 0;
+  color: var(--weft-color-text-muted, #71717a);
+}
+
+/* What shops say: one of them at length, the others beside it. */
+.site-said__all {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: var(--weft-space-8, 2rem) clamp(2rem, 6vw, 5rem);
+  align-items: start;
+}
+.site-said figure {
+  display: grid;
+  gap: var(--weft-space-4, 1rem);
+  margin: 0;
+}
+.site-said blockquote { margin: 0; }
+.site-said__first blockquote {
+  font-size: clamp(1.5rem, 1rem + 2vw, 2.375rem);
+  font-weight: 500;
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.site-said__more {
+  display: grid;
+  gap: var(--weft-space-6, 1.5rem);
+}
+.site-said__more figure {
+  padding-block-start: var(--weft-space-4, 1rem);
+  border-block-start: var(--weft-border-width, 1px) solid var(--weft-color-border, #e4e4e7);
+}
+.site-said figcaption b {
+  font-weight: 500;
+  color: var(--weft-color-text, #18181b);
+}
+
+/* The last word: a line, what to do, and a rule over it. */
+.site-close {
+  display: grid;
+  justify-items: start;
+  gap: var(--weft-space-4, 1rem);
+  padding-block-start: var(--weft-space-8, 2rem);
+  border-block-start: var(--weft-border-width, 1px) solid var(--weft-color-border, #e4e4e7);
+}
+
+@media (max-width: 859.98px) {
+  .site-hero { grid-template-columns: minmax(0, 1fr); }
+  .site-hero__art { justify-self: center; max-inline-size: 28rem; margin-block: 0; }
+  .site-said__all { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 719.98px) {
+  .site-steps { grid-template-columns: minmax(0, 1fr); row-gap: var(--weft-space-6, 1.5rem); }
+}

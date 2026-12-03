@@ -182,7 +182,7 @@ password made for that app; `weft create` with templates (`blank`, `landing`,
 `docs`, `dashboard`, `saas`) and a help that explains it; and a CLI that names
 each step, shows a sign of life and uses colour on a terminal. All additions.
 
-### 1.1.1 and 1.1.2: the whole, reviewed
+### 1.1.1 to 1.1.3: the whole, reviewed, and a new app's look
 
 1.1.1 (2026-12-02) fixed what Fable's own review of the whole found. 1.1.2
 (2026-12-03) is the review by three that the owner asked for, each fix checked
@@ -190,7 +190,10 @@ by someone who did not write it (`CHANGELOG.md`, `docs/feedback.md`): the
 security of the whole (Codex), the docs against the code and the six templates
 in a browser (Neon), and the templates redesigned, so that a new app's first
 screen is made to be looked at and every control on it runs. One addition,
-`auth.Only`, which the SaaS template's fix needed.
+`auth.Only`, which the SaaS template's fix needed. 1.1.3 (2026-12-03) is a
+second round on that look, after the owner said "We can do better": a hero
+with a picture of its own for the landing and SaaS pages, a dashboard that
+says how things are going, and a `StatCard` whose change is small print.
 
 ### 1.2: app routes
 

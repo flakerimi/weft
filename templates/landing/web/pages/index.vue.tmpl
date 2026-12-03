@@ -1,37 +1,35 @@
 <script setup vapor lang="ts">
-// The landing page: Weft's landing blocks, top to bottom, drawn on the
-// server. The words are for a made-up product, an order desk for small
-// shops, so the page reads as a finished one: replace them with yours, list
-// by list, take a block out, or add one (weft catalog --find landing). The
-// picture in the hero is web/components/ProductPreview.vue.
+// The landing page, drawn on the server. The words are for a made-up
+// product, an order desk for small shops, so the page reads as a finished
+// one: replace them with yours, part by part. The hero's picture is
+// web/components/ParcelArt.vue, the product at its foot ProductPreview.vue,
+// and how the page looks is web/styles/site.css.
 //
 // Two parts run in the browser, so each is an island: the header, only on a
 // narrow screen, where its links are in a menu that opens, and the
-// questions, which open when pressed, once they are scrolled to. A block
+// questions, which open when pressed, once they are scrolled to. A part
 // with something to press belongs in an island; the rest ships no script.
-import { Faq, useHead, type ActionItem, type FaqItem, type FeatureItem, type PricingPlan, type TestimonialItem } from '@weft/ui'
+import { Faq, useHead, type FaqItem, type PricingPlan } from '@weft/ui'
+import '../styles/site.css'
+import ParcelArt from '../components/ParcelArt.vue'
 import ProductPreview from '../components/ProductPreview.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import SiteHeader from '../components/SiteHeader.vue'
 
-useHead({ title: '[[.Name]] — every order, from paid to shipped, on one screen', description: '[[.Name]] gathers a shop’s orders, customers and payments in one place, and keeps the list current as they change.' })
-
-const actions: ActionItem[] = [
-  { label: 'Start free', to: '/#pricing' },
-  { label: 'See how it works', to: '/#how' },
-]
+useHead({ title: '[[.Name]] — every order knows where it is', description: '[[.Name]] keeps a shop’s orders on one list and moves each along as it is paid, packed and shipped.' })
 
 /** The three steps, in the order they happen. */
-const steps: FeatureItem[] = [
-  { icon: 'plug', title: 'Connect your shop', description: 'Point your checkout at [[.Name]], or bring in a file of the orders you already have.' },
-  { icon: 'inbox', title: 'Orders arrive as they are placed', description: 'Each one is on the list the moment it is made, with its customer and its total.' },
-  { icon: 'package-check', title: 'Mark them paid, then shipped', description: 'One press each. Everyone looking at the list sees the change at once.' },
+const steps = [
+  { title: 'Connect your shop', text: 'Point your checkout at [[.Name]], or bring in a file of the orders you already have.' },
+  { title: 'Orders arrive as they are placed', text: 'Each one is on the list the moment it is made, with its customer and its total.' },
+  { title: 'Mark them paid, packed, shipped', text: 'One press each. Everyone looking at the list sees the change at once.' },
 ]
 
-const quotes: TestimonialItem[] = [
-  { quote: 'We stopped keeping a spreadsheet next to the till. The list is the truth now.', author: 'Avery Quinn', role: 'Northline Cycles' },
-  { quote: 'I check what is waiting to be paid before my first coffee, on my phone.', author: 'Sam Okafor', role: 'Brightside Books' },
-  { quote: 'Two of us work the same morning rush without stepping on each other.', author: 'Mira Castell', role: 'Juniper Tea' },
+/** What shops say: the first at length, the others beside it. */
+const quotes = [
+  { quote: 'We stopped keeping a spreadsheet next to the till. The list is the truth now.', author: 'Avery Quinn', shop: 'Northline Cycles' },
+  { quote: 'I check what is waiting to be paid before my first coffee, on my phone.', author: 'Sam Okafor', shop: 'Brightside Books' },
+  { quote: 'Two of us work the same morning rush without stepping on each other.', author: 'Mira Castell', shop: 'Juniper Tea' },
 ]
 
 const plans: PricingPlan[] = [
@@ -72,54 +70,70 @@ const questions: FaqItem[] = [
 <template>
   <div id="top" data-weft-surface="landing">
     <Island when="media" media="(max-width: 639.98px)" :component="SiteHeader" />
-    <main>
+    <main class="site">
       <Container>
         <div class="site-flow">
-          <Hero
-            title="Every order, from paid to shipped, on one screen."
-            description="[[.Name]] gathers a shop’s orders, customers and payments in one place, and keeps the list current as they change. Nobody has to ask what happened to an order."
-            :actions="actions"
-            orientation="horizontal"
-          >
-            <template #background><div class="site-warp" /></template>
-            <ProductPreview />
-          </Hero>
-          <section id="how">
-            <FeatureGrid title="How it works" description="Three steps, and the first takes a few minutes." :items="steps" variant="plain" :cols="{ narrow: 1, regular: 3, wide: 3 }" />
+          <section class="site-hero" data-weft-scheme="dark">
+            <div class="site-hero__words">
+              <h1>Every order knows where it is.</h1>
+              <p>[[.Name]] keeps a shop’s orders on one list and moves each along as it is paid, packed and shipped.</p>
+              <Stack direction="row" :gap="3" wrap>
+                <Button to="/#pricing" label="Start free" tone="neutral" />
+                <Button to="/#how" label="See how it works" variant="outline" tone="neutral" />
+              </Stack>
+            </div>
+            <ParcelArt class="site-hero__art" />
+            <ProductPreview class="site-hero__peek" name="[[.Name]]" />
           </section>
-          <Testimonials title="From shops that use it" :items="quotes" />
+
+          <section id="how" class="site-block">
+            <header>
+              <h2>How it works</h2>
+              <p>Three steps, and the first takes a few minutes.</p>
+            </header>
+            <ol class="site-steps">
+              <li v-for="(step, i) in steps" :key="step.title">
+                <span class="site-steps__n">{{ String(i + 1).padStart(2, '0') }}</span>
+                <h3>{{ step.title }}</h3>
+                <p>{{ step.text }}</p>
+              </li>
+            </ol>
+          </section>
+
+          <section class="site-block site-said">
+            <header>
+              <h2>From shops that use it</h2>
+            </header>
+            <div class="site-said__all">
+              <figure class="site-said__first">
+                <blockquote>{{ quotes[0]!.quote }}</blockquote>
+                <figcaption><b>{{ quotes[0]!.author }}</b>, {{ quotes[0]!.shop }}</figcaption>
+              </figure>
+              <div class="site-said__more">
+                <figure v-for="said in quotes.slice(1)" :key="said.author">
+                  <blockquote>{{ said.quote }}</blockquote>
+                  <figcaption><b>{{ said.author }}</b>, {{ said.shop }}</figcaption>
+                </figure>
+              </div>
+            </div>
+          </section>
+
           <section id="pricing">
             <Pricing align="start" title="One price for the shop" description="However many of you work the counter. Change plan, or stop, at any time." :plans="plans" />
           </section>
+
           <section id="questions">
             <Island when="visible" :component="Faq" :props="{ title: 'Before you start', items: questions, collapsible: true }" />
           </section>
-          <Cta variant="soft" title="Start with your next order." description="Setting up takes a few minutes, and Starter is free." :actions="[actions[0]!]" />
+
+          <section class="site-close">
+            <h2>Start with your next order.</h2>
+            <p>Setting up takes a few minutes, and Starter is free.</p>
+            <Button to="/#pricing" label="Start free" />
+          </section>
         </div>
       </Container>
     </main>
     <SiteFooter />
   </div>
 </template>
-
-<style>
-/* The page's blocks, one under another with more air between them than a
-   Stack's widest gap, which is for the parts of one block. */
-.site-flow {
-  display: grid;
-  gap: clamp(3.5rem, 2rem + 5vw, 6rem);
-  padding-block-end: clamp(3.5rem, 2rem + 5vw, 6rem);
-}
-.site-flow > * { min-inline-size: 0; }
-
-/* Behind the heading: hairlines that fade out downwards, as the threads a
-   loom holds. Only --weft-* tokens, each with a fallback, so the page takes
-   any theme, light or dark. */
-.site-warp {
-  position: absolute;
-  inset: 0;
-  background-image: repeating-linear-gradient(90deg, var(--weft-color-border, #d0d5dd) 0 1px, transparent 1px 56px);
-  opacity: 0.55;
-  mask-image: linear-gradient(to bottom, black, transparent 92%);
-}
-</style>
