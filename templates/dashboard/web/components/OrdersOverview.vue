@@ -71,20 +71,37 @@ const byDay = computed<ChartSeries[]>(() => [
 const states = computed(() => (stats.value?.by_status ?? []).map((s) => ({ ...s, label: title(s.status) })))
 const statesSaid = computed(() => states.value.map((s) => `${s.orders} ${s.label.toLowerCase()}`).join(', '))
 
-// Twenty-eight orders over the last fortnight, more of them lately, so a new
-// app has something to draw: the oldest shipped, the newest still to be paid.
+// Eight customers, when there are none, and twenty-eight orders of theirs
+// over the last fortnight, more of them lately, so a new app has something
+// to draw: the oldest shipped, the newest still to be paid. The customers
+// come first, since an order belongs to one.
 async function addSamples() {
   adding.value = true
-  const customers = ['Northline Cycles', 'Brightside Books', 'Harbor & Co', 'Juniper Tea', 'Atlas Print', 'Lumen Studio', 'Fern & Field', 'Kiln Street']
+  // Each with whom to write to there, at a name no one can register.
+  const samples = [
+    ['Northline Cycles', 'mara@northlinecycles.example'],
+    ['Brightside Books', 'theo@brightsidebooks.example'],
+    ['Harbor & Co', 'ines@harborco.example'],
+    ['Juniper Tea', 'sol@junipertea.example'],
+    ['Atlas Print', 'ruth@atlasprint.example'],
+    ['Lumen Studio', 'kai@lumenstudio.example'],
+    ['Fern & Field', 'nora@fernfield.example'],
+    ['Kiln Street', 'omar@kilnstreet.example'],
+  ] as const
   const perDay = [1, 1, 2, 1, 2, 2, 3, 2, 2, 3, 2, 3, 3, 1]
   try {
+    let customers = await api.customers.all()
+    if (customers.length === 0) {
+      for (const [name, email] of samples) await api.customers.create({ name, email })
+      customers = await api.customers.all()
+    }
     let n = 0
     for (const [i, count] of perDay.entries()) {
       const ago = perDay.length - 1 - i
       const day = new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10)
       for (let k = 0; k < count; k++, n++) {
         const status: OrderInput['status'] = ago > 4 ? 'shipped' : ago > 1 || k === 0 ? 'paid' : 'pending'
-        await api.orders.create({ customer: customers[n % customers.length]!, total: 38 + ((n * 67) % 380), status, placed: `${day}T00:00:00Z` })
+        await api.orders.create({ customer_id: customers[n % customers.length]!.id, total: 38 + ((n * 67) % 380), status, placed: `${day}T00:00:00Z` })
       }
     }
   } catch (e) {
@@ -105,7 +122,7 @@ async function addSamples() {
       <StatCard label="Orders, 7 days" :value="stats ? week.orders : undefined" :delta="week.ordersMoved" description="vs the 7 before" :loading="!stats" />
       <StatCard label="Average order" :value="stats ? money(week.average) : undefined" :delta="week.averageMoved" description="vs the 7 before" :loading="!stats" />
     </Grid>
-    <EmptyState v-if="stats && stats.orders === 0" title="No orders yet" description="Make one on the Orders page, or add a few to see the dashboard at work.">
+    <EmptyState v-if="stats && stats.orders === 0" title="No orders yet" description="Make a customer, then an order of theirs, or add a few of each to see the dashboard at work.">
       <template #actions><Button label="Add sample orders" perm="orders:create" :loading="adding" @click="addSamples" /></template>
     </EmptyState>
     <div v-else-if="stats" class="dash-pair">

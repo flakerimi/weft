@@ -1,0 +1,105 @@
+package customers_test
+
+import (
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
+
+	"github.com/flakerimi/weft/warp/auth/authtest"
+	"github.com/flakerimi/weft/warp/data"
+	"github.com/flakerimi/weft/warp/warptest"
+
+	"[[.Module]]/app"
+	"[[.Module]]/app/customers"
+
+	_ "modernc.org/sqlite"
+)
+
+// start starts the app's modules over a database file of the test's own.
+func start(t *testing.T) *warptest.Client {
+	t.Helper()
+	return warptest.New(t, map[string]string{
+		"DB_DRIVER":        "sqlite",
+		"DB_URL":           "file:" + filepath.Join(t.TempDir(), "data", "test.db"),
+		"AUTH_SECRET":      "a secret for tests that is long enough to sign",
+		"AUTH_OWNER_EMAIL": "owner@example.com",
+	}, app.Modules()...)
+}
+
+// idsOf lists the ids of a page of customers, in order.
+func idsOf(l data.List[customers.Customer]) []int64 {
+	out := []int64{}
+	for _, v := range l.Items {
+		out = append(out, v.ID)
+	}
+	return out
+}
+
+// idOf is the customer's id as a path segment.
+func idOf(v customers.Customer) string { return strconv.FormatInt(v.ID, 10) }
+
+// The story over HTTP, as weft scaffold wrote it: the owner signs in and
+// makes two customers, lists them sorted, searched and filtered, changes one
+// field of one and deletes the other; with no session every route is refused.
+func TestStory(t *testing.T) {
+	c := start(t)
+	authtest.Owner(t, c)
+
+	var first, second customers.Customer
+	c.Post("/api/customers", map[string]any{"name": "alpha", "email": "alpha@example.com"}).Want(http.StatusCreated).JSON(&first)
+	c.Post("/api/customers", map[string]any{"name": "bravo", "email": "bravo@example.com"}).Want(http.StatusCreated).JSON(&second)
+	if first.ID == 0 || second.ID == 0 || first.ID == second.ID || first.CreatedAt.IsZero() {
+		t.Fatalf("POST answered %+v and %+v", first, second)
+	}
+
+	for _, tc := range []struct {
+		query string
+		want  []int64
+	}{
+		{"?sort=id", []int64{first.ID, second.ID}},
+		{"?sort=-id", []int64{second.ID, first.ID}},
+		{"?q=bravo&sort=id", []int64{second.ID}},
+	} {
+		var l data.List[customers.Customer]
+		c.Get("/api/customers" + tc.query).Want(http.StatusOK).JSON(&l)
+		if got := idsOf(l); !slices.Equal(got, tc.want) || l.Total != len(tc.want) {
+			t.Errorf("GET /api/customers%s = %v of %d, want %v", tc.query, got, l.Total, tc.want)
+		}
+	}
+
+	// Only name changes.
+	var changed customers.Customer
+	c.Patch("/api/customers/"+idOf(first), map[string]any{"name": "charlie"}).Want(http.StatusOK).JSON(&changed)
+	if changed.Name != "charlie" || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {
+		t.Errorf("PATCH name answered %+v", changed)
+	}
+	var shown customers.Customer
+	c.Get("/api/customers/" + idOf(first)).Want(http.StatusOK).JSON(&shown)
+	if shown.Name != "charlie" {
+		t.Errorf("GET after the PATCH = %+v", shown)
+	}
+
+	c.Delete("/api/customers/" + idOf(second)).Want(http.StatusNoContent)
+	c.Get("/api/customers/" + idOf(second)).Want(http.StatusNotFound)
+	var left data.List[customers.Customer]
+	c.Get("/api/customers").Want(http.StatusOK).JSON(&left)
+	if got := idsOf(left); !slices.Equal(got, []int64{first.ID}) {
+		t.Errorf("after the DELETE the list is %v, want only %d", got, first.ID)
+	}
+
+	// No session: every route is refused.
+	anon := c.Fork()
+	for name, r := range map[string]*warptest.Response{
+		"list":   anon.Get("/api/customers"),
+		"show":   anon.Get("/api/customers/" + idOf(first)),
+		"create": anon.Post("/api/customers", map[string]any{"name": "bravo", "email": "bravo@example.com"}),
+		"update": anon.Patch("/api/customers/"+idOf(first), map[string]any{"name": "alpha"}),
+		"remove": anon.Delete("/api/customers/" + idOf(first)),
+	} {
+		if e := r.Want(http.StatusUnauthorized).Error(); e.Code != "unauthorized" {
+			t.Errorf("%s without a session: %+v", name, e)
+		}
+	}
+}

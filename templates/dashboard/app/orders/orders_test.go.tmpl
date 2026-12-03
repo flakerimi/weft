@@ -42,19 +42,31 @@ func idsOf(l data.List[orders.Order]) []int64 {
 // idOf is the order's id as a path segment.
 func idOf(v orders.Order) string { return strconv.FormatInt(v.ID, 10) }
 
-// The story over HTTP, as weft scaffold wrote it: the owner signs in and
-// makes two orders, lists them sorted, searched and filtered, changes one
-// field of one and deletes the other; with no session every route is refused.
+// The story over HTTP, as weft scaffold wrote it: the owner signs in, makes
+// two customers and an order for each, lists the orders sorted and filtered,
+// by status and by customer, moves one to the other customer and deletes the
+// other; a customer who still has an order cannot be deleted; with no
+// session every route is refused.
 func TestStory(t *testing.T) {
 	c := start(t)
 	authtest.Owner(t, c)
+	// An order belongs to a customer, so the customers come first.
+	var alpha, bravo data.Ref
+	c.Post("/api/customers", map[string]any{"name": "alpha"}).Want(http.StatusCreated).JSON(&alpha)
+	c.Post("/api/customers", map[string]any{"name": "bravo"}).Want(http.StatusCreated).JSON(&bravo)
 
 	var first, second orders.Order
-	c.Post("/api/orders", map[string]any{"customer": "alpha", "total": 1, "status": "pending", "placed": "2026-01-02T00:00:00Z"}).Want(http.StatusCreated).JSON(&first)
-	c.Post("/api/orders", map[string]any{"customer": "bravo", "total": 2, "status": "paid", "placed": "2026-01-03T00:00:00Z"}).Want(http.StatusCreated).JSON(&second)
+	c.Post("/api/orders", map[string]any{"customer_id": alpha.ID, "total": 1, "status": "pending", "placed": "2026-01-02T00:00:00Z"}).Want(http.StatusCreated).JSON(&first)
+	c.Post("/api/orders", map[string]any{"customer_id": bravo.ID, "total": 2, "status": "paid", "placed": "2026-01-03T00:00:00Z"}).Want(http.StatusCreated).JSON(&second)
 	if first.ID == 0 || second.ID == 0 || first.ID == second.ID || first.CreatedAt.IsZero() {
 		t.Fatalf("POST answered %+v and %+v", first, second)
 	}
+	// The order names its customer, and the answer carries the customer's name.
+	if first.CustomerID != alpha.ID || first.Customer == nil || first.Customer.Name != "alpha" {
+		t.Fatalf("the first order's customer is %d %+v, want %d and alpha", first.CustomerID, first.Customer, alpha.ID)
+	}
+	// An order for a customer there is not is refused.
+	c.Post("/api/orders", map[string]any{"customer_id": 9999, "total": 1, "status": "pending", "placed": "2026-01-02T00:00:00Z"}).Want(http.StatusUnprocessableEntity)
 
 	for _, tc := range []struct {
 		query string
@@ -62,7 +74,7 @@ func TestStory(t *testing.T) {
 	}{
 		{"?sort=id", []int64{first.ID, second.ID}},
 		{"?sort=-id", []int64{second.ID, first.ID}},
-		{"?q=bravo&sort=id", []int64{second.ID}},
+		{"?filter%5Bcustomer_id%5D=" + strconv.FormatInt(bravo.ID, 10) + "&sort=id", []int64{second.ID}},
 		{"?filter%5Bstatus%5D=paid&sort=id", []int64{second.ID}},
 	} {
 		var l data.List[orders.Order]
@@ -72,17 +84,24 @@ func TestStory(t *testing.T) {
 		}
 	}
 
-	// Only customer changes.
+	// Only the customer changes: the first order goes to bravo.
 	var changed orders.Order
-	c.Patch("/api/orders/"+idOf(first), map[string]any{"customer": "charlie"}).Want(http.StatusOK).JSON(&changed)
-	if changed.Customer != "charlie" || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {
-		t.Errorf("PATCH customer answered %+v", changed)
+	c.Patch("/api/orders/"+idOf(first), map[string]any{"customer_id": bravo.ID}).Want(http.StatusOK).JSON(&changed)
+	if changed.CustomerID != bravo.ID || changed.Customer == nil || changed.Customer.Name != "bravo" || changed.Total != 1 || changed.ID != first.ID || !changed.CreatedAt.Equal(first.CreatedAt) {
+		t.Errorf("PATCH customer_id answered %+v", changed)
 	}
 	var shown orders.Order
 	c.Get("/api/orders/" + idOf(first)).Want(http.StatusOK).JSON(&shown)
-	if shown.Customer != "charlie" {
+	if shown.CustomerID != bravo.ID || shown.Customer == nil || shown.Customer.Name != "bravo" {
 		t.Errorf("GET after the PATCH = %+v", shown)
 	}
+
+	// A customer who still has orders stays: the database holds the order to it.
+	if e := c.Delete("/api/customers/" + strconv.FormatInt(bravo.ID, 10)).Want(http.StatusConflict).Error(); e.Code != "conflict" {
+		t.Errorf("deleting a customer with orders: %+v", e)
+	}
+	// One with none goes.
+	c.Delete("/api/customers/" + strconv.FormatInt(alpha.ID, 10)).Want(http.StatusNoContent)
 
 	c.Delete("/api/orders/" + idOf(second)).Want(http.StatusNoContent)
 	c.Get("/api/orders/" + idOf(second)).Want(http.StatusNotFound)
@@ -97,8 +116,8 @@ func TestStory(t *testing.T) {
 	for name, r := range map[string]*warptest.Response{
 		"list":   anon.Get("/api/orders"),
 		"show":   anon.Get("/api/orders/" + idOf(first)),
-		"create": anon.Post("/api/orders", map[string]any{"customer": "bravo", "total": 2, "status": "paid", "placed": "2026-01-03T00:00:00Z"}),
-		"update": anon.Patch("/api/orders/"+idOf(first), map[string]any{"customer": "alpha"}),
+		"create": anon.Post("/api/orders", map[string]any{"customer_id": bravo.ID, "total": 2, "status": "paid", "placed": "2026-01-03T00:00:00Z"}),
+		"update": anon.Patch("/api/orders/"+idOf(first), map[string]any{"total": 5}),
 		"remove": anon.Delete("/api/orders/" + idOf(first)),
 	} {
 		if e := r.Want(http.StatusUnauthorized).Error(); e.Code != "unauthorized" {
@@ -116,11 +135,13 @@ func TestStats(t *testing.T) {
 	day := func(ago int) string {
 		return time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -ago).Format(time.RFC3339)
 	}
+	var customer data.Ref
+	c.Post("/api/customers", map[string]any{"name": "alpha"}).Want(http.StatusCreated).JSON(&customer)
 	for _, o := range []map[string]any{
-		{"customer": "alpha", "total": 10.5, "status": "pending", "placed": day(0)},
-		{"customer": "bravo", "total": 20, "status": "paid", "placed": day(3)},
-		{"customer": "charlie", "total": 30, "status": "paid", "placed": day(3)},
-		{"customer": "delta", "total": 40, "status": "shipped", "placed": day(40)},
+		{"customer_id": customer.ID, "total": 10.5, "status": "pending", "placed": day(0)},
+		{"customer_id": customer.ID, "total": 20, "status": "paid", "placed": day(3)},
+		{"customer_id": customer.ID, "total": 30, "status": "paid", "placed": day(3)},
+		{"customer_id": customer.ID, "total": 40, "status": "shipped", "placed": day(40)},
 	} {
 		c.Post("/api/orders", o).Want(http.StatusCreated)
 	}

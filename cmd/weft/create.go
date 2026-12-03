@@ -59,7 +59,7 @@ var appTemplates = []appTemplate{
 	{"blank", "pages and a Go API, with no database and no login", []string{"blank"}, false},
 	{"landing", "a marketing site from Weft's landing blocks, with no database and no login", []string{"blank", "landing"}, false},
 	{"docs", "a documentation site written in Markdown, with no database and no login", []string{"blank", "docs"}, false},
-	{"dashboard", "the default with a resource, a live table and charts", []string{"dashboard"}, true},
+	{"dashboard", "the default with customers and their orders, a live table and charts", []string{"dashboard"}, true},
 	{"saas", "a landing page with pricing, open sign-up, and an area for signed-in accounts", []string{"saas"}, true},
 }
 

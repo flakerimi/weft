@@ -1,34 +1,37 @@
 <script setup vapor lang="ts">
 // The search in the frame's header. A press, or Cmd+K (Ctrl+K), opens a
-// palette that goes to a page and, as you type, finds an order by its
-// customer: the server does that search (GET /api/orders?q=), so it looks
-// through every order, not only the ones on screen. Add a page to `pages`
-// when you add one to web/pages.
+// palette that goes to a page, finds a customer by name as you type, and
+// takes a number as an order's. The server does the search for customers
+// (GET /api/customers?q=), so it looks through all of them, not only the
+// ones on screen. Add a page to `pages` when you add one to web/pages.
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import type { CommandGroup, CommandItem } from '@weft/ui'
-import { api, type Order } from '../.weft-types/api.ts'
+import { api, type Customer } from '../.weft-types/api.ts'
 
 const open = ref(false)
 const term = ref('')
-const found = ref<Order[]>([])
+const found = ref<Customer[]>([])
 const looking = ref(false)
 
 const pages: CommandItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: 'layout-dashboard', to: '/' },
   { id: 'orders', label: 'Orders', icon: 'receipt', to: '/orders' },
+  { id: 'customers', label: 'Customers', icon: 'contact', to: '/customers' },
   { id: 'users', label: 'Users', icon: 'users', to: '/users' },
   { id: 'account', label: 'Account', icon: 'user', to: '/account' },
 ]
-const money = (v: number) => v.toLocaleString(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+// A number typed alone is an order's: the page says so if there is none.
+const number = computed(() => (/^[1-9][0-9]*$/.test(term.value.trim()) ? term.value.trim() : ''))
 const groups = computed<CommandGroup[]>(() => [
   { id: 'go', label: 'Go to', items: pages },
   // What the server found is listed as it came: it did the matching.
   {
-    id: 'orders',
-    label: 'Orders',
+    id: 'customers',
+    label: 'Customers',
     ignoreFilter: true,
-    items: found.value.map((order) => ({ id: `order-${order.id}`, label: order.customer, suffix: `${money(order.total)}, ${order.status}`, icon: 'receipt', to: `/orders/${order.id}` })),
+    items: found.value.map((customer) => ({ id: `customer-${customer.id}`, label: customer.name, suffix: customer.email, icon: 'contact', to: `/customers/${customer.id}` })),
   },
+  { id: 'order', label: 'Orders', ignoreFilter: true, items: number.value ? [{ id: 'order', label: `Order ${number.value}`, icon: 'receipt', to: `/orders/${number.value}` }] : [] },
 ])
 
 // One search at a time, a moment after the typing stops; an answer to an
@@ -48,7 +51,7 @@ watch(term, (typed) => {
   wait = setTimeout(async () => {
     const mine = ++asked
     try {
-      const list = await api.orders.list({ q, per_page: 5 })
+      const list = await api.customers.list({ q, per_page: 5 })
       if (mine === asked) found.value = list.items
     } catch {
       if (mine === asked) found.value = []
@@ -82,7 +85,7 @@ onScopeDispose(() => {
       <Kbd value="command" size="sm" /><Kbd value="K" size="sm" />
     </Button>
     <template #body>
-      <CommandPalette v-model:search-term="term" :groups="groups" :loading="looking" placeholder="Go to a page, or find an order by its customer" @select="open = false" />
+      <CommandPalette v-model:search-term="term" :groups="groups" :loading="looking" placeholder="Go to a page, find a customer, or type an order’s number" @select="open = false" />
     </template>
   </Dialog>
 </template>

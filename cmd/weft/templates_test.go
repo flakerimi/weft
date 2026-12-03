@@ -276,14 +276,16 @@ func TestCreateTemplates(t *testing.T) {
 		{
 			name: "dashboard",
 			pages: map[string][]string{
-				"/":         {"Dashboard", "Orders", "The last 14 days", "Search", `<weft-island data-id="DashboardScreen" data-when="load">`},
-				"/orders":   {"Orders", `<weft-island data-id="OrdersScreen" data-when="load">`},
-				"/orders/7": {"Order", `<weft-island data-id="OrderScreen" data-when="load">`},
-				"/login":    {"Sign in"},
-				"/account":  {"Your account", `<weft-island data-id="AccountScreen" data-when="load">`},
-				"/users":    {"Users", `<weft-island data-id="UsersScreen" data-when="load">`},
+				"/":            {"Dashboard", "Orders", "The last 14 days", "Search", `<weft-island data-id="DashboardScreen" data-when="load">`},
+				"/orders":      {"Orders", `<weft-island data-id="OrdersScreen" data-when="load">`},
+				"/orders/7":    {"Order", `<weft-island data-id="OrderScreen" data-when="load">`},
+				"/customers":   {"Customers", `<weft-island data-id="CustomersScreen" data-when="load">`},
+				"/customers/3": {"Customer", `<weft-island data-id="CustomerScreen" data-when="load">`},
+				"/login":       {"Sign in"},
+				"/account":     {"Your account", `<weft-island data-id="AccountScreen" data-when="load">`},
+				"/users":       {"Users", `<weft-island data-id="UsersScreen" data-when="load">`},
 			},
-			has:    []string{"app/orders/model.go", "app/orders/stats.go", "app/orders/orders_test.go", "web/components/OrdersOverview.vue", "web/components/AppFrame.vue", "web/components/Launcher.vue", "web/styles/app.css", "web/components/DashboardScreen.vue", "web/components/OrdersScreen.vue", "web/components/OrderScreen.vue", "web/components/AccountScreen.vue", "web/components/UsersScreen.vue", "go.sum"},
+			has:    []string{"app/orders/model.go", "app/orders/stats.go", "app/orders/orders_test.go", "app/customers/model.go", "app/customers/customers_test.go", "web/components/CustomersTable.vue", "web/components/CustomersScreen.vue", "web/components/CustomerScreen.vue", "web/pages/customers/index.vue", "web/pages/customers/[id].vue", "web/components/OrdersOverview.vue", "web/components/AppFrame.vue", "web/components/Launcher.vue", "web/styles/app.css", "web/components/DashboardScreen.vue", "web/components/OrdersScreen.vue", "web/components/OrderScreen.vue", "web/components/AccountScreen.vue", "web/components/UsersScreen.vue", "go.sum"},
 			lacks:  []string{"app/hello", "web/components/Hello.vue", "web/components/AccountLinks.vue", "web/components/OwnerNotice.vue", "REMOVE"},
 			goTest: "app/orders",
 			login:  true,
@@ -294,6 +296,33 @@ func TestCreateTemplates(t *testing.T) {
 				code, body := getWith(t, url+"/api/orders/stats", cookie)
 				if code != 200 || !strings.HasPrefix(body, `{"orders":0,"revenue":0,"open":0,"by_status":[{"status":"pending","orders":0,"revenue":0},`) || strings.Count(body, `"day":"`) != 14 {
 					t.Errorf("GET /api/orders/stats as the owner = %d %s", code, body)
+				}
+				// An order belongs to a customer: one for a customer there is not
+				// is refused, one for a customer there is carries the customer's
+				// name, and that customer cannot then be deleted.
+				order := map[string]any{"customer_id": 1, "total": 12, "status": "paid", "placed": "2026-01-02T00:00:00Z"}
+				if code, body, _ := postJSON(t, url+"/api/orders", order, cookie); code != 422 {
+					t.Errorf("POST /api/orders for a customer there is not = %d %s, want 422", code, body)
+				}
+				if code, body, _ := postJSON(t, url+"/api/customers", map[string]any{"name": "Ada"}, cookie); code != 201 || !strings.Contains(body, `"id":1`) {
+					t.Fatalf("POST /api/customers = %d %s", code, body)
+				}
+				if code, body, _ := postJSON(t, url+"/api/orders", order, cookie); code != 201 || !strings.Contains(body, `"customer_id":1`) || !strings.Contains(body, `"customer":{"id":1,"name":"Ada"}`) {
+					t.Errorf("POST /api/orders for the customer = %d %s, want it to carry the customer's name", code, body)
+				}
+				req, err := http.NewRequest(http.MethodDelete, url+"/api/customers/1", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Cookie", cookie)
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				said, _ := io.ReadAll(res.Body)
+				res.Body.Close()
+				if res.StatusCode != 409 || !strings.Contains(string(said), "This customer still has 1 order") {
+					t.Errorf("DELETE /api/customers/1, who has an order = %d %s, want 409 and why", res.StatusCode, said)
 				}
 			},
 		},

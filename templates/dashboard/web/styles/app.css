@@ -83,6 +83,27 @@ i[data-state="shipped"] { background: var(--weft-color-primary, #2563eb); }
 .dash-states dd { margin: 0; }
 .dash-states dd { text-align: end; font-variant-numeric: tabular-nums; }
 
+/* A record's facts: what each is on the left, the fact on the right, a rule
+   between one and the next. */
+.dash-facts {
+  display: grid;
+  margin: 0;
+}
+.dash-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--weft-space-4, 1rem);
+  padding-block: var(--weft-space-3, 0.75rem);
+  border-block-start: var(--weft-border-width, 1px) solid var(--weft-color-border, #e4e4e7);
+}
+.dash-facts > div:first-child {
+  border-block-start: 0;
+  padding-block-start: 0;
+}
+.dash-facts dt { color: var(--weft-color-text-muted, #71717a); }
+.dash-facts dd { margin: 0; }
+
 /* The chart beside the states: two parts to one where there is room. */
 .dash-pair {
   display: grid;

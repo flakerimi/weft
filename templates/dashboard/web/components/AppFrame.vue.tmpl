@@ -19,6 +19,7 @@ const props = defineProps<{
 const items: NavItem[] = [
   { label: 'Dashboard', to: '/', icon: 'layout-dashboard' },
   { label: 'Orders', to: '/orders', icon: 'receipt' },
+  { label: 'Customers', to: '/customers', icon: 'contact' },
   { label: 'Users', to: '/users', icon: 'users' },
   { label: 'Account', to: '/account', icon: 'user' },
 ].map((item) => ({ ...item, active: item.to === props.current }))
