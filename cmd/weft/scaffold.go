@@ -132,8 +132,8 @@ var (
 		"http": true, "httptest": true, "filepath": true, "slices": true, "testing": true,
 	}
 	futureTypes = map[string]string{
-		"json":       "which lands in Weft 0.6.0 (W7)",
-		"translated": "which lands in Weft 0.6.0 (W7)",
+		"json":       "which is not built yet (W7)",
+		"translated": "which is not built yet (W7)",
 	}
 )
 

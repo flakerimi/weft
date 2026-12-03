@@ -14,7 +14,7 @@ weft create <name> [--template app|blank|landing|docs|dashboard|saas] [--theme n
 
 ## Templates
 
-Pick a starting point with `--template <name>` or the flag of its name (`--blank`, `--landing`, `--docs`, `--dashboard`, `--saas`); one at most.
+Pick a starting point with `--template <name>` or the flag of its name (`--app`, `--blank`, `--landing`, `--docs`, `--dashboard`, `--saas`); one at most.
 
 | Template | What it starts with |
 | --- | --- |
@@ -31,7 +31,7 @@ Every template's app passes `weft check`, its Go tests and `weft build` as creat
 
 | Flag | What it does |
 | --- | --- |
-| `--template <name>` | Starting template: `app` (the default), `blank`, `landing`, `docs`, `dashboard` or `saas`. Each template besides `app` also has a shorthand flag (`--blank`, `--landing`, `--docs`, `--dashboard`, `--saas`). |
+| `--template <name>` | Starting template: `app` (the default), `blank`, `landing`, `docs`, `dashboard` or `saas`. Each template also has a shorthand flag (`--app`, `--blank`, `--landing`, `--docs`, `--dashboard`, `--saas`). |
 | `--theme <name>` | `neutral` (the default), `lisa`, `weft`, `synthwave`, `editor` or `sandstorm`. See [Themes](../guides/themes.md). |
 | `--module <path>` | The Go module path in `go.mod`. Default: the name. |
 | `--owner <email>\|link` | How the first owner account is set up, in templates that include the login. See [Owner setup](#owner-setup) below. |
@@ -63,6 +63,6 @@ A template without the login (`blank`, `landing`, `docs`) has no owner and asks 
 
 ## Names and refusals
 
-The name is a lowercase letter, then lowercase letters, digits and hyphens, at most 64 characters. It is also the binary's name, so `web`, `api`, `app` and `dist` are refused: the binary would land in a folder of the app. Wrong usage, such as a bad name, template, theme or flag, is one sentence (exit 2).
+The name is a lowercase letter, then lowercase letters, digits and hyphens, at most 64 characters. It is also the binary's name, so `web`, `api`, `app`, `node_modules` and `dist` are refused: the binary would land in a folder of the app. Wrong usage, such as a bad name, template, theme or flag, is one sentence (exit 2).
 
 Before writing anything it checks that `go`, `node` 22.18 or later and `pnpm` 10 or later are on `PATH`, and that the folder is missing or empty; otherwise it says `weft create: <name> already exists and is not empty; choose another name or move it away.`, or names the missing tool (exit 1). If `pnpm install` fails, the app stays, and it says `weft create: pnpm install did not finish; run pnpm install in <name> to finish.` If Go cannot download the modules, it says so, naming the network and `GOPROXY`.

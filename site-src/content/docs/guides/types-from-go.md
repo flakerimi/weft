@@ -11,19 +11,18 @@ On this page you learn how the Vue side of an app calls its Go API with no fetch
 
 `weft gen` builds the app with the `dev` tag and runs it with `WARP_DESCRIBE=1`, so `Serve` prints every route and every type it takes and answers as JSON, and exits without opening anything. From that it writes `web/.weft-types/api.ts`. `weft dev` writes it again after each Go change that builds, and `weft build` before the pages, which it then type-checks against it, so you seldom run `weft gen` yourself. An app that serves without a `warp.App` gets a client with no routes. The file is git-ignored; never edit it. The [CLI reference](../reference/cli.md#weft-gen) has what each command prints and its errors.
 
-`weft routes` prints the same description as a table. The shop's:
+`weft routes` prints the same description as a table. The shop's product routes (beside its auth, file upload and live routes):
 
 ```text
-METHOD  PATH                MODULE    NAME    PERMISSION
-POST    /api/auth/login     auth      login   -
-POST    /api/auth/logout    auth      logout  -
-GET     /api/auth/me        auth      me      -
-POST    /api/auth/setup     auth      setup   -
-GET     /api/products       products  list    products:read
-GET     /api/products/{id}  products  show    products:read
-POST    /api/products       products  create  products:create
-PATCH   /api/products/{id}  products  update  products:edit
-DELETE  /api/products/{id}  products  remove  products:delete
+METHOD  PATH                       MODULE    NAME    PERMISSION
+GET     /api/products              products  list    products:read
+GET     /api/products/all          products  all     products:read
+GET     /api/products/{id}         products  show    products:read
+POST    /api/products              products  create  products:create
+PATCH   /api/products/{id}         products  update  products:edit
+DELETE  /api/products/{id}         products  remove  products:delete
+POST    /api/files/products/image  products  -       products:create
+GET     /api/files/products/{id}/image products -    products:read
 ```
 
 ## What it writes
@@ -38,14 +37,18 @@ export interface Product {
   updated_at: string
   name: string
   price: number
+  sale?: number | null
   status: 'draft' | 'live'
+  image?: File | null
 }
 
 /** shop/app/products.Product as a route takes it: without its readonly fields. */
 export interface ProductInput {
   name: string
   price: number
+  sale?: number | null
   status: 'draft' | 'live'
+  image?: { id: number } | null
 }
 ```
 
@@ -90,20 +93,23 @@ Requests go to the page's own origin, with its cookies. `setBase(url)` puts a pa
 
 ## Tables and forms
 
-`Table` asks its `fetch` for a page in the list route's own names, `{ page, per_page, sort?, q?, filter? }`, and reads `{ items, total }`, so the generated function fits as it is. From the shop's products table, where `ready` turns true once the session is known to be signed in:
+`Table` asks its `fetch` for a page in the list route's own names, `{ page, per_page, sort?, q?, filter? }`, and reads `{ items, total }`, so `api.products.list` fits as it is; `DataTable` takes the whole generated `api.products` resource and `schema.ProductInput`. From the shop's `ProductsTable.vue`, inside `<Guard perm="products:read">`:
 
 ```vue
-    <Table
-      v-if="ready"
-      ref="table"
-      :fetch="api.products.list"
+  <Guard perm="products:read">
+    <DataTable
+      :resource="api.products"
+      perm="products"
+      live="products"
+      :schema="rules"
       :columns="columns"
-      :search="search"
-      :filters="filters"
-      :per-page="10"
-      default-sort="name"
+      name="product"
       caption="Products"
       hide-caption
+      :per-page="10"
+      default-sort="name"
+      search-placeholder="Name"
+      :filter-defs="[{ key: 'status', label: 'Status', items: ['draft', 'live'] }]"
     >
 ```
 

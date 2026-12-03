@@ -233,19 +233,22 @@ func closest(all []component, name string) []string {
 		kind, edits int
 	}
 	var found []near
+	hasName := false
 	for _, c := range all {
 		n := fold(c.Name)
 		d := editDistance(q, n)
 		switch {
 		case strings.HasPrefix(n, q) || strings.HasPrefix(q, n):
 			found = append(found, near{c.Name, 0, d})
+			hasName = true
 		case strings.Contains(n, q) || strings.Contains(q, n):
 			found = append(found, near{c.Name, 1, d})
+			hasName = true
 		case d <= limit:
 			found = append(found, near{c.Name, 2, d})
 		}
 	}
-	if len(found) > 0 && found[0].kind < 2 {
+	if hasName {
 		kept := found[:0]
 		for _, f := range found {
 			if f.kind < 2 {
@@ -279,8 +282,16 @@ func closest(all []component, name string) []string {
 		return found[i].edits < found[j].edits
 	})
 	var out []string
-	for i := 0; i < len(found) && i < 3; i++ {
-		out = append(out, found[i].name)
+	seen := map[string]bool{}
+	for _, f := range found {
+		if seen[f.name] {
+			continue
+		}
+		seen[f.name] = true
+		out = append(out, f.name)
+		if len(out) == 3 {
+			break
+		}
 	}
 	return out
 }

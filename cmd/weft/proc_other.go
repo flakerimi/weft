@@ -26,7 +26,6 @@ func interrupt(cmd *exec.Cmd) error {
 	return cmd.Process.Kill()
 }
 
-func pin(*exec.Cmd)   {}
 func unpin(*exec.Cmd) {}
 
 // setAside does nothing.

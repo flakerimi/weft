@@ -24,6 +24,21 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+func TestVersionUsage(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"version", "--nope"}, "weft version: flag provided but not defined: -nope; usage is weft version.\n"},
+		{[]string{"version", "extra"}, "weft version: \"extra\" is not a flag; usage is weft version.\n"},
+	} {
+		code, out, errs := runCmd(c.args...)
+		if code != 2 || out != "" || errs != c.want {
+			t.Errorf("weft %v: exit %d, stdout %q, stderr %q, want exit 2, %q", c.args, code, out, errs, c.want)
+		}
+	}
+}
+
 func TestUnknownCommand(t *testing.T) {
 	code, _, errs := runCmd("nope")
 	if code != 2 {
@@ -67,6 +82,7 @@ func TestCommandHelp(t *testing.T) {
 		{"gen", "Usage is weft gen.\n"},
 		{"routes", "Usage is weft routes.\n"},
 		{"upgrade", "Usage is weft upgrade [--no-install].\n"},
+		{"version", "Usage is weft version.\n"},
 		{"catalog", "Usage is weft catalog [<Name>...] [--examples] [--json], or weft catalog --find <word> [<word>...].\n"},
 	} {
 		for _, flag := range []string{"-h", "--help"} {

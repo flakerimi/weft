@@ -396,7 +396,8 @@ func TestLandingAgents(t *testing.T) {
 		}
 	}
 	input, _ := json.Marshal(entry["adapts"].(map[string]any)["input"])
-	if !strings.Contains(code, `"input": `+strings.ReplaceAll(string(input), `>`, ">")) {
+	unescaped := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", `\u0026`, "&").Replace(string(input))
+	if !strings.Contains(code, `"input": `+unescaped) {
 		t.Error("the agents section does not show how the DatePicker adapts to input, as the catalogue has it")
 	}
 	for _, href := range []string{`href="/skills"`, `href="/index.md"`, `href="/llms.txt"`, `href="/components/date-picker.json"`, `href="/catalog.json"`} {
@@ -532,8 +533,10 @@ func TestLandingBudgets(t *testing.T) {
 		}
 		// The demo's Vue features stay out of the runtime the docs and skills
 		// load for their copy buttons (package.json gives those sections their own).
+		checked := 0
 		for _, q := range r.Pages {
 			if (strings.HasPrefix(q.Path, "/docs") || strings.HasPrefix(q.Path, "/skills")) && len(q.Islands) > 0 {
+				checked++
 				b, err := fs.ReadFile(d, q.HTML)
 				if err != nil {
 					t.Fatal(err)
@@ -542,6 +545,9 @@ func TestLandingBudgets(t *testing.T) {
 					t.Errorf("%s loads the landing page's runtime %s", q.Path, runtime)
 				}
 			}
+		}
+		if checked == 0 {
+			t.Error("no /docs or /skills page with islands was checked for runtime isolation")
 		}
 		return
 	}

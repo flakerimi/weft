@@ -13,7 +13,7 @@ An app `weft create` makes lists `storage.Module()` after `data.Module()` in `ap
 
 | Key | What it is | Default |
 | --- | --- | --- |
-| `STORAGE` | The storage backend (`local` is the only one in 0.4.0) | `local` |
+| `STORAGE` | The storage backend (`local` is the only backend today) | `local` |
 | `STORAGE_DIR` | The folder on disk where uploaded files are kept (`0700`) | `data/files` |
 | `STORAGE_MAX_MB` | The default size limit in MiB for a field with no `max=` | `10` |
 

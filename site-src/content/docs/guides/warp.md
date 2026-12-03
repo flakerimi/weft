@@ -52,22 +52,31 @@ import (
 	"github.com/flakerimi/weft/warp"
 	"github.com/flakerimi/weft/warp/auth"
 	"github.com/flakerimi/weft/warp/data"
+	"github.com/flakerimi/weft/warp/events"
+	"github.com/flakerimi/weft/warp/live"
+	"github.com/flakerimi/weft/warp/mail"
+	"github.com/flakerimi/weft/warp/middleware"
+	"github.com/flakerimi/weft/warp/storage"
 
 	"shop/app/products"
 )
 
-// Modules is the one list of the app's modules, in the order they start: the
-// database first, since the login and the products keep their records in it.
+// Modules is the one list of the app's modules, in the order they start.
 func Modules() []warp.Module {
 	return []warp.Module{
+		middleware.Module(),
 		data.Module(),
+		mail.Module(),
+		events.Module(),
+		storage.Module(),
 		auth.Module(),
+		live.Module(),
 		products.Module(),
 	}
 }
 ```
 
-To add a module, make a folder `app/<name>/` with a `Module()` function and add it to this list. [Data](data.md) and [Login](login.md) are the two modules Warp has. The shop's `app/products/routes.go` is a whole module, beside `model.go`, which holds [its model](data.md#a-model-and-its-store):
+To add a module, make a folder `app/<name>/` with a `Module()` function and add it to this list. Warp ships seven built-in modules: [Middleware](middleware.md), [Data](data.md), [Mail](mail.md), [Events and Live](live.md), [Files](files.md) (`storage`) and [Login](login.md) (`auth`, which needs `data` and `mail` before it). The shop's `app/products/routes.go` is a whole module, beside `model.go`, which holds [its model](data.md#a-model-and-its-store):
 
 ```go
 package products
@@ -233,12 +242,12 @@ warp.Get(app, "/whoami", whoami, warp.With(needsKey))
 
 ## Testing a module
 
-`app.Handler()` is the API alone, at `/api/...`, so a test can call it with `net/http/httptest` and no server. The template's `app/hello/hello_test.go`:
+`app.Handler()` is the API alone, at `/api/...`, so a test can call it with `net/http/httptest` and no server. The template's `app/hello/hello_test.go` uses `warptest.New` (below); to test one module directly with `app.Handler()`:
 
 ```go
 func TestHello(t *testing.T) {
 	app := warp.New(warp.Config{})
-	app.Use(Module())
+	app.Use(hello.Module())
 	if err := app.Err(); err != nil {
 		t.Fatal(err)
 	}

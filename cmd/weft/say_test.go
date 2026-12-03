@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -194,5 +195,41 @@ func TestPaintAndErrors(t *testing.T) {
 		"\x1b[31mweft build:\x1b[0m split weft dev: in the middle of a line\n"
 	if got := out.String(); got != want {
 		t.Errorf("errors on a terminal:\n got %q\nwant %q", got, want)
+	}
+}
+
+// Wrapping a terminal writer (or errorWriter over one) in locked, as weft dev
+// does, must keep it recognised as a terminal by sayTerminal and still unwrap
+// through raw to the underlying *os.File so children see the terminal directly.
+func TestLockedTerminalWriter(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "tty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	wrapped := locked(&prefixPainter{w: f})
+	if !sayTerminal(wrapped) {
+		t.Error("sayTerminal(locked(&prefixPainter{w: f})) = false, want true")
+	}
+	if got := raw(wrapped); got != io.Writer(f) {
+		t.Errorf("raw(locked(&prefixPainter{w: f})) = %T, want the underlying *os.File", got)
+	}
+	if got := raw(&lockedWriter{w: f}); got != io.Writer(f) {
+		t.Errorf("raw(&lockedWriter{w: f}) = %T, want the underlying *os.File", got)
+	}
+
+	// Non-file writers still strip prefixPainter through raw without dropping the lock.
+	var buf bytes.Buffer
+	lockedBuf := locked(&prefixPainter{w: &buf})
+	if !sayTerminal(lockedBuf) {
+		t.Error("sayTerminal(locked(&prefixPainter{w: &buf})) = false, want true")
+	}
+	rawBuf := raw(lockedBuf)
+	if _, err := io.WriteString(rawBuf, "weft dev: plain tool line\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); got != "weft dev: plain tool line\n" {
+		t.Errorf("raw(locked(&prefixPainter{&buf})) wrote %q, want uncoloured line", got)
 	}
 }

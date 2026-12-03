@@ -21,8 +21,9 @@ import (
 // message a line, each way. It serves the revision of 2026-07-28, in which
 // every request names its protocol version in _meta and none depends on
 // another, and it answers the initialize handshake of the revisions before
-// it, which most clients still open with. Its catalogue tools
-// only read the catalogue this weft carries. Its check tool runs what weft
+// it, which most clients still open with. Its catalogue tools read the app's
+// catalogue in .weft/catalog/components.json when inside an app, or the
+// catalogue this weft carries. Its check tool runs what weft
 // check runs, the app's own ESLint configuration, vue-tsc and go vet, as the
 // user: it is for a project whose code the user trusts, and holding its
 // paths inside the app is no sandbox.
