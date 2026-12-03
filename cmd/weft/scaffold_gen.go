@@ -527,11 +527,9 @@ func (r *resource) tableVue() string {
 	if mounts {
 		b.WriteString("import { computed, onMounted, ref } from 'vue'\n")
 	}
-	imports := "TableColumn"
+	imports := "EntityFieldConfig, TableColumn"
 	if len(filters) > 0 {
-		imports = "DataTableFilter, EntityFieldConfig, TableColumn"
-	} else {
-		imports = "EntityFieldConfig, TableColumn"
+		imports = "DataTableFilter, " + imports
 	}
 	var values []string
 	if r.Auth && mounts {

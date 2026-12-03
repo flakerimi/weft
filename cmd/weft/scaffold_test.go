@@ -191,8 +191,8 @@ func TestScaffoldRefuses(t *testing.T) {
 		{[]string{"product", "name", "--nope"}, 2, "weft scaffold: flag provided but not defined: -nope; " + usage},
 		{[]string{"product", "name", "--plural"}, 2, "weft scaffold: flag needs an argument: -plural; " + usage},
 		// Types of later milestones: exit 1, and the milestone named.
-		{[]string{"product", "extra:json"}, 1, `weft scaffold: field "extra" has type "json", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
-		{[]string{"product", "title:translated"}, 1, `weft scaffold: field "title" has type "translated", which lands in Weft 0.6.0 (W7); use a scalar type for now.`},
+		{[]string{"product", "extra:json"}, 1, `weft scaffold: field "extra" has type "json", which is not built yet (W7); use a scalar type for now.`},
+		{[]string{"product", "title:translated"}, 1, `weft scaffold: field "title" has type "translated", which is not built yet (W7); use a scalar type for now.`},
 		// Image and file modifier refusals: exit 2 before writing any file.
 		{[]string{"product", "name", "cover:image:unique"}, 2, `weft scaffold: field "cover" is an image, and unique is for string, email, url, enum, int and float; remove :unique.`},
 		{[]string{"product", "name", "cv:file:unique"}, 2, `weft scaffold: field "cv" is a file, and unique is for string, email, url, enum, int and float; remove :unique.`},

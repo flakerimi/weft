@@ -31,6 +31,12 @@ func exists(t *testing.T, path string) bool {
 	return err == nil
 }
 
+// unpacked returns the version recorded in appDir/.weft/VERSION, or "".
+func unpacked(appDir string) string {
+	version, _ := unpackedRecord(appDir)
+	return version
+}
+
 func TestUnpackWritesTree(t *testing.T) {
 	dir := t.TempDir()
 	b := testBundle("weft/packages/ui/package.json", "weft/go/warp/serve.go", "weft/go/go.mod.bundle", "template/x")
@@ -289,7 +295,7 @@ func TestBundleScript(t *testing.T) {
 	if strings.Contains(string(pkg), "devDependencies") {
 		t.Error("vite's package.json keeps devDependencies")
 	}
-	filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -301,7 +307,9 @@ func TestBundleScript(t *testing.T) {
 			t.Errorf("the bundle holds %s, whose folder go:embed would leave out", p)
 		}
 		return nil
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if exists(t, "../../templates/app") && !exists(t, filepath.Join(out, "template/package.json.tmpl")) {
 		t.Error("template/package.json.tmpl is missing")
 	}

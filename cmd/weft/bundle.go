@@ -356,12 +356,6 @@ func retryBusy(op func() error) error {
 	}
 }
 
-// unpacked returns the version recorded in appDir/.weft/VERSION, or "".
-func unpacked(appDir string) string {
-	version, _ := unpackedRecord(appDir)
-	return version
-}
-
 // unpackedRecord returns the version, the first line of appDir/.weft/VERSION,
 // and the bundle hash, its second line, or "" for each that is not there.
 func unpackedRecord(appDir string) (version, hash string) {

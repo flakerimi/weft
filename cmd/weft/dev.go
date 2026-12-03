@@ -439,7 +439,6 @@ func goBuild(ctx context.Context, command, appDir, bin string, stderr io.Writer)
 	if start() != nil {
 		return false
 	}
-	pin(cmd)
 	defer unpin(cmd)
 	return cmd.Wait() == nil
 }
