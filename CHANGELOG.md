@@ -9,9 +9,9 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## Unreleased
+## 1.1.2
 
-The whole of Weft reviewed by three, every finding fixed, and the app `weft create` makes redesigned (the owner, 2026-12-03: "we want full release", "make beautiful templates for kick start new app"). Codex read the security of the whole and drove the site and the CLI in a browser; Neon read the docs against the code and drove the six templates in a browser at 390, 768 and 1440 px; Fable redesigned the templates and wrote the fixes with Neon. 1.1.1 went out without those reviews.
+The whole of Weft reviewed by three, every finding fixed, and the app `weft create` makes redesigned (the owner, 2026-12-03: "we want full release", "make beautiful templates for kick start new app"). Codex read the security of the whole and drove the site and the CLI in a browser; Neon read the docs against the code and drove the six templates in a browser at 390, 768 and 1440 px; Fable redesigned the templates and wrote the fixes with Neon. 1.1.1 went out without those reviews. A release of fixes that carries one addition, `auth.Only`, which the fix of S-1 needed.
 
 ### A new app, as it first looks
 
