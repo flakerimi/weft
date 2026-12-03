@@ -36,7 +36,7 @@ Until the first `weft build`, `web/dist` holds only an empty marker (`weft creat
 | `.env`, `.env.sample` | The settings: the port, and the middleware's, commented with their defaults; `.env` is not committed, `.env.sample` is and says what each one is |
 | `eslint.config.js`, `.mcp.json` | Weft's lint rules for your editor and `weft check`, and the MCP server (`weft mcp`) a client such as Claude Code starts |
 | `web/pages/` | One page per `.vue` file; its path is the route |
-| `web/components/` | Your components; an island is one used with `Island` |
+| `web/components/` | Your components; an island is one used with `Island`, and the only thing that runs in the browser: a form, a menu, tabs, a dialog, an accordion, a table that edits or an `AppShell` drawn outside one does nothing when pressed. An island takes props, not slots, and may be a `@weft/ui` component itself (`<Island when="visible" :component="Faq" :props="{ items }" />`) |
 | `web/public/` | Files served as they are; `favicon.svg` is the icon in the browser's tab, yours to replace |
 [[- if eq .Template "docs"]]
 | `web/content/docs/` | The docs, a Markdown file a page: its path is the address under `/docs`, its frontmatter has `title`, `description` and `order`. The build stops on a broken link, a missing image or bad frontmatter |
@@ -50,7 +50,7 @@ Until the first `weft build`, `web/dist` holds only an empty marker (`weft creat
 
 - Call the server only through `api` from `web/.weft-types/api.ts`; never write `fetch` or a URL under `/api`.
 - Use a Weft component wherever one exists: never write a raw `<button>`, `<input>`, `<select>` or `<dialog>`, and never hand-roll a menu, a popover or a date field.
-- What a person presses that then opens, switches or sends (a form, a menu, tabs, a dialog, an accordion, a table that edits, an `AppShell`) runs in the browser: draw it inside an `Island`, or it is drawn and does nothing. An island takes props, not slots, and may be a `@weft/ui` component itself (`<Island when="visible" :component="Faq" :props="{ items }" />`).
+- What opens, switches or sends when pressed works only in an `Island`.
 - Before you write markup, run `weft catalog` for the list of components, then `weft catalog <Name>` for each one you use: its props, events, slots and an example; `weft catalog --find <word>` when you do not know the name. Never read `.weft/catalog/components.json` whole: it is too large.
 - Lay pages out with `Page`, `Section`, `Stack` and `Grid`, not with custom CSS.
 - Every component is `<script setup vapor lang="ts">`. Never use the Options API, `getCurrentInstance` or VNode render functions, nor another UI library.
