@@ -273,14 +273,17 @@ func dev(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	// Both answer before the URL is printed. The page server answers on
 	// localhost, so it is asked on localhost, whichever address that is.
+	// The Go server listens only after its modules migrate and start, so a
+	// TCP dial checks readiness without sending an HTTP request the request
+	// log would record.
 	pageURL := "http://localhost:" + strconv.Itoa(*port) + "/"
-	apiURL := "http://127.0.0.1:" + strconv.Itoa(goPort) + "/"
+	apiAddr := "127.0.0.1:" + strconv.Itoa(goPort)
 	// Both, started just before, have devReadyWithin to answer.
 	ready := time.NewTicker(50 * time.Millisecond)
 	deadline := time.After(devReadyWithin)
 	apiReady := false
 	for {
-		if !apiReady && answers(apiURL) {
+		if !apiReady && listening(apiAddr) {
 			apiReady = true
 		}
 		if apiReady && answers(pageURL) {
@@ -562,6 +565,17 @@ func freePort(command string, avoid ...int) (int, error) {
 		}
 	}
 	return 0, fmt.Errorf("found no free port on localhost; stop some servers and run weft %s again", command)
+}
+
+// listening says whether a TCP server is accepting connections at addr, without
+// sending an HTTP request that the app's request log would record.
+func listening(addr string) bool {
+	c, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 var probe = &http.Client{Timeout: time.Second}
