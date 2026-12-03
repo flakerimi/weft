@@ -45,19 +45,27 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if name == "" {
 		name = filepath.Base(appDir)
 	}
+	// The module list and the account files are read and written through the
+	// app's folder, opened as a root: a path that a link takes outside it is
+	// refused by the system, whatever the link was when it was looked at.
+	root, err := os.OpenRoot(appDir)
+	if err != nil {
+		return fail(stderr, "upgrade", err)
+	}
+	defer root.Close()
 	if cfg.Version == weft.Version {
 		fmt.Fprintf(stdout, "%s is already on Weft %s\n", name, weft.Version)
 		// An app moved part-way, or by an older weft, has no /password, the
 		// page every mailed link opens: it catches up on the account files,
 		// written over nothing. With /password there, a page the author
 		// removed stays removed.
-		_, noPassword := os.Stat(filepath.Join(appDir, "web", "pages", "password.vue"))
-		if src, err := os.ReadFile(filepath.Join(appDir, "app", "modules.go")); err == nil && errors.Is(noPassword, fs.ErrNotExist) && listsModule(src, authPackage) {
+		_, noPassword := root.Stat(passwordPage)
+		if src, err := root.ReadFile(modulesFile); err == nil && errors.Is(noPassword, fs.ErrNotExist) && listsModule(src, authPackage) {
 			bundle, err := openBundle()
 			if err != nil {
 				return fail(stderr, "upgrade", err)
 			}
-			added, err := addAccountFiles(bundle, appDir)
+			added, err := addAccountFiles(bundle, root)
 			for _, f := range added {
 				fmt.Fprintln(stdout, "Added "+f)
 			}
@@ -82,8 +90,10 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	// An app made before 0.2.0 lists the login without mail. What refuses
 	// does so here, before anything is written, so a refused upgrade leaves
 	// the app as it was.
-	modulesGo := filepath.Join(appDir, "app", "modules.go")
-	modules, err := os.ReadFile(modulesGo)
+	modules, err := root.ReadFile(modulesFile)
+	if leavesApp(err) {
+		return fail(stderr, "upgrade", notInApp("app/modules.go", err))
+	}
 	moduleList, addedMail := modules, false
 	if err == nil {
 		if moduleList, addedMail, err = addMailModule(modules); err != nil {
@@ -115,8 +125,8 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	// mail.Module(), checked above, and the pages for the links it mails.
 	if addedMail {
-		if err := os.WriteFile(modulesGo, moduleList, 0o644); err != nil {
-			return fail(stderr, "upgrade", err)
+		if err := root.WriteFile(modulesFile, moduleList, 0o644); err != nil {
+			return fail(stderr, "upgrade", notInApp("app/modules.go", err))
 		}
 		fmt.Fprintln(stdout, "weft upgrade: listed mail.Module() before auth.Module() in app/modules.go, which the login needs from Weft 0.2.0.")
 	}
@@ -124,8 +134,8 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	// The account pages came with 0.2.0: an app from before has no /password,
 	// and gets them all. With /password there, a file the author removed, or
 	// the app's template left out, stays out.
-	if _, noPassword := os.Stat(filepath.Join(appDir, "web", "pages", "password.vue")); login && errors.Is(noPassword, fs.ErrNotExist) {
-		added, err := addAccountFiles(bundle, appDir)
+	if _, noPassword := root.Stat(passwordPage); login && errors.Is(noPassword, fs.ErrNotExist) {
+		added, err := addAccountFiles(bundle, root)
 		for _, f := range added {
 			fmt.Fprintln(stdout, "Added "+f)
 		}
@@ -176,32 +186,68 @@ var accountFiles = []string{
 	"web/session-check.ts",
 }
 
+// The two files of the app that upgrade looks for by name, as the app's
+// root is asked for them.
+var (
+	modulesFile  = filepath.Join("app", "modules.go")
+	passwordPage = filepath.Join("web", "pages", "password.vue")
+)
+
 // addAccountFiles writes each of accountFiles from the bundle's template that
-// the app at appDir does not have, and returns those it wrote. A file the app
-// has is the author's and is never written over; nor are other template
-// files, so a page or module the author removed does not come back.
-func addAccountFiles(bundle fs.FS, appDir string) ([]string, error) {
+// the app, opened as root, does not have, and returns those it wrote. A file
+// the app has is the author's and is never written over, a link that leads
+// nowhere included: each is made new (O_EXCL), so one that appears between
+// the look and the write stops the upgrade too. Nor are other template files
+// written, so a page or module the author removed does not come back. A
+// folder on the way that is a link out of the app is refused, not followed.
+func addAccountFiles(bundle fs.FS, root *os.Root) ([]string, error) {
 	var added []string
 	for _, f := range accountFiles {
-		target := filepath.Join(appDir, filepath.FromSlash(f))
-		if _, err := os.Lstat(target); err == nil {
+		name := filepath.FromSlash(f)
+		if _, err := root.Lstat(name); err == nil {
 			continue
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return added, err
+			return added, notInApp(f, err)
 		}
 		content, err := fs.ReadFile(bundle, "template/"+f)
 		if err != nil {
 			return added, fmt.Errorf("the bundle's template has no %s (%v); reinstall weft", f, err)
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return added, err
+		if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return added, notInApp(f, err)
 		}
-		if err := os.WriteFile(target, content, 0o644); err != nil {
+		file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return added, notInApp(f, err)
+		}
+		_, err = file.Write(content)
+		if closed := file.Close(); err == nil {
+			err = closed
+		}
+		if err != nil {
 			return added, err
 		}
 		added = append(added, f)
 	}
 	return added, nil
+}
+
+// leavesApp says whether err is os.Root's refusal of a path that a link on
+// the way to it, or the file itself, takes outside the root. The os package
+// gives the refusal no name to compare with, so it is known by its words,
+// which TestLeavesApp holds to.
+func leavesApp(err error) bool {
+	var refused *fs.PathError
+	return errors.As(err, &refused) && refused.Err != nil && refused.Err.Error() == "path escapes from parent"
+}
+
+// notInApp is the sentence for file, a path in the app with slashes, when
+// err is that refusal; any other error is returned as it is.
+func notInApp(file string, err error) error {
+	if !leavesApp(err) {
+		return err
+	}
+	return fmt.Errorf("%s is not inside the app: a folder on the way to it, or the file itself, is a link that leaves the app's folder, and weft upgrade writes nothing outside it; make it a folder of the app and run weft upgrade again", file)
 }
 
 // sayWeftServe says how to move an app whose Go, in its folder's .go files,
