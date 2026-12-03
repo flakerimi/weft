@@ -4,7 +4,12 @@
 // shops, so the page reads as a finished one: replace them with yours, list
 // by list, take a block out, or add one (weft catalog --find landing). The
 // picture in the hero is web/components/ProductPreview.vue.
-import { useHead, type ActionItem, type FaqItem, type FeatureItem, type PricingPlan, type TestimonialItem } from '@weft/ui'
+//
+// Two parts run in the browser, so each is an island: the header, only on a
+// narrow screen, where its links are in a menu that opens, and the
+// questions, which open when pressed, once they are scrolled to. A block
+// with something to press belongs in an island; the rest ships no script.
+import { Faq, useHead, type ActionItem, type FaqItem, type FeatureItem, type PricingPlan, type TestimonialItem } from '@weft/ui'
 import ProductPreview from '../components/ProductPreview.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import SiteHeader from '../components/SiteHeader.vue'
@@ -66,31 +71,33 @@ const questions: FaqItem[] = [
 
 <template>
   <div id="top" data-weft-surface="landing">
-    <SiteHeader />
-    <Container>
-      <div class="site-flow">
-        <Hero
-          title="Every order, from paid to shipped, on one screen."
-          description="[[.Name]] gathers a shop’s orders, customers and payments in one place, and keeps the list current as they change. Nobody has to ask what happened to an order."
-          :actions="actions"
-          orientation="horizontal"
-        >
-          <template #background><div class="site-warp" /></template>
-          <ProductPreview />
-        </Hero>
-        <section id="how">
-          <FeatureGrid title="How it works" description="Three steps, and the first takes a few minutes." :items="steps" variant="plain" :cols="{ narrow: 1, regular: 3, wide: 3 }" />
-        </section>
-        <Testimonials title="From shops that use it" :items="quotes" />
-        <section id="pricing">
-          <Pricing align="start" title="One price for the shop" description="However many of you work the counter. Change plan, or stop, at any time." :plans="plans" />
-        </section>
-        <section id="questions">
-          <Faq title="Before you start" :items="questions" collapsible />
-        </section>
-        <Cta variant="soft" title="Start with your next order." description="Setting up takes a few minutes, and Starter is free." :actions="[actions[0]!]" />
-      </div>
-    </Container>
+    <Island when="media" media="(max-width: 639.98px)" :component="SiteHeader" />
+    <main>
+      <Container>
+        <div class="site-flow">
+          <Hero
+            title="Every order, from paid to shipped, on one screen."
+            description="[[.Name]] gathers a shop’s orders, customers and payments in one place, and keeps the list current as they change. Nobody has to ask what happened to an order."
+            :actions="actions"
+            orientation="horizontal"
+          >
+            <template #background><div class="site-warp" /></template>
+            <ProductPreview />
+          </Hero>
+          <section id="how">
+            <FeatureGrid title="How it works" description="Three steps, and the first takes a few minutes." :items="steps" variant="plain" :cols="{ narrow: 1, regular: 3, wide: 3 }" />
+          </section>
+          <Testimonials title="From shops that use it" :items="quotes" />
+          <section id="pricing">
+            <Pricing align="start" title="One price for the shop" description="However many of you work the counter. Change plan, or stop, at any time." :plans="plans" />
+          </section>
+          <section id="questions">
+            <Island when="visible" :component="Faq" :props="{ title: 'Before you start', items: questions, collapsible: true }" />
+          </section>
+          <Cta variant="soft" title="Start with your next order." description="Setting up takes a few minutes, and Starter is free." :actions="[actions[0]!]" />
+        </div>
+      </Container>
+    </main>
     <SiteFooter />
   </div>
 </template>

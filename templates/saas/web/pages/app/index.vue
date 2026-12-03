@@ -8,7 +8,7 @@ useHead({ title: 'Your workspace', description: 'The app, for people who are sig
 
 <template>
   <div data-weft-surface="app">
-    <SiteHeader />
+    <Island when="load" :component="SiteHeader" />
     <Container>
       <Page title="Your workspace" description="The app, for people who are signed in.">
         <Section>

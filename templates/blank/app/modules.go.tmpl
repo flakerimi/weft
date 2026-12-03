@@ -11,7 +11,8 @@ import (
 // Modules is the one list of the app's modules, in the order they start:
 // middleware first, so every line the others log is in its format. weft
 // scaffold adds each resource it makes at the end, once the app lists
-// data.Module() and auth.Module() (https://weft.base.al/docs/guides/data).
+// data.Module() (https://weft.base.al/docs/guides/data); without
+// auth.Module() its routes are open to anyone, and it says so.
 func Modules() []warp.Module {
 	return []warp.Module{
 		middleware.Module(),

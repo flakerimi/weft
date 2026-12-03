@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -99,6 +102,40 @@ func TestLayerRemovesOnlyInsideTheApp(t *testing.T) {
 	if got, _ := os.ReadFile(keep); string(got) != "mine" {
 		t.Errorf("a file outside the app is now %q", got)
 	}
+	// A path of the app that a link takes out of it is refused too, and what
+	// it leads to stays: the removal is made inside the app's folder, opened
+	// as a root, not by a path put together from its name. The link itself
+	// is the app's, and may go.
+	if runtime.GOOS != "windows" {
+		outside := filepath.Join(dir, "outside")
+		theirs := filepath.Join(outside, "theirs.txt")
+		if err := os.MkdirAll(outside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(theirs, []byte("theirs"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(app, "linked")); err != nil {
+			t.Fatal(err)
+		}
+		bundle := os.DirFS(writeTree(t, map[string]string{"templates/x/REMOVE": "linked/theirs.txt\n", "templates/x/a.txt": "a"}))
+		if err := writeLayer(bundle, "x", app, templateData{}); err == nil || !strings.Contains(err.Error(), `templates/x/REMOVE names "linked/theirs.txt", which is not a path inside the app`) {
+			t.Errorf("REMOVE of a path through a link out of the app: %v, want it refused", err)
+		}
+		if got, _ := os.ReadFile(theirs); string(got) != "theirs" {
+			t.Errorf("the file the link leads to is now %q", got)
+		}
+		bundle = os.DirFS(writeTree(t, map[string]string{"templates/x/REMOVE": "linked\n", "templates/x/a.txt": "a"}))
+		if err := writeLayer(bundle, "x", app, templateData{}); err != nil {
+			t.Errorf("REMOVE of the link itself: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(app, "linked")); !os.IsNotExist(err) {
+			t.Errorf("the link is still in the app (%v)", err)
+		}
+		if got, _ := os.ReadFile(theirs); string(got) != "theirs" {
+			t.Errorf("removing the link changed what it led to: %q", got)
+		}
+	}
 	// A list that fits: the path goes, the layer's files are written, and REMOVE itself is not.
 	if err := os.WriteFile(filepath.Join(app, "old.txt"), []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
@@ -188,23 +225,23 @@ func TestCreateTemplates(t *testing.T) {
 	}{
 		{
 			name:   "blank",
-			pages:  map[string][]string{"/": {">Welcome</h1>", "What to change first", `<weft-island data-id="Hello"`, "app/hello/routes.go"}},
-			has:    []string{"app/hello/routes.go", "web/components/Hello.vue"},
+			pages:  map[string][]string{"/": {">Welcome</h1>", "What to change first", `<weft-island data-id="Hello"`, "app/hello/routes.go", `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`}},
+			has:    []string{"app/hello/routes.go", "web/components/Hello.vue", "web/public/favicon.svg"},
 			lacks:  []string{"web/pages/login.vue", "web/components/LoginForm.vue", "web/components/OwnerNotice.vue", "web/session-check.ts", "web/answers.ts", "go.sum", "data", "REMOVE"},
 			goTest: "app/hello",
 		},
 		{
 			name:   "landing",
-			pages:  map[string][]string{"/": {"Every order, from paid to shipped, on one screen.", "How it works", "From shops that use it", "One price for the shop", "Before you start", "Start with your next order.", "A picture of the product"}},
-			has:    []string{"web/components/SiteHeader.vue", "web/components/SiteFooter.vue", "web/components/ProductPreview.vue"},
+			pages:  map[string][]string{"/": {"Every order, from paid to shipped, on one screen.", "How it works", "From shops that use it", "One price for the shop", "Before you start", "Start with your next order.", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="media" data-media="(max-width: 639.98px)">`, `<weft-island data-id="Faq" data-when="visible">`}},
+			has:    []string{"web/components/SiteHeader.vue", "web/components/SiteFooter.vue", "web/components/ProductPreview.vue", "web/public/favicon.svg"},
 			lacks:  []string{"web/components/Hello.vue", "web/pages/login.vue", "go.sum", "REMOVE", "web/components/SiteHeader.vue.tmpl"},
 			goTest: "app/hello",
 		},
 		{
 			name: "docs",
 			pages: map[string][]string{
-				"/":                         {"Read the docs"},
-				"/docs":                     {"Start here", "Add a page", `href="/docs/guides/write-a-page"`},
+				"/":                         {"Read the docs", "In these docs", `href="/docs/guides/organise"`, "Folders, the sidebar and the order of pages."},
+				"/docs":                     {"Start here", "Add a page", `href="/docs/guides/write-a-page"`, `<aside id="docs-nav" class="docs-nav" popover`, `popovertarget="docs-nav"`, `popovertargetaction="hide"`},
 				"/docs/guides/write-a-page": {"Frontmatter", "On this page", `rel="next"`},
 				"/docs/guides/organise":     {"The sidebar", `rel="prev"`},
 			},
@@ -213,9 +250,16 @@ func TestCreateTemplates(t *testing.T) {
 			goTest: "app/hello",
 		},
 		{
-			name:   "dashboard",
-			pages:  map[string][]string{"/": {"Dashboard", "Orders"}, "/orders": {"Orders"}, "/orders/7": {"Order"}, "/login": {"Sign in"}, "/account": {"Your account"}},
-			has:    []string{"app/orders/model.go", "app/orders/stats.go", "app/orders/orders_test.go", "web/components/OrdersOverview.vue", "web/components/AppFrame.vue", "go.sum"},
+			name: "dashboard",
+			pages: map[string][]string{
+				"/":         {"Dashboard", "Orders", `<weft-island data-id="DashboardScreen" data-when="load">`},
+				"/orders":   {"Orders", `<weft-island data-id="OrdersScreen" data-when="load">`},
+				"/orders/7": {"Order", `<weft-island data-id="OrderScreen" data-when="load">`},
+				"/login":    {"Sign in"},
+				"/account":  {"Your account", `<weft-island data-id="AccountScreen" data-when="load">`},
+				"/users":    {"Users", `<weft-island data-id="UsersScreen" data-when="load">`},
+			},
+			has:    []string{"app/orders/model.go", "app/orders/stats.go", "app/orders/orders_test.go", "web/components/OrdersOverview.vue", "web/components/AppFrame.vue", "web/components/DashboardScreen.vue", "web/components/OrdersScreen.vue", "web/components/OrderScreen.vue", "web/components/AccountScreen.vue", "web/components/UsersScreen.vue", "go.sum"},
 			lacks:  []string{"app/hello", "web/components/Hello.vue", "web/components/AccountLinks.vue", "web/components/OwnerNotice.vue", "REMOVE"},
 			goTest: "app/orders",
 			login:  true,
@@ -230,8 +274,15 @@ func TestCreateTemplates(t *testing.T) {
 			},
 		},
 		{
-			name:   "saas",
-			pages:  map[string][]string{"/": {"Every order, from paid to shipped, on one screen.", "One price for the shop", "Billing", "A picture of the product"}, "/app": {"Your workspace"}, "/register": {"Sign up"}, "/login": {"Sign in"}},
+			name: "saas",
+			pages: map[string][]string{
+				"/":         {"Every order, from paid to shipped, on one screen.", "One price for the shop", "Billing", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="load">`, `<weft-island data-id="Pricing" data-when="visible">`, `<weft-island data-id="Faq" data-when="visible">`},
+				"/app":      {"Your workspace", `<weft-island data-id="SiteHeader" data-when="load">`},
+				"/register": {"Sign up"},
+				"/login":    {"Sign in"},
+				"/setup":    {`<weft-island data-id="SetupForm" data-when="load"><script type="application/json">{"home":"/app"}</script>`},
+				"/password": {`<weft-island data-id="PasswordForm" data-when="load"><script type="application/json">{"home":"/app"}</script>`},
+			},
 			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "web/components/ProductPreview.vue", "app/hello/routes.go", "app/access_test.go", "go.sum"},
 			lacks:  []string{"web/components/AccountLinks.vue", "web/components/OwnerNotice.vue", "REMOVE"},
 			goTest: "app/hello",
@@ -303,6 +354,7 @@ func TestCreateTemplates(t *testing.T) {
 			if code, out, errs := build(t); code != 0 {
 				t.Fatalf("weft build: exit %d: %s%s", code, out, errs)
 			}
+			checkBuiltPages(t, app)
 			url, logs := serve(t, app, "site")
 			for path, words := range c.pages {
 				code, body := get(t, url+path)
@@ -337,6 +389,95 @@ func TestCreateTemplates(t *testing.T) {
 				c.then(t, url, cookie)
 			}
 		})
+	}
+}
+
+// browserOnly finds, in a page as the server draws it, the controls that do
+// nothing until the browser runs them: the menu button of a Header or an
+// AppShell, which opens a sheet, the AppShell's sidebar toggle, a question
+// of an Accordion, a ToggleGroup's switch, a Form. It reads class
+// attributes, so the page's inlined CSS, which names the same classes, does
+// not count.
+var browserOnly = regexp.MustCompile(`class="(?:[^"]* )?(weft-header__menu|weft-app-shell__menu|weft-app-shell__collapse|weft-accordion__trigger|weft-toggle-group|weft-form)(?: [^"]*)?"`)
+
+// deadControls are the controls of browserOnly that html draws outside every
+// island, by class, each once: no script reaches them there, so a visitor
+// who presses one sees nothing happen. That is how 1.1.1's templates shipped
+// a docs site with no way to its other pages under 860 px, a dashboard whose
+// sidebar toggle and menu did nothing, and questions that never opened.
+func deadControls(html string) []string {
+	// A page's islands do not nest: one inside another is drawn in place.
+	var islands [][2]int
+	for at := 0; at < len(html); {
+		open := strings.Index(html[at:], "<weft-island")
+		if open < 0 {
+			break
+		}
+		open += at
+		end := strings.Index(html[open:], "</weft-island>")
+		if end < 0 {
+			end = len(html) - open
+		}
+		islands = append(islands, [2]int{open, open + end})
+		at = open + end
+	}
+	var dead []string
+	for _, m := range browserOnly.FindAllStringSubmatchIndex(html, -1) {
+		inside := false
+		for _, island := range islands {
+			inside = inside || (m[0] >= island[0] && m[0] < island[1])
+		}
+		if name := html[m[2]:m[3]]; !inside && !slices.Contains(dead, name) {
+			dead = append(dead, name)
+		}
+	}
+	return dead
+}
+
+func TestDeadControls(t *testing.T) {
+	for _, c := range []struct {
+		name, html string
+		want       []string
+	}{
+		{"a menu button outside an island", `<header class="weft-header"><span class="weft-header__menu"><button>Menu</button></span></header>`, []string{"weft-header__menu"}},
+		{"the same inside one", `<weft-island data-id="SiteHeader" data-when="load"><header class="weft-header"><span class="weft-header__menu"><button>Menu</button></span></header></weft-island>`, nil},
+		{"after an island has closed", `<weft-island data-id="A" data-when="load"><p>a</p></weft-island><button class="weft-button weft-app-shell__collapse" type="button">`, []string{"weft-app-shell__collapse"}},
+		{"between two islands, each once", `<weft-island data-id="A" data-when="load"></weft-island><form class="weft-form"></form><form class="weft-form"></form><div class="weft-toggle-group weft-pricing__cycles"></div><weft-island data-id="B" data-when="load"><form class="weft-form"></form></weft-island>`, []string{"weft-form", "weft-toggle-group"}},
+		{"the page's CSS names the classes too", `<style>.weft-header__menu{display:none}.weft-form{display:grid}</style><p class="weft-form-field">`, nil},
+	} {
+		if got := deadControls(c.html); !slices.Equal(got, c.want) {
+			t.Errorf("%s: deadControls = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// checkBuiltPages reads every page weft build wrote for the app and fails
+// for one that draws a control which needs the browser outside an island,
+// or that has no main landmark, or more than one.
+func checkBuiltPages(t *testing.T, app string) {
+	t.Helper()
+	pages := filepath.Join(app, "web", "dist", "pages")
+	checked := 0
+	err := filepath.WalkDir(pages, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != "index.html" {
+			return err
+		}
+		checked++
+		html := readFile(t, path)
+		rel, _ := filepath.Rel(pages, path)
+		if dead := deadControls(html); len(dead) > 0 {
+			t.Errorf("%s draws %s outside every island, where pressing it does nothing; draw what holds it as an <Island>", filepath.ToSlash(rel), strings.Join(dead, ", "))
+		}
+		if mains := len(regexp.MustCompile(`<main[\s>]`).FindAllString(html, -1)); mains != 1 {
+			t.Errorf("%s has %d main landmarks, want one", filepath.ToSlash(rel), mains)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked == 0 {
+		t.Fatalf("no built page was found under %s", pages)
 	}
 }
 

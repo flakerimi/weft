@@ -1,7 +1,10 @@
 <script setup vapor lang="ts">
-// The frame round every signed-in page: the sidebar with the app's pages,
-// drawn on the server, and who is signed in, an island, at the top. Add a
-// page to `items` when you add one to web/pages.
+// The frame round every signed-in page: the sidebar with the app's pages
+// and, at the top, who is signed in. Its sidebar toggle and, on a narrow
+// screen, its menu run in the browser, and an island takes no slot: so a
+// page draws the frame and what is inside it in one component, its screen
+// (DashboardScreen.vue is the front page's), and makes that its island.
+// Add a page to `items` when you add one to web/pages.
 import type { NavItem } from '@weft/ui'
 import SessionBar from './SessionBar.vue'
 

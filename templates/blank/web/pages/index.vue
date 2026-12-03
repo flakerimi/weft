@@ -18,7 +18,7 @@ const first = [
 </script>
 
 <template>
-  <div class="welcome" data-weft-surface="landing">
+  <main class="welcome" data-weft-surface="landing">
     <Container>
       <Stack :gap="8">
         <Hero
@@ -49,7 +49,7 @@ const first = [
         </Section>
       </Stack>
     </Container>
-  </div>
+  </main>
 </template>
 
 <style>

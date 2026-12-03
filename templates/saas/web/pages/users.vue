@@ -8,7 +8,7 @@ useHead({ title: 'Users', description: 'Who has an account, and the invitations 
 
 <template>
   <div data-weft-surface="app">
-    <SiteHeader />
+    <Island when="load" :component="SiteHeader" />
     <Container>
       <Page title="Users" description="Who has an account, and the invitations not yet taken.">
         <Section>

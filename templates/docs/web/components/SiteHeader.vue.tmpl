@@ -1,19 +1,19 @@
 <script setup vapor lang="ts">
 // The bar at the top of every page, drawn on the server. On a narrow screen
-// the docs' sidebar is in the menu the Header opens.
-import type { NavItem } from '@weft/ui'
-
+// the docs' sidebar is a drawer the Menu button opens. That is HTML's own
+// doing (the sidebar is a popover, and the button names it), so the docs
+// ship no script.
 defineProps<{
-  /** The docs' sidebar, for the menu of a narrow screen. */
-  items?: NavItem[][]
+  /** The id of the page's sidebar, a `popover` element, on a page that has one: the narrow screen's Menu button opens it. */
+  menu?: string
 }>()
 </script>
 
 <template>
   <Header title="[[.Name]]" sticky>
     <Link to="/docs" standalone>Docs</Link>
-    <template v-if="items" #menu>
-      <NavigationMenu :items="items" orientation="vertical" label="Docs" />
+    <template v-if="menu" #actions>
+      <Button class="docs-menu" variant="soft" tone="neutral" size="sm" :popovertarget="menu" :aria-controls="menu">Menu</Button>
     </template>
   </Header>
 </template>
