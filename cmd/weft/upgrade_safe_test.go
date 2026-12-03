@@ -155,3 +155,46 @@ func TestLeavesApp(t *testing.T) {
 		t.Error("leavesApp(nil) = true")
 	}
 }
+
+// The other two places an upgrade writes are inside the app too: .weft,
+// where the packages and the new template's AGENTS.md go, and web/dist, for
+// its marker. With either a link out of the app, the upgrade is refused
+// before anything is written, and what is outside stays as it was.
+func TestUpgradeWritesNothingIntoALinkedFolder(t *testing.T) {
+	skipWithoutLinks(t)
+	for _, c := range []struct{ name, link string }{
+		{".weft", ".weft"},
+		{"web/dist", filepath.Join("web", "dist")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			otherVersionApp(t, "0.1.0")
+			setVersion(t, "0.2.0")
+			outside, state := outsideFolder(t)
+			was := state()
+			if err := os.RemoveAll(c.link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, c.link); err != nil {
+				t.Fatal(err)
+			}
+			before := map[string]string{}
+			for _, f := range []string{"go.mod", "package.json", filepath.Join("app", "modules.go")} {
+				before[f] = readFile(t, f)
+			}
+
+			code, out, errs := runCmd("upgrade", "--no-install")
+			want := "weft upgrade: " + c.name + " is not inside the app: a folder on the way to it, or the file itself, is a link that leaves the app's folder, and weft upgrade writes nothing outside it; make it a folder of the app and run weft upgrade again.\n"
+			if code != 1 || out != "" || errs != want {
+				t.Errorf("exit %d, stdout %q, stderr %q, want exit 1 and %q", code, out, errs, want)
+			}
+			if now := state(); now != was {
+				t.Errorf("the folder outside the app was %q and is now %q", was, now)
+			}
+			for f, b := range before {
+				if readFile(t, f) != b {
+					t.Errorf("%s was changed by the refused upgrade", f)
+				}
+			}
+		})
+	}
+}

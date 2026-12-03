@@ -94,6 +94,15 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if leavesApp(err) {
 		return fail(stderr, "upgrade", notInApp("app/modules.go", err))
 	}
+	// So are the two folders an upgrade writes into: .weft, for the packages
+	// and the new template's AGENTS.md, and web/dist, for its marker. One
+	// that is a link out of the app stops the upgrade here, before it has
+	// written anything.
+	for _, dir := range []string{".weft", "web/dist"} {
+		if _, err := root.Stat(filepath.FromSlash(dir)); leavesApp(err) {
+			return fail(stderr, "upgrade", notInApp(dir, err))
+		}
+	}
 	moduleList, addedMail := modules, false
 	if err == nil {
 		if moduleList, addedMail, err = addMailModule(modules); err != nil {
@@ -114,12 +123,12 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, "upgrade", err)
 	}
 	// An app made by 0.0.17 or before has no web/dist marker.
-	if err := keepDist(appDir); err != nil {
+	if err := keepDistIn(root); err != nil {
 		return fail(stderr, "upgrade", err)
 	}
 	// AGENTS.md is the app's own, written over by nothing: the new
 	// template's goes into .weft, for the author to compare.
-	ownAgents, err := writeTemplateAgents(bundle, appDir, name, templateOf(appDir, cfg))
+	ownAgents, err := writeTemplateAgents(bundle, root, name, templateOf(appDir, cfg))
 	if err != nil {
 		return fail(stderr, "upgrade", err)
 	}
@@ -411,8 +420,9 @@ func templateOf(appDir string, cfg appConfig) string {
 // writeTemplateAgents writes the template's AGENTS.md, rendered for the app
 // named name at this weft's version, into the app's .weft/AGENTS.md, and says
 // whether the app has an AGENTS.md of its own. A bundle with no AGENTS.md in
-// its template writes nothing.
-func writeTemplateAgents(bundle fs.FS, appDir, name, tmpl string) (own bool, err error) {
+// its template writes nothing. The app is its folder opened as a root, so
+// the file is written inside it or not at all.
+func writeTemplateAgents(bundle fs.FS, root *os.Root, name, tmpl string) (own bool, err error) {
 	// The template's own: the last of its layers that has one, or the default's.
 	file := "template/AGENTS.md.tmpl"
 	for _, t := range appTemplates {
@@ -440,9 +450,45 @@ func writeTemplateAgents(bundle fs.FS, appDir, name, tmpl string) (own bool, err
 	if err := t.Execute(&b, templateData{Name: name, Version: weft.Version, LocalGo: localModule(weft.Version), Template: tmpl}); err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(filepath.Join(appDir, ".weft", "AGENTS.md"), []byte(b.String()), 0o644); err != nil {
-		return false, err
+	if err := root.WriteFile(filepath.Join(".weft", "AGENTS.md"), []byte(b.String()), 0o644); err != nil {
+		return false, notInApp(".weft/AGENTS.md", err)
 	}
-	_, err = os.Stat(filepath.Join(appDir, "AGENTS.md"))
+	_, err = root.Stat("AGENTS.md")
 	return err == nil, nil
+}
+
+// keepDistIn is keepDist for an upgrade, through the app's folder opened as
+// a root: an app that embeds web/dist (it has dist.go) and has none, or an
+// empty one, gets the marker of a page build with no files, written inside
+// the app or not at all.
+func keepDistIn(root *os.Root) error {
+	if info, err := root.Stat("dist.go"); err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	dist := filepath.Join("web", "dist")
+	if _, err := root.Lstat(dist); err == nil {
+		dir, err := root.Open(dist)
+		if err != nil {
+			return nil
+		}
+		entries, err := dir.ReadDir(1)
+		dir.Close()
+		if len(entries) > 0 || (err != nil && !errors.Is(err, io.EOF)) {
+			return nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	marker := filepath.Join(dist, ".weft-build")
+	err := root.MkdirAll(dist, 0o755)
+	if err == nil {
+		err = root.WriteFile(marker, []byte(unbuiltMarker), 0o644)
+	}
+	if leavesApp(err) {
+		return notInApp("web/dist/.weft-build", err)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot write %s (%v); make the app's folder writable and run the command again", filepath.Join(root.Name(), marker), err)
+	}
+	return nil
 }
