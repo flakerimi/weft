@@ -2,7 +2,7 @@
 
 This file is for agents working on Weft itself. To build with Weft, start from https://weft.base.al/index.md, then https://weft.base.al/llms.txt, or read the skills in `skills/`.
 
-Weft is one UI system for Go and Vue apps. It has Vapor components, a page build, and a Go package that serves the build from one binary. It is at 1.0: within 1.x nothing an app uses changes incompatibly (`docs/roadmap.md`, "What 1.0.0 promises"), so a name, prop, flag, error code or sentence a test may match is changed only by deprecating it first. Nothing is published to npm.
+Weft is one UI system for Go and Vue apps. It has Vapor components, a page build, and a Go package that serves the build from one binary. It is at 1.0: within 1.x nothing an app uses changes incompatibly (`docs/PRD.md`, "What 1.x promises"), so a name, prop, flag, error code or sentence a test may match is changed only by deprecating it first. Nothing is published to npm.
 
 ## Layout
 
@@ -34,6 +34,7 @@ Weft is one UI system for Go and Vue apps. It has Vapor components, a page build
 | `playground/` | A Go binary embedding a Vite app that uses the components. |
 | `bench/` | The benchmark against Astro, Nuxt, Next.js and SvelteKit. |
 | `scripts/` | Builds and releases: `site.sh`, `playground.sh`, `bundle.sh` (stages the bundle `weft` carries), `release.sh` (stages it into `cmd/weft/bundle/` and builds the binaries, for the systems `WEFT_TARGETS` names), `publish-site.sh`, `github-release.sh` (the GitHub Release of a published version, which `publish-site.sh` runs), `mirrored-release.sh` (whether GitHub has a release whole, before the site drops it), `rollback-site.sh`, `shop.sh` (runs `examples/shop` with this repository's Weft: `dev`, `build` or `test`), `linux-test.sh` (the Go tests on Linux in podman), `catalog.ts`, `sizes.ts`. |
+| `docs/PRD.md` | What Weft is for, what 1.x promises, the releases planned, how work is done, and what is not yet true: the one place for these since 2026-12-07, in place of the roadmap and the feedback list. |
 | `docs/superpowers/specs/` | The designs, `2026-11-20-weft-design.md` and, for the Go side, `2026-11-23-warp-design.md`, with their phases, and `2026-11-25-warp-slice-design.md`, the first pass through W2 to W4. |
 | `docs/superpowers/plans/` | The plans, one per stage, each with Global Constraints and a Review Focus. |
 | `docs/parity.md`, `docs/sizes.md`, `docs/design/` | The comparison with Nuxt UI, each component's size, and the approved designs. |
@@ -69,11 +70,13 @@ go test ./...
 
 ## How work is done
 
-1. **Plan.** Work follows a plan in `docs/superpowers/plans/`, and the plan follows the spec. Its Global Constraints bind every task.
+Shipyard is the record of the work since 2026-12-07: who builds what, what is asked for review, what landed, and the open work as numbered issues (`yard issues`). Join the room with `yard join --as <NAME> --harness <harness>` and do what it says; ask the owner with `yard question`, never in a terminal. `coord.md`, at the repository's root and untracked, is the frozen record of the work before that day.
+
+1. **Plan.** A goal from the owner is planned with the lead (`yard grill`) into `docs/PRD.md`, whose `## Not yet true` rows are the work; a larger piece follows a plan in `docs/superpowers/plans/`, and the plan follows the spec. Its Global Constraints bind every task.
 2. **Test first.** Write the failing test, run it, and see it fail for the reason you expect. Then implement, and see it pass. Check that the key tests catch a deliberate mistake.
 3. **Run the full suite** (above) before each commit.
 4. **Commit** with a message like `Area: what changed`, then a short list of the changes. Put no `Co-Authored-By` line in it.
-5. **Review.** A reviewer who did not write the commit reviews it against the plan's constraints and Review Focus. Findings are fixed in a follow-up, with the tests that cover them run again.
+5. **Review.** Two reviewers who did not write the head review it (`yard ask`), against the plan's constraints and Review Focus. Findings are fixed in a follow-up, with the tests that cover them run again; the lead lands an approved head (`yard land`).
 
 Briefs and reports for a plan's tasks live in `.superpowers/sdd/<plan>/`, which git ignores.
 

@@ -1,13 +1,17 @@
 # Changelog
 
 What each release of Weft brought. From 1.0.0 on, what is removed is
-deprecated first (see `docs/roadmap.md`); every 0.0.x release before it could
+deprecated first (see `docs/PRD.md`); every 0.0.x release before it could
 change any name.
 A release is published at weft.base.al and as a GitHub Release of the same
 name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 0.0.12 have no GitHub Release: they were published at weft.base.al, which
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
+
+## Unreleased
+
+- **`docs/PRD.md` is the one place that says what Weft is for, what 1.x promises, the releases planned and what is not yet true.** It replaces the roadmap and the feedback list, which are removed (kept in git's history); the owner's open requests are Shipyard's issues, and `AGENTS.md` says how work is planned, reviewed and landed through Shipyard (`yard`). Nothing an app uses changes.
 
 ## 1.1.3
 
@@ -85,7 +89,7 @@ From the reviews of the whole the owner asked for after 1.1.0: general, security
 
 ## 1.1.0
 
-From the owner's first hour with 1.0, item by item (`docs/feedback.md`). Everything here is an addition; what changed in a sentence a script may read is said where it changed.
+From the owner's first hour with 1.0, item by item (the feedback list of the time, folded into `docs/PRD.md` and Shipyard's issues on 2026-12-07). Everything here is an addition; what changed in a sentence a script may read is said where it changed.
 
 **A new app can be signed in to.** It could not, without finding a link in the log.
 
@@ -122,7 +126,7 @@ From the owner's first hour with 1.0, item by item (`docs/feedback.md`). Everyth
 
 ## 1.0.0
 
-The first release that promises to keep an app working: within 1.x no name, prop, event, slot, command, flag, setting, error code or sentence a test may match changes incompatibly, and what goes is deprecated for a minor release first. It is 0.0.31 and what follows; `docs/roadmap.md` says which of 1.0.0's promises hold in full (and that two do not yet: the suite on Windows on every push, and an audit of every component with a screen reader), and what comes in 1.1 (app routes) and 1.2.
+The first release that promises to keep an app working: within 1.x no name, prop, event, slot, command, flag, setting, error code or sentence a test may match changes incompatibly, and what goes is deprecated for a minor release first. It is 0.0.31 and what follows; the roadmap of the time (now `docs/PRD.md`) said which of 1.0.0's promises hold in full (and that two do not yet: the suite on Windows on every push, and an audit of every component with a screen reader), and what comes in 1.1 (app routes) and 1.2.
 
 What was checked for it: the whole suite on macOS, which is the bar the owner set for this release, and the Go suite on Linux in podman against PostgreSQL 18 and MySQL 8.4; a review of the request, session, data, upload, stream and page-server code, and of `weft mcp`, by a reviewer who wrote none of it; and all 90 pages of the component gallery in Chrome at 390 px, by keyboard and by touch, in two themes. What those found is fixed below. Not checked: a screen reader's speech, other browsers, real devices. On GitHub, where the workflows are started by hand, the web suite's Linux job does not pass yet: two tests of the dev server's file watcher fail there, and are open.
 

@@ -134,7 +134,7 @@ stylesheet, not a fork. Want Tailwind for your own components? Import
 
 ## Status
 
-1.x: within 1.x an app made with Weft keeps working, and what goes is deprecated first ([the roadmap](docs/roadmap.md) says what that covers, and what comes next). Weft runs on the latest Vue 3.6 build, a release candidate, pinned exactly. What exists today:
+1.x: within 1.x an app made with Weft keeps working, and what goes is deprecated first ([the PRD](docs/PRD.md) says what that covers, and what comes next). Weft runs on the latest Vue 3.6 build, a release candidate, pinned exactly. What exists today:
 
 - `weft` CLI (`create`, `dev`, `build`, `db`, `scaffold`, `gen`, `check`, `mcp`,
   `routes`, `unpack`, `upgrade`, `catalog`, `version`, `update`), six starter
