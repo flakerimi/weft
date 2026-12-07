@@ -439,7 +439,8 @@ func TestUpgradeKeepsATemplatesShape(t *testing.T) {
 // write: when the bundle's template pins another Vue (1.1.4 moved from
 // 3.6.0-rc.17 to rc.18), the packages upgrade unpacks are built on the
 // template's, so upgrade says the line to set and leaves the file as it was.
-// An app already on the template's Vue is told nothing.
+// An app already on the template's Vue is told nothing, and an app on the
+// release already is told again, until it sets the pin.
 func TestUpgradeSaysTheVuePin(t *testing.T) {
 	otherVersionApp(t, "1.1.3")
 	pkg := readFile(t, "package.json")
@@ -462,6 +463,12 @@ func TestUpgradeSaysTheVuePin(t *testing.T) {
 	}
 	if got := readFile(t, "package.json"); !strings.Contains(got, `"vue": "3.6.0-rc.1"`) {
 		t.Errorf("package.json was given another vue by upgrade:\n%s", got)
+	}
+	// Run again, the app already on 1.1.4 and its pin not yet set: the line
+	// is said again, after the one that says it is already there.
+	code, out, errs = runCmd("upgrade", "--no-install")
+	if code != 0 || errs != "" || out != "myapp is already on Weft 1.1.4\n"+note {
+		t.Errorf("upgrade again: exit %d, stdout %q, stderr %q; want the line on Vue again", code, out, errs)
 	}
 
 	otherVersionApp(t, "1.1.3")

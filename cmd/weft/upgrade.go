@@ -73,6 +73,11 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 				return fail(stderr, "upgrade", err)
 			}
 		}
+		// An app moved before it set the Vue line hears it again: the
+		// packages in .weft are this release's, whatever the app pins.
+		if bundle, err := openBundle(); err == nil {
+			sayVuePin(stdout, appDir, bundle)
+		}
 		sayWeftServe(appDir, stderr)
 		return 0
 	}
@@ -179,12 +184,7 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if pkg, err := os.ReadFile(filepath.Join(appDir, "package.json")); err == nil && !strings.Contains(string(pkg), `"@weft/eslint-plugin"`) {
 		fmt.Fprintln(stdout, `This app has no @weft/eslint-plugin, which weft check uses; add "@weft/eslint-plugin": "workspace:*" to devDependencies in package.json and run pnpm install.`)
 	}
-	// The app pins Vue exactly, and the packages just unpacked are built on
-	// the template's Vue: when the two differ (1.1.4 moved to 3.6.0-rc.18),
-	// upgrade says the line, and the file stays the author's.
-	if have, want := vuePin(filepath.Join(appDir, "package.json"), nil), vuePin("template/package.json.tmpl", bundle); have != "" && want != "" && have != want {
-		fmt.Fprintf(stdout, "This app pins Vue %s and Weft %s is built on %s; set \"vue\": \"%s\" in package.json and run pnpm install.\n", have, weft.Version, want, want)
-	}
+	sayVuePin(stdout, appDir, bundle)
 	if _, err := os.Stat(filepath.Join(appDir, "web", "session.ts")); err == nil {
 		fmt.Fprintln(stdout, "web/session.ts is kept: pages may now import useSession, requireSession and nextPath from @weft/ui, and once none imports ../session.ts, the file can go.")
 	}
@@ -497,6 +497,16 @@ func keepDistIn(root *os.Root) error {
 		return fmt.Errorf("cannot write %s (%v); make the app's folder writable and run the command again", filepath.Join(root.Name(), marker), err)
 	}
 	return nil
+}
+
+// sayVuePin says the line to set when the app's exact pin of Vue is not the
+// one the bundle's template pins, which the packages in .weft are built on;
+// package.json stays the author's. Until the pin is set, the pages build with
+// the app's Vue and Weft's packages with theirs.
+func sayVuePin(stdout io.Writer, appDir string, bundle fs.FS) {
+	if have, want := vuePin(filepath.Join(appDir, "package.json"), nil), vuePin("template/package.json.tmpl", bundle); have != "" && want != "" && have != want {
+		fmt.Fprintf(stdout, "This app pins Vue %s and Weft %s is built on %s; set \"vue\": \"%s\" in package.json and run pnpm install.\n", have, weft.Version, want, want)
+	}
 }
 
 // vueLine is the exact pin of Vue in a package.json, or in the template's.
