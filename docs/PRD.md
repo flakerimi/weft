@@ -34,7 +34,7 @@ How each stands on 2026-12-07:
 | Promise | Stands |
 | --- | --- |
 | 1. Semantic versioning | Held since 1.0.0. |
-| 2. `weft upgrade` across 1.x | Tested from 0.0.31 and from the release candidate to 1.0.0, on the Mac; not in CI, whose workflows are off. |
+| 2. `weft upgrade` across 1.x | Tested from 0.0.31 and from the release candidate to 1.0.0, and every template from 1.1.0 to 1.1.1 (`TestUpgradeKeepsATemplatesShape`), on the Mac; not in CI, whose workflows are off. |
 | 3. Three platforms on every push | **Not yet.** GitHub's workflows are off since 2026-11-30 and run only by hand; there the web suite's Linux job has two failing tests of the dev server's watcher (issue #9). Each release is proven by the whole suite on the Mac and the Go suite on Linux in podman (`scripts/linux-test.sh`), and all six archives are built for it. Turning the workflows back on is in 1.2. |
 | 4. Pinned, tested dependencies | Go 1.26, Node 22.18 or later, Vue 3.6.0-rc.17, pinned exactly. |
 | 5. Reviewed | The security reviews are done, for 1.0.0 and again over the whole for 1.1.2. **The screen-reader half of the accessibility audit is not done**; it is in 1.3. |
@@ -74,8 +74,8 @@ Room actions, not heads, done by the lead once this design was approved (2026-12
 - The docs are registered: a page is `site-src/content/docs/{page}.md` in the main checkout.
 - The owner's open requests (the open items of the old feedback list) are REQUEST issues #1 to #12, each keeping its old number as an alias (`fb-6`, and `fb-12` to `fb-23`); their full words are in `git show 79142e9:docs/feedback.md`.
 - The Quicksand change is committed on its branch, `quicksand`, and not landed.
-- Once `coming-next.md` is in rows, they open as NYT issues (`yard issue import --page`), and the generated list takes their place.
-- The worktrees under `.worktrees/` whose branch is merged into main and that hold no uncommitted file are cleared, as the owner answers how (the volume's Trash refuses them); their branches stay.
+- Once `coming-next.md` is in rows, they open as NYT issues (`yard issue import --page`), and the page keeps its list, kept in step with the issues by hand (q118).
+- The 71 worktrees under `.worktrees/` whose work is on main (69 merged and clean, and `agent-kit`'s two) are moved with `git worktree move` to `.worktrees-old/`, for the owner to empty (the volume's Trash refuses them; q114); their branches stay.
 
 ## Not yet true
 
