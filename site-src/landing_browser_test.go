@@ -571,7 +571,9 @@ func TestLandingHeroRegistration(t *testing.T) {
 			b.open(srv.URL + "/")
 			b.pick(theme)
 		}
-		for _, width := range []int{320, 390, 430, 600, 768, 901, 1024, 1279, 1280, 1440, 1920} {
+		// A phone, then both sides of each of the site's width breakpoints
+		// (640, 760, 768, 901, 1100 and 1280 px), then wide screens.
+		for _, width := range []int{320, 390, 430, 600, 639, 640, 759, 760, 767, 768, 900, 901, 1024, 1099, 1100, 1279, 1280, 1440, 1920} {
 			b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 900, "deviceScaleFactor": 1, "mobile": width < 640})
 			var home [6]int
 			for _, path := range []string{"/", "/weft", "/warp"} {
