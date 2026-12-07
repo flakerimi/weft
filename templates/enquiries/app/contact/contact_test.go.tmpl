@@ -1,0 +1,23 @@
+package contact_test
+
+import (
+	"strings"
+	"testing"
+
+	"[[.Module]]/app/contact"
+	"github.com/flakerimi/weft/warp/mail"
+	"github.com/flakerimi/weft/warp/mail/mailtest"
+	"github.com/flakerimi/weft/warp/warptest"
+)
+
+func TestPlanEnquiry(t *testing.T) {
+	c := warptest.New(t, map[string]string{"CONTACT_EMAIL": "team@example.org"}, mail.Module(), contact.Module())
+	c.Post("/api/contact", map[string]string{"email": "wrong", "plan": "Shop"}).Want(422)
+	c.Post("/api/contact", map[string]string{"email": "buyer@example.org", "plan": "Shop", "message": "Two tills"}).Want(201)
+	msg := mailtest.Last(t, c.App, "team@example.org")
+	for _, part := range []string{"Shop", "buyer@example.org", "Two tills"} {
+		if !strings.Contains(msg.Text, part) {
+			t.Errorf("enquiry is missing %q", part)
+		}
+	}
+}

@@ -864,7 +864,7 @@ func withoutClient(t *testing.T, app string) {
 	for _, p := range []string{
 		"web/pages/login.vue", "web/pages/setup.vue", "web/pages/register.vue", "web/pages/forgot.vue", "web/pages/password.vue", "web/pages/account.vue", "web/pages/users.vue",
 		"web/components/LoginForm.vue", "web/components/SetupForm.vue", "web/components/RegisterForm.vue", "web/components/ForgotForm.vue", "web/components/PasswordForm.vue", "web/components/AccountPanel.vue", "web/components/UsersPanel.vue",
-		"web/answers.ts", "web/session-check.ts",
+		"web/answers.ts", "web/session-check.ts", "web/pages/workspace.vue", "web/components/AccountOverview.vue",
 	} {
 		if err := os.Remove(filepath.Join(app, filepath.FromSlash(p))); err != nil {
 			t.Fatal(err)

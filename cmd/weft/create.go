@@ -55,12 +55,12 @@ type appTemplate struct {
 
 // appTemplates are the templates, in the order the help lists them.
 var appTemplates = []appTemplate{
-	{"app", "the default: a Go API, SQLite, the login with its pages, and a hello route", nil, true},
+	{"app", "the default: a Go API, SQLite, an account dashboard after login, and a hello route", []string{"account-dashboard"}, true},
 	{"blank", "pages and a Go API, with no database and no login", []string{"blank"}, false},
-	{"landing", "a marketing site from Weft's landing blocks, with no database and no login", []string{"blank", "landing"}, false},
+	{"landing", "a marketing site with plan enquiries, with no database and no login", []string{"blank", "landing", "enquiries"}, false},
 	{"docs", "a documentation site written in Markdown, with no database and no login", []string{"blank", "docs"}, false},
 	{"dashboard", "the default with customers and their orders, a live table and charts", []string{"dashboard"}, true},
-	{"saas", "a landing page with pricing, open sign-up, and an area for signed-in accounts", []string{"saas"}, true},
+	{"saas", "a landing page, open sign-up, and a private customer and order dashboard", []string{"saas", "enquiries"}, true},
 }
 
 const createUsage = "usage is weft create <name> [--template app|blank|landing|docs|dashboard|saas] [--theme neutral|lisa|weft|synthwave|editor|sandstorm] [--module <path>] [--owner <email>|link] [--no-install]."

@@ -30,6 +30,11 @@ func templateBundle(t *testing.T, withGo bool) string {
 	if err := copyFS(os.DirFS("../../templates/app"), filepath.Join(dir, "template")); err != nil {
 		t.Fatal(err)
 	}
+	for _, layer := range appTemplates[0].layers {
+		if err := copyFS(os.DirFS(filepath.Join("..", "..", "templates", layer)), filepath.Join(dir, "templates", layer)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return dir
 }
 

@@ -19,3 +19,4 @@ web/components/AccountLinks.vue
 web/components/OwnerNotice.vue
 web/answers.ts
 web/session-check.ts
+web/home.ts

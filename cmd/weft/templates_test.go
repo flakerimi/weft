@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// Each template but the default is a layer over it, in templates/<name>/:
+// Each starter applies its layers over the shared base in templates/app/:
 // a REMOVE list, then files written over. A path a REMOVE names is one the
 // default, or a layer before it, writes: a file renamed there and left in a
 // REMOVE would stay in every app of that template, unnoticed. Every layer a
@@ -40,8 +40,8 @@ func TestTemplateLayers(t *testing.T) {
 	}
 	used := map[string]bool{}
 	for _, tmpl := range appTemplates {
-		if (len(tmpl.layers) == 0) != (tmpl.name == "app") {
-			t.Errorf("the %s template has the layers %v; only app, the default, has none", tmpl.name, tmpl.layers)
+		if len(tmpl.layers) == 0 {
+			t.Errorf("the %s starter has no template layer", tmpl.name)
 		}
 		for i, layer := range tmpl.layers {
 			used[layer] = true
@@ -248,6 +248,17 @@ func TestCreateTemplates(t *testing.T) {
 		then       func(t *testing.T, url, cookie string)
 	}{
 		{
+			name: "app",
+			pages: map[string][]string{
+				"/":          {"Welcome", "What to change first"},
+				"/workspace": {`<weft-island data-id="AccountOverview"`},
+				"/account":   {"Back to dashboard"},
+			},
+			has:    []string{"web/pages/workspace.vue", "web/components/AccountOverview.vue"},
+			goTest: "app/hello",
+			login:  true,
+		},
+		{
 			name:   "blank",
 			pages:  map[string][]string{"/": {">Welcome</h1>", "What to change first", `<weft-island data-id="Hello"`, "app/hello/routes.go", `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`}},
 			has:    []string{"app/hello/routes.go", "web/components/Hello.vue", "web/public/favicon.svg"},
@@ -256,10 +267,10 @@ func TestCreateTemplates(t *testing.T) {
 		},
 		{
 			name:   "landing",
-			pages:  map[string][]string{"/": {"Every order knows where it is.", "A parcel on its way", "How it works", "From shops that use it", "One price for the shop", "Before you start", "Start with your next order.", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="media" data-media="(max-width: 639.98px)">`, `<weft-island data-id="Faq" data-when="visible">`}},
+			pages:  map[string][]string{"/contact": {"Contact the team", `<weft-island data-id="EnquiryForm"`}, "/": {"Every order knows where it is.", "A parcel on its way", "How it works", "From shops that use it", "One price for the shop", "Before you start", "Start with your next order.", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="media" data-media="(max-width: 639.98px)">`, `<weft-island data-id="Faq" data-when="visible">`}},
 			has:    []string{"web/components/SiteHeader.vue", "web/components/SiteFooter.vue", "web/components/ProductPreview.vue", "web/components/ParcelArt.vue", "web/styles/site.css", "web/public/favicon.svg"},
 			lacks:  []string{"web/components/Hello.vue", "web/pages/login.vue", "go.sum", "REMOVE", "web/components/SiteHeader.vue.tmpl"},
-			goTest: "app/hello",
+			goTest: "app/contact",
 		},
 		{
 			name: "docs",
@@ -324,19 +335,31 @@ func TestCreateTemplates(t *testing.T) {
 				if res.StatusCode != 409 || !strings.Contains(string(said), "This customer still has 1 order") {
 					t.Errorf("DELETE /api/customers/1, who has an order = %d %s, want 409 and why", res.StatusCode, said)
 				}
+				t.Run("customer picker and search", func(t *testing.T) {
+					browser := browserPath()
+					if browser == "" {
+						t.Skip("no Chrome or Chromium for the dashboard browser test")
+					}
+					script := filepath.Join(repoCmdWeft, "testdata", "dashboard-browser.mjs")
+					cmd := exec.Command("node", script, browser, url, t.TempDir())
+					cmd.Stdin = strings.NewReader(cookie)
+					driveBrowser(t, cmd, "the dashboard customer picker and search")
+				})
 			},
 		},
 		{
 			name: "saas",
 			pages: map[string][]string{
-				"/":         {"Every order knows where it is.", "A parcel on its way", "One price for the shop", "Billing", "A picture of the product", `<weft-island data-id="SiteHeader" data-when="load">`, `<weft-island data-id="Pricing" data-when="visible">`, `<weft-island data-id="Faq" data-when="visible">`},
-				"/app":      {"Your workspace", `<weft-island data-id="SiteHeader" data-when="load">`},
-				"/register": {"Sign up"},
-				"/login":    {"Sign in"},
-				"/setup":    {`<weft-island data-id="SetupForm" data-when="load"><script type="application/json">{"home":"/app"}</script>`},
-				"/password": {`<weft-island data-id="PasswordForm" data-when="load"><script type="application/json">{"home":"/app"}</script>`},
+				"/":              {"Every order knows where it is.", "A parcel on its way", "One price for the shop", "Billing", `href="/contact?plan=Shop"`, "A picture of the product", `<weft-island data-id="SiteHeader" data-when="load">`, `<weft-island data-id="Pricing" data-when="visible">`, `<weft-island data-id="Faq" data-when="visible">`},
+				"/app":           {"Orders dashboard", `<weft-island data-id="Workspace" data-when="load">`},
+				"/contact":       {"Contact the team", `<weft-island data-id="EnquiryForm"`},
+				"/app/customers": {"Customers", `<weft-island data-id="Workspace"`},
+				"/register":      {"Sign up"},
+				"/login":         {"Sign in"},
+				"/setup":         {`<weft-island data-id="SetupForm" data-when="load"><script type="application/json">{"home":"/app"}</script>`},
+				"/password":      {`<weft-island data-id="PasswordForm" data-when="load"><script type="application/json">{"home":"/app"}</script>`},
 			},
-			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "web/components/ProductPreview.vue", "web/components/ParcelArt.vue", "web/styles/site.css", "app/hello/routes.go", "app/access_test.go", "go.sum"},
+			has:    []string{"web/pages/app/index.vue", "web/components/Workspace.vue", "web/components/SessionLinks.vue", "web/components/ProductPreview.vue", "web/components/ParcelArt.vue", "web/styles/site.css", "app/hello/routes.go", "app/access_test.go", "app/workspace/routes.go", "app/workspace_test.go", "go.sum"},
 			lacks:  []string{"web/components/AccountLinks.vue", "web/components/OwnerNotice.vue", "REMOVE"},
 			goTest: "app/hello",
 			login:  true,
@@ -344,9 +367,9 @@ func TestCreateTemplates(t *testing.T) {
 				if code, body := get(t, url+"/api/auth/settings"); code != 200 || !strings.Contains(body, `"registration":"open"`) {
 					t.Errorf("GET /api/auth/settings = %d %s, want sign-ups open", code, body)
 				}
-				// A sign-up is a viewer, and this app gives the viewer nothing: its own test says so, and passed above.
-				if mods := readFile(t, filepath.Join("app", "modules.go")); !strings.Contains(mods, `auth.Module(auth.Only(auth.RoleViewer), auth.Grant(auth.RoleMember, "*:read"))`) {
-					t.Errorf("app/modules.go does not give the viewer nothing:\n%s", mods)
+				// The viewer can use its own workspace. Other resources still require their own grants.
+				if mods := readFile(t, filepath.Join("app", "modules.go")); !strings.Contains(mods, `auth.Module(auth.Only(auth.RoleViewer, "workspace:use"), auth.Grant(auth.RoleMember, "*:read"))`) {
+					t.Errorf("app/modules.go must limit the viewer to its workspace:\n%s", mods)
 				}
 			},
 		},
@@ -438,6 +461,16 @@ func TestCreateTemplates(t *testing.T) {
 			} else if code, _ := get(t, url+"/api/auth/settings"); code != 404 {
 				t.Errorf("GET /api/auth/settings in an app with no login = %d, want 404", code)
 			}
+			t.Run("first action", func(t *testing.T) {
+				browser := browserPath()
+				if browser == "" {
+					t.Skip("no Chrome or Chromium for the template browser test")
+				}
+				script := filepath.Join(repoCmdWeft, "testdata", "starter-browser.mjs")
+				cmd := exec.Command("node", script, browser, url, t.TempDir(), c.name)
+				cmd.Stdin = strings.NewReader(env["AUTH_OWNER_PASSWORD"])
+				driveBrowser(t, cmd, "the first action of the "+c.name+" template")
+			})
 			if c.then != nil {
 				c.then(t, url, cookie)
 			}

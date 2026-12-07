@@ -11,7 +11,9 @@ import (
 	"github.com/flakerimi/weft/warp/middleware"
 	"github.com/flakerimi/weft/warp/storage"
 
+	"[[.Module]]/app/contact"
 	"[[.Module]]/app/hello"
+	"[[.Module]]/app/workspace"
 )
 
 // Modules is the one list of the app's modules, in the order they start:
@@ -20,12 +22,7 @@ import (
 // login's links, events and storage, the login, and live. weft scaffold adds
 // each resource it makes at the end.
 //
-// Anyone may sign up to this app (AUTH_REGISTRATION=open), and a sign-up is
-// a viewer. By default a viewer reads every record guarded by role, so here
-// the viewer is given nothing (auth.Only): a resource you scaffold answers a
-// sign-up 403, on its routes, its files and its live topic, until you write
-// routes that answer a user their own records. The people you invite as
-// members, or above, read everything, as the grant to the member says.
+// Signups may use their own workspace. Other resources require their own grants.
 func Modules() []warp.Module {
 	return []warp.Module{
 		middleware.Module(),
@@ -33,8 +30,10 @@ func Modules() []warp.Module {
 		mail.Module(),
 		events.Module(),
 		storage.Module(),
-		auth.Module(auth.Only(auth.RoleViewer), auth.Grant(auth.RoleMember, "*:read")),
+		auth.Module(auth.Only(auth.RoleViewer, "workspace:use"), auth.Grant(auth.RoleMember, "*:read")),
 		live.Module(),
 		hello.Module(),
+		workspace.Module(),
+		contact.Module(),
 	}
 }

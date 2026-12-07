@@ -8,6 +8,7 @@
 // reads it again then.
 import { onMounted, onUnmounted, reactive, ref, useTemplateRef } from 'vue'
 import type { FormApi } from '@weft/ui'
+import { home as defaultHome } from '../home.ts'
 import { api, schema, type SetupInput } from '../.weft-types/api.ts'
 import { formProblem } from '../answers.ts'
 
@@ -16,7 +17,7 @@ const props = withDefaults(
     /** Where the owner goes once set up: the front page, unless the app's first page is elsewhere. */
     home?: string
   }>(),
-  { home: '/' },
+  { home: defaultHome },
 )
 
 const state = reactive<SetupInput>({ token: '', password: '' })

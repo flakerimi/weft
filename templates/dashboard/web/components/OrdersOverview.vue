@@ -90,10 +90,9 @@ async function addSamples() {
   ] as const
   const perDay = [1, 1, 2, 1, 2, 2, 3, 2, 2, 3, 2, 3, 3, 1]
   try {
-    let customers = await api.customers.all()
+    const { items: customers } = await api.customers.list({ sort: 'name', per_page: samples.length })
     if (customers.length === 0) {
-      for (const [name, email] of samples) await api.customers.create({ name, email })
-      customers = await api.customers.all()
+      for (const [name, email] of samples) customers.push(await api.customers.create({ name, email }))
     }
     let n = 0
     for (const [i, count] of perDay.entries()) {

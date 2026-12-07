@@ -277,9 +277,9 @@ func TestBuildMakesBinary(t *testing.T) {
 		t.Errorf("stdout ends %q", out[max(0, len(out)-80):])
 	}
 	// The folder as weft build names it to the page build: web\dist on Windows.
-	// The frame has nine pages: the front page, 404, login, setup, register,
-	// forgot, password, account and users.
-	if !strings.Contains(out, "weft: built 9 pages into "+filepath.Join("web", "dist")) {
+	// The frame has ten pages: the front page, 404, login, setup, register,
+	// forgot, password, account, users and the signed-in workspace.
+	if !strings.Contains(out, "weft: built 10 pages into "+filepath.Join("web", "dist")) {
 		t.Errorf("the page build's output was not passed through: %q", out)
 	}
 	assertServes(t, filepath.Join(app, "myapp"+exeSuffix(runtime.GOOS)))

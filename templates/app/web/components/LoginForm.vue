@@ -7,6 +7,7 @@
 import { onMounted, reactive, ref, useTemplateRef } from 'vue'
 import { nextPath, useSession, type FormApi } from '@weft/ui'
 import { api, schema, type LoginInput } from '../.weft-types/api.ts'
+import { home } from '../home.ts'
 import { formProblem } from '../answers.ts'
 
 const state = reactive<LoginInput>({ email: '', password: '' })
@@ -15,7 +16,7 @@ const signUps = ref(false)
 const noOwner = ref(false)
 const form = useTemplateRef<FormApi>('form')
 
-const next = () => nextPath(new URLSearchParams(location.search).get('next'), location.origin)
+const next = () => nextPath(new URLSearchParams(location.search).get('next') || home, location.origin)
 
 // Someone already signed in goes on at once.
 onMounted(async () => {

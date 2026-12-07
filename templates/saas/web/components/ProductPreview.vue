@@ -9,17 +9,12 @@ defineProps<{
   name: string
 }>()
 
-const nav = [
-  { label: 'Orders', count: '38', current: true },
-  { label: 'Customers', count: '214' },
-  { label: 'Payments', count: '' },
-  { label: 'Returns', count: '2' },
-]
+const nav = ['Orders', 'Customers', 'Account']
 const figures = [
-  { label: 'Paid today', value: '$4,820', note: '+12%', rest: 'vs yesterday', good: true },
-  { label: 'To pack', value: '12', note: '4', rest: 'since noon' },
-  { label: 'To ship', value: '07', note: '3 fewer', rest: 'than yesterday', good: true },
-  { label: 'Waiting to be paid', value: '05', note: '$611', rest: 'outstanding' },
+  { label: 'Orders', value: '38' },
+  { label: 'Awaiting payment', value: '5' },
+  { label: 'To pack', value: '12' },
+  { label: 'To ship', value: '7' },
 ]
 const orders = [
   { id: '1042', customer: 'Northline Cycles', total: '$262.00', state: 'Shipped', at: '15:10' },
@@ -37,21 +32,18 @@ const orders = [
       <div class="peek__app">
         <div class="peek__side">
           <p class="peek__brand">{{ name }}</p>
-          <p class="peek__search"><span>Search</span><b>⌘</b><b>K</b></p>
           <ul>
-            <li v-for="item in nav" :key="item.label" :data-current="item.current ? '' : undefined">
-              <span>{{ item.label }}</span>
-              <span class="peek__count">{{ item.count }}</span>
+            <li v-for="item in nav" :key="item" :data-current="item === 'Orders' ? '' : undefined">
+              <span>{{ item }}</span>
             </li>
           </ul>
         </div>
         <div class="peek__main">
-          <p class="peek__title">Today <span>3 December</span></p>
+          <p class="peek__title">Orders dashboard</p>
           <dl class="peek__figures">
             <div v-for="figure in figures" :key="figure.label">
               <dt>{{ figure.label }}</dt>
               <dd>{{ figure.value }}</dd>
-              <dd class="peek__note"><b :data-good="figure.good ? '' : undefined">{{ figure.note }}</b> {{ figure.rest }}</dd>
             </div>
           </dl>
           <div class="peek__orders">
@@ -66,7 +58,7 @@ const orders = [
         </div>
       </div>
     </div>
-    <figcaption class="weft-visually-hidden">A picture of the product: today's orders, with what was paid, what is to pack and to ship, and the newest orders with their states.</figcaption>
+    <figcaption class="weft-visually-hidden">A picture of the product: the orders dashboard, showing customers, order totals and the queues for payment, packing and shipping.</figcaption>
   </figure>
 </template>
 
@@ -101,42 +93,17 @@ const orders = [
 .peek__app { display: grid; grid-template-columns: 13rem minmax(0, 1fr); }
 .peek__side { display: grid; align-content: start; gap: 0.75rem; padding: 1rem 0.75rem; border-inline-end: var(--peek-line); background: var(--weft-color-bg, #09090b); }
 .peek__brand { padding-inline: 0.5rem; font-weight: 600; font-size: 0.9375rem; }
-.peek__search {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0.4rem 0.5rem;
-  color: var(--peek-muted);
-  background: var(--weft-color-surface, #18181b);
-  border: var(--peek-line);
-  border-radius: var(--weft-radius-control, 8px);
-}
-.peek__search span { flex: 1; }
-.peek__search b {
-  min-inline-size: 1.25rem;
-  padding: 0 0.25rem;
-  text-align: center;
-  font: 0.6875rem / 1.6 var(--peek-mono);
-  color: var(--peek-muted);
-  border: var(--peek-line);
-  border-radius: 4px;
-}
 .peek__side ul { display: grid; gap: 2px; list-style: none; }
 .peek__side li { display: flex; justify-content: space-between; padding: 0.4rem 0.5rem; color: var(--peek-muted); border-radius: var(--weft-radius-control, 8px); }
 .peek__side li[data-current] { color: var(--weft-color-text, #fafafa); background: var(--weft-color-surface, #18181b); box-shadow: 0 0 0 var(--weft-border-width, 1px) var(--weft-color-border, #27272a); }
-.peek__count,
-.peek__note,
 .peek__id,
 .peek__at { font-family: var(--peek-mono); font-size: 0.75rem; color: var(--peek-muted); }
 .peek__main { display: grid; align-content: start; gap: 1rem; padding: 1.25rem 1.5rem 0; min-inline-size: 0; }
 .peek__title { font-size: 1.5rem; font-weight: 500; letter-spacing: -0.02em; }
-.peek__title span { color: var(--peek-muted); }
 .peek__figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; }
 .peek__figures > div { display: grid; gap: 2px; padding: 0.75rem 0.875rem; background: var(--weft-color-bg, #09090b); border: var(--peek-line); border-radius: var(--weft-radius-control, 8px); }
 .peek__figures dt { color: var(--peek-muted); }
-.peek__figures dd:not(.peek__note) { font-size: 1.375rem; font-weight: 600; letter-spacing: -0.02em; }
-.peek__note b { font-weight: 500; color: var(--weft-color-text, #fafafa); }
-.peek__note b[data-good] { color: var(--weft-color-success-text, #2dc866); }
+.peek__figures dd { font-size: 1.375rem; font-weight: 600; letter-spacing: -0.02em; }
 .peek__orders { display: grid; border: var(--peek-line); border-block-end: 0; border-radius: var(--weft-radius-control, 8px) var(--weft-radius-control, 8px) 0 0; }
 .peek__orders > div {
   display: grid;

@@ -12,7 +12,8 @@
 // Usage: node scaffold-browser.mjs <browser> <base url> <setup link> <out folder>
 // The out folder gets the browser's profile and a screenshot of each step.
 import { spawn } from 'node:child_process'
-import { mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
+import { openBrowser } from './browser-driver.mjs'
 import { join } from 'node:path'
 
 const [browserPath, base, setupLink, out, appBin] = process.argv.slice(2)
@@ -22,8 +23,6 @@ if (!out) {
 }
 const origin = new URL(base).origin
 const appPort = new URL(base).port
-const profile = join(out, 'profile')
-mkdirSync(profile, { recursive: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let restartedServer
 process.on('exit', () => { try { restartedServer?.kill('SIGKILL') } catch {} })
@@ -36,56 +35,7 @@ writeFileSync(coverPng, Buffer.from(
   'hex',
 ))
 
-// Port 0: the browser picks a free port and writes it to DevToolsActivePort.
-// Its own output goes to browser.log in the out folder, and is shown when it
-// fails to start, so a crash or a missing library says what it was.
-const browserLog = join(out, 'browser.log')
-const logFd = openSync(browserLog, 'w')
-const browser = spawn(browserPath, [
-  '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
-  '--no-first-run', '--no-default-browser-check', '--window-size=1200,900', 'about:blank',
-], { stdio: ['ignore', logFd, logFd] })
-let browserExit
-browser.on('exit', (code, signal) => { browserExit = code ?? signal })
-const quit = () => browser.kill()
-process.on('exit', quit)
-// The test that runs this stops its process group on a timeout; the browser
-// is in the group too, and goes with it.
-process.on('SIGTERM', () => process.exit(1))
-
-// browserFailed prints the browser's own output and fails with what went wrong.
-function browserFailed(what) {
-  let log = ''
-  try { log = readFileSync(browserLog, 'utf8').trim().split('\n').slice(-40).join('\n') } catch {}
-  console.error(`the browser's output (${browserLog}):\n${log || '(none)'}`)
-  throw new Error(`the browser at ${browserPath} ${what}; check that it starts headless on this machine`)
-}
-
-// A loaded machine (a CI runner, just after a build) can take well over ten
-// seconds to start the browser: wait up to a minute for its port, unless it
-// exits first.
-let port
-for (let i = 0; i < 1200 && !port && browserExit === undefined; i++) {
-  try { port = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0] } catch { await sleep(50) }
-}
-if (!port) browserFailed(browserExit === undefined ? 'opened no debugging port within 60 s' : `exited (${browserExit}) before it opened its debugging port`)
-// A slow machine may not have opened its first tab by the time the debugging
-// port answers, or open none, or drop the first ask: from two seconds on, ask
-// for one every two seconds, for up to a minute.
-let page
-for (let i = 0; i < 600 && !page && browserExit === undefined; i++) {
-  try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })).json()).find((t) => t.type === 'page') } catch {}
-  if (!page && i >= 20 && i % 20 === 0) {
-    try { await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT', signal: AbortSignal.timeout(2000) }) } catch {}
-  }
-  if (!page) await sleep(100)
-}
-if (!page) browserFailed(browserExit === undefined ? 'gave no page to drive within 60 s' : `exited (${browserExit}) before it gave a page to drive`)
-const ws = new WebSocket(page.webSocketDebuggerUrl)
-await new Promise((resolve, reject) => { ws.addEventListener('open', resolve); ws.addEventListener('error', reject) })
-
-let seq = 0
-const waiting = new Map()
+const { ws, send } = await openBrowser(browserPath, out)
 const logs = []
 const requests = []
 const held = []
@@ -93,7 +43,6 @@ const held = []
 const unreachableUrls = new Set()
 ws.addEventListener('message', (ev) => {
   const m = JSON.parse(ev.data)
-  if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id) }
   switch (m.method) {
     case 'Runtime.consoleAPICalled':
       if (m.params.type === 'error' || m.params.type === 'warning') logs.push(`console.${m.params.type}: ${m.params.args.map((a) => a.value ?? a.description).join(' ')}`)
@@ -106,15 +55,10 @@ ws.addEventListener('message', (ev) => {
       break
     case 'Fetch.requestPaused':
       if ([...unreachableUrls].some((u) => m.params.request.url.includes(u))) {
-        ws.send(JSON.stringify({ id: ++seq, method: 'Fetch.failRequest', params: { requestId: m.params.requestId, errorReason: 'ConnectionRefused' } }))
+        void send('Fetch.failRequest', { requestId: m.params.requestId, errorReason: 'ConnectionRefused' })
       } else held.push(m.params.requestId)
       break
   }
-})
-const send = (method, params = {}) => new Promise((resolve, reject) => {
-  const id = ++seq
-  waiting.set(id, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)))
-  ws.send(JSON.stringify({ id, method, params }))
 })
 await send('Runtime.enable')
 await send('Page.enable')
@@ -198,7 +142,7 @@ await go(setupLink)
 await waitFor('the setup form, live', `__t.live('SetupForm') && __t.byLabel('Password')`)
 await type(`__t.byLabel('Password')`, password)
 await click(`__t.button('Set up the owner')`)
-await waitFor('the front page after setup', `location.pathname === '/'`)
+await waitFor('the dashboard after setup', `location.pathname === '/workspace'`)
 
 step('the products table, empty')
 await evaluate(`fetch('/api/tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Lighting' }) }).then((r) => r.json())`)
@@ -324,11 +268,7 @@ await go(`${base}/products`)
 await waitFor('the table', `__t.live('ProductsTable') && [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Lamp')`)
 const { targetId: tab2Id } = await send('Target.createTarget', { url: `${base}/products` })
 const { sessionId: tab2Session } = await send('Target.attachToTarget', { targetId: tab2Id, flatten: true })
-const sendTab2 = (method, params = {}) => new Promise((resolve, reject) => {
-  const id = ++seq
-  waiting.set(id, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)))
-  ws.send(JSON.stringify({ id, method, params, sessionId: tab2Session }))
-})
+const sendTab2 = (method, params) => send(method, params, tab2Session)
 await sendTab2('Runtime.enable')
 const evalTab2 = async (expr) => {
   const r = await sendTab2('Runtime.evaluate', { expression: `(async () => { ${helpers}; return (${expr}) })()`, awaitPromise: true, returnByValue: true })

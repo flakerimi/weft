@@ -6,9 +6,10 @@
 // picks one of the customers. Given a `customer`, it lists that customer's
 // orders only, and a new order is theirs. weft scaffold wrote the first of
 // it; it is yours to change.
-import { computed, onMounted, ref } from 'vue'
-import { requireSession, sessionEnded, useDateFields, wireTimeText, type DataTableFilter, type DataTableLabels, type EntityFieldConfig, type TableColumn } from '@weft/ui'
+import { computed } from 'vue'
+import { sessionEnded, useDateFields, wireTimeText, type DataTableFilter, type DataTableLabels, type EntityFieldConfig, type TableColumn } from '@weft/ui'
 import { api, ApiError, schema, type Order } from '../.weft-types/api.ts'
+import CustomerPicker from './CustomerPicker.vue'
 
 const props = defineProps<{
   /** A customer's id: only their orders are listed, and a new order starts as theirs. */
@@ -21,18 +22,6 @@ const props = defineProps<{
 function listFailed(e: unknown) {
   if (e instanceof ApiError && e.status === 401) void sessionEnded()
 }
-
-// The customers an order may belong to, by name, from GET /api/customers/all.
-const customers = ref<{ label: string; value: number }[]>([])
-onMounted(async () => {
-  // Asked only once the visitor is known to read the orders.
-  if (!(await requireSession({ perm: 'orders:read' }))) return
-  try {
-    customers.value = (await api.customers.all()).map((c) => ({ label: c.name, value: c.id }))
-  } catch (e) {
-    listFailed(e)
-  }
-})
 
 // The dialog's date and time controls: a DatePicker, and an InputTime beside it.
 useDateFields()
@@ -58,9 +47,8 @@ const fields = computed<EntityFieldConfig[]>(() => [
     name: 'customer_id',
     label: 'Customer',
     control: 'select',
-    items: customers.value,
-    placeholder: 'Choose a customer',
-    description: customers.value.length ? undefined : 'There are no customers yet: make one on the Customers page first.',
+    // The picker loads its choices when the form opens. Start unchosen.
+    items: [],
     hidden: props.customer !== undefined,
   },
   { name: 'total', label: 'Total' },
@@ -102,6 +90,9 @@ const start = props.customer === undefined ? undefined : { customer_id: props.cu
       empty-description="Make one with New order, or change the filter."
       @error="listFailed"
     >
+      <template #customer_id-field="{ state, record }">
+        <CustomerPicker v-model="state.customer_id" :current="record?.customer" />
+      </template>
       <template #id-cell="{ row }">
         <Link class="dash-name" :to="`/orders/${row.id}`">{{ row.id }}</Link>
       </template>

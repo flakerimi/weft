@@ -12,12 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Anyone may sign up to this app, and a sign-up is a viewer: a viewer is
-// given no permission, so no record guarded by role is read by a stranger,
-// whatever resource is added later. The people the owner invites as members
-// read and write as usual. If this fails, a customer can read another's
-// records: give the viewer nothing in app/modules.go, and answer a user
-// their own records from routes written for that.
+// Public signups use the account-scoped workspace. Generic scaffolded resources require separate grants.
 func TestASignUpReadsNothingByRole(t *testing.T) {
 	c := warptest.New(t, map[string]string{
 		"DB_DRIVER":         "sqlite",

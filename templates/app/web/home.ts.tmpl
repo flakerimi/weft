@@ -1,0 +1,2 @@
+// The signed-in home for this app. An explicit local return address takes precedence.
+export const home = '[[if eq .Template "saas"]]/app[[else if eq .Template "app"]]/workspace[[else]]/[[end]]'

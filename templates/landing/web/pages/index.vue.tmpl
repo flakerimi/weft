@@ -38,7 +38,7 @@ const plans: PricingPlan[] = [
     description: 'For a shop finding its feet.',
     price: 'Free',
     features: ['100 orders a month', 'One shop', 'Export to a file'],
-    action: { label: 'Start free', to: '/#top' },
+    action: { label: 'Ask about Starter', to: '/contact?plan=Starter' },
   },
   {
     title: 'Shop',
@@ -48,7 +48,7 @@ const plans: PricingPlan[] = [
     badge: 'Most shops choose this',
     highlight: true,
     features: ['Unlimited orders', 'Everyone in the shop', 'Reminders for unpaid orders'],
-    action: { label: 'Choose Shop', to: '/#top' },
+    action: { label: 'Ask about Shop', to: '/contact?plan=Shop' },
   },
   {
     title: 'Several shops',
@@ -56,7 +56,7 @@ const plans: PricingPlan[] = [
     price: '$79',
     period: '/ month',
     features: ['Everything in Shop', 'Up to ten shops', 'A person to call'],
-    action: { label: 'Talk to us', to: '/#top' },
+    action: { label: 'Talk to us', to: '/contact?plan=Several%20shops' },
   },
 ]
 
@@ -78,7 +78,7 @@ const questions: FaqItem[] = [
               <h1>Every order knows where it is.</h1>
               <p>[[.Name]] keeps a shop’s orders on one list and moves each along as it is paid, packed and shipped.</p>
               <Stack direction="row" :gap="3" wrap>
-                <Button to="/#pricing" label="Start free" tone="neutral" />
+                <Button to="/#pricing" label="See plans" tone="neutral" />
                 <Button to="/#how" label="See how it works" variant="outline" tone="neutral" />
               </Stack>
             </div>
@@ -129,7 +129,7 @@ const questions: FaqItem[] = [
           <section class="site-close">
             <h2>Start with your next order.</h2>
             <p>Setting up takes a few minutes, and Starter is free.</p>
-            <Button to="/#pricing" label="Start free" />
+            <Button to="/#pricing" label="See plans" />
           </section>
         </div>
       </Container>

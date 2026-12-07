@@ -3,9 +3,8 @@
 // product, an order desk for small shops, so the page reads as a finished
 // one: replace them with yours, part by part. The hero's picture is
 // web/components/ParcelArt.vue, the product at its foot ProductPreview.vue,
-// and how the page looks is web/styles/site.css. Every way in leads to
-// /register, where anyone may sign up (AUTH_REGISTRATION=open in .env);
-// taking payment is yours to add.
+// and how the page looks is web/styles/site.css. Starter opens registration. The other plans open
+// an enquiry with the plan already selected.
 //
 // Three parts run in the browser, so each is an island: the header, which
 // says who is signed in and, on a narrow screen, opens its menu; the prices,
@@ -23,9 +22,9 @@ useHead({ title: '[[.Name]] — every order knows where it is', description: '[[
 
 /** The three steps, in the order they happen. */
 const steps = [
-  { title: 'Connect your shop', text: 'Point your checkout at [[.Name]], or bring in a file of the orders you already have.' },
-  { title: 'Orders arrive as they are placed', text: 'Each one is on the list the moment it is made, with its customer and its total.' },
-  { title: 'Mark them paid, packed, shipped', text: 'One press each. Everyone looking at the list sees the change at once.' },
+  { title: 'Add your first customer', text: 'Sign in, open Customers and add the name your shop uses on its orders.' },
+  { title: 'Record an order', text: 'Choose a customer, enter the total and save the order to your dashboard.' },
+  { title: 'Mark them paid, packed, shipped', text: 'Open the dashboard to see what needs attention and move each order to its next stage.' },
 ]
 
 /** What shops say: the first at length, the others beside it. */
@@ -40,7 +39,7 @@ const plans: PricingPlan[] = [
     title: 'Starter',
     description: 'For a shop finding its feet.',
     price: 'Free',
-    features: ['100 orders a month', 'One shop', 'Export to a file'],
+    features: ['Private order dashboard', 'Customer directory', 'Fulfilment tracking'],
     action: { label: 'Start free', to: '/register' },
   },
   {
@@ -51,8 +50,8 @@ const plans: PricingPlan[] = [
     billingNote: { yearly: 'Billed $288 a year' },
     badge: 'Most shops choose this',
     highlight: true,
-    features: ['Unlimited orders', 'Everyone in the shop', 'Reminders for unpaid orders'],
-    action: { label: 'Choose Shop', to: '/register' },
+    features: ['Tell us about your team', 'Discuss order volume', 'Request a quote'],
+    action: { label: 'Ask about Shop', to: '/contact?plan=Shop' },
   },
   {
     title: 'Several shops',
@@ -60,8 +59,8 @@ const plans: PricingPlan[] = [
     price: { monthly: '$79', yearly: '$66' },
     period: '/ month',
     billingNote: { yearly: 'Billed $792 a year' },
-    features: ['Everything in Shop', 'Up to ten shops', 'A person to call'],
-    action: { label: 'Choose Several shops', to: '/register' },
+    features: ['Tell us about your locations', 'Discuss your rollout', 'Request a group quote'],
+    action: { label: 'Ask about Several shops', to: '/contact?plan=Several%20shops' },
   },
 ]
 const cycles = [
@@ -71,8 +70,8 @@ const cycles = [
 
 const questions: FaqItem[] = [
   { label: 'Do I need a card to try it?', content: 'No. Starter is free for as long as you like, and asks for no card.' },
-  { label: 'What happens to my orders if I stop paying?', content: 'They stay yours. A shop that goes back to Starter keeps every order it has, and can export them at any time.' },
-  { label: 'Does it work with the checkout I already have?', content: 'If your checkout can send a webhook or export a file, yes. If you are not sure, ask us and we will look at it with you.' },
+  { label: 'Where do I find my orders when I return?', content: 'Sign in with the same account. Your dashboard lists the customers and orders you saved.' },
+  { label: 'How do I ask about a paid plan?', content: 'Choose Shop or Several shops and send an enquiry with your email and what you need.' },
 ]
 </script>
 
@@ -131,7 +130,7 @@ const questions: FaqItem[] = [
             <Island
               when="visible"
               :component="Pricing"
-              :props="{ align: 'start', title: 'One price for the shop', description: 'However many of you work the counter. Change plan, or stop, at any time.', plans, cycles, cycleLabel: 'Billing' }"
+              :props="{ align: 'start', title: 'One price for the shop', description: 'Start with your own order desk, or ask about a plan for your team.', plans, cycles, cycleLabel: 'Billing' }"
             />
           </section>
 

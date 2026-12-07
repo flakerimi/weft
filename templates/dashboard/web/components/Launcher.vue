@@ -40,16 +40,15 @@ let wait: ReturnType<typeof setTimeout> | undefined
 let asked = 0
 watch(term, (typed) => {
   clearTimeout(wait)
+  const mine = ++asked
+  found.value = []
   const q = typed.trim()
   if (q.length < 2) {
-    asked++
-    found.value = []
     looking.value = false
     return
   }
   looking.value = true
   wait = setTimeout(async () => {
-    const mine = ++asked
     try {
       const list = await api.customers.list({ q, per_page: 5 })
       if (mine === asked) found.value = list.items
@@ -74,6 +73,7 @@ function onKey(event: KeyboardEvent) {
 onMounted(() => document.addEventListener('keydown', onKey))
 onScopeDispose(() => {
   clearTimeout(wait)
+  asked++
   if (typeof document !== 'undefined') document.removeEventListener('keydown', onKey)
 })
 </script>

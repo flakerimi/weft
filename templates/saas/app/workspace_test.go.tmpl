@@ -1,0 +1,59 @@
+package app_test
+
+import (
+	"path/filepath"
+	"testing"
+
+	"[[.Module]]/app"
+	"github.com/flakerimi/weft/warp/auth"
+	"github.com/flakerimi/weft/warp/auth/authtest"
+	"github.com/flakerimi/weft/warp/warptest"
+)
+
+func TestOrderWorkspace(t *testing.T) {
+	c := warptest.New(t, map[string]string{
+		"DB_DRIVER": "sqlite", "DB_URL": "file:" + filepath.Join(t.TempDir(), "workspace.db"),
+		"AUTH_SECRET": "a secret for tests that is long enough to sign", "AUTH_OWNER_EMAIL": "owner@example.org",
+	}, app.Modules()...)
+	c.Get("/api/orders").Want(401)
+	shop, _ := authtest.As(t, c, auth.RoleViewer)
+	other, _ := authtest.As(t, c, auth.RoleMember)
+	shop.Post("/api/customers", map[string]any{"name": "Northline"}).Want(201)
+	input := map[string]any{"customer_id": 1, "total_cents": 1250, "status": "waiting"}
+	shop.Post("/api/orders", input).Want(201)
+	shop.Patch("/api/orders/1", map[string]string{}).Want(409)
+	shop.Patch("/api/orders/1", map[string]string{"status": "paid"}).Want(200)
+	shop.Patch("/api/orders/1", map[string]string{"status": "packed"}).Want(200)
+	shop.Patch("/api/orders/1", map[string]string{"status": "packed"}).Want(200)
+	shop.Patch("/api/orders/1", map[string]string{"status": "paid"}).Want(409)
+	var totals struct {
+		Packed int
+		Orders int
+	}
+	shop.Get("/api/orders/overview").Want(200).JSON(&totals)
+	if totals.Orders != 1 || totals.Packed != 1 {
+		t.Fatalf("overview after packing = %+v", totals)
+	}
+	for _, path := range []string{"/api/orders", "/api/customers", "/api/orders?filter%5Baccount_id%5D=1"} {
+		var page struct{ Total int }
+		other.Get(path).Want(200).JSON(&page)
+		if page.Total != 0 {
+			t.Errorf("other shop has %d records at %s", page.Total, path)
+		}
+	}
+	for _, id := range []string{"1", "999"} {
+		if msg := other.Patch("/api/orders/"+id, map[string]string{"status": "shipped"}).Want(404).Error().Message; msg != "There is no such order." {
+			t.Errorf("order lookup returned %q", msg)
+		}
+	}
+	for _, id := range []int{1, 999} {
+		input["customer_id"] = id
+		if msg := other.Post("/api/orders", input).Want(404).Error().Message; msg != "There is no such customer." {
+			t.Errorf("customer lookup returned %q", msg)
+		}
+	}
+	other.Get("/api/orders/overview").Want(200).JSON(&totals)
+	if totals.Orders != 0 || totals.Packed != 0 {
+		t.Fatalf("other shop overview = %+v", totals)
+	}
+}

@@ -1,20 +1,10 @@
 <script setup vapor lang="ts">
 import { useHead } from '@weft/ui'
-import SiteHeader from '../components/SiteHeader.vue'
-import UsersPanel from '../components/UsersPanel.vue'
-
-useHead({ title: 'Users', description: 'Who has an account, and the invitations not yet taken.' })
+import Workspace from '../components/Workspace.vue'
+import { appName } from '../shop.ts'
+useHead({ title: 'People' })
 </script>
 
 <template>
-  <div data-weft-surface="app">
-    <Island when="load" :component="SiteHeader" />
-    <Container>
-      <Page title="Users" description="Who has an account, and the invitations not yet taken.">
-        <Section>
-          <Island when="load" :component="UsersPanel" />
-        </Section>
-      </Page>
-    </Container>
-  </div>
+  <div data-weft-surface="app"><Island when="load" :component="Workspace" :props="{ name: appName, section: 'users' }" /></div>
 </template>

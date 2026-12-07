@@ -1,0 +1,15 @@
+// Package app lists the modules of the marketing site.
+package app
+
+import (
+	"github.com/flakerimi/weft/warp"
+	"github.com/flakerimi/weft/warp/mail"
+	"github.com/flakerimi/weft/warp/middleware"
+
+	"[[.Module]]/app/contact"
+	"[[.Module]]/app/hello"
+)
+
+func Modules() []warp.Module {
+	return []warp.Module{middleware.Module(), mail.Module(), hello.Module(), contact.Module()}
+}
