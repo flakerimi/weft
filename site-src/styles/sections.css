@@ -35,15 +35,13 @@
 /* /warp: where the home page has its two frames, the Go a resource is
    written in and the call a page makes, set low in the column as the frames
    are, so the picture's pegged edge rises above them. */
-.section-code { display: grid; gap: 16px; align-content: start; margin: 170px 0 0; }
+.section-code { display: grid; gap: 16px; align-content: start; margin: 152px 0 0; }
 .section-code .landing-code pre { overflow-x: auto; }
 /* Under 1280 px the copy is above the code. The picture's band is as tall as
    the home page's frames need (780 px, and 580 px on a narrow screen, the
-   phone's), so the code's column is given that height, the code at its
-   foot: the band starts under the copy, as it does on the home page, and the
-   pegs rise above the code. */
+   phone's). Align the first code card with the top of that preview row. */
 @media (max-width: 1279.98px) {
-  .section-code { margin: 0; max-inline-size: 760px; min-block-size: 780px; align-content: end; }
+  .section-code { margin: 0; max-inline-size: 760px; min-block-size: 780px; }
 }
 @media (max-width: 900px) {
   .section-code { min-block-size: 580px; }

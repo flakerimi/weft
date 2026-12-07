@@ -67,6 +67,8 @@
 .landing-hero__grid {
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  /* The desktop preview uses 780px at 80% scale, after a 152px inset. */
+  grid-template-rows: minmax(776px, auto);
   gap: 48px;
   padding-block: 136px 72px;
 }
@@ -469,8 +471,14 @@
 
 /* Under 1280 px the copy is above the frames, and the desktop keeps to the column's end. */
 @media (max-width: 1279.98px) {
-  .landing-hero__grid { grid-template-columns: minmax(0, 1fr); gap: 80px; }
+  /* Keep the illustration on the same row when the headline and actions change.
+     A minimum leaves room for enlarged text to extend the page. */
+  .landing-hero__grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(528px, auto) auto; gap: 80px; }
   .landing-hero__copy { max-inline-size: 640px; }
+  /* Keep the install actions next to the preview when a shorter headline or
+     a narrower typeface leaves space in the shared copy row. */
+  .landing-hero__copy:has(.landing-prompt) { display: flex; flex-direction: column; }
+  .landing-lead + .landing-label { margin-block-start: auto; }
   .hero-frame--desk { inset-inline: auto 0; inline-size: min(780px, 100% - 80px); }
   .landing-frames { margin: 0; zoom: 1; }
   .landing-hero__ground::after { inset-inline-end: 0; block-size: min(100%, 920px); }
@@ -480,7 +488,7 @@
 }
 /* Narrow: the copy above, the phone alone under it, centred. */
 @media (max-width: 900px) {
-  .landing-hero__grid { gap: 72px; padding-block: 112px 56px; }
+  .landing-hero__grid { grid-template-rows: minmax(496px, auto) auto; gap: 72px; padding-block: 112px 56px; }
   .landing-frames { display: grid; justify-items: center; block-size: auto; }
   .hero-frame--desk { display: none; }
   .hero-frame--phone { position: relative; inset: auto; inline-size: min(300px, 100%); block-size: 580px; }
@@ -515,10 +523,10 @@
   /* On a phone the phone picture follows the install block closely, a short
      band of weave between them: the weave starts where the copy ends, fades
      in over that band, and is whole behind the phone and beside it (580 + 56
-     + 64 px). The copy is set tighter, so the prompt is in the first screen,
+     + 40 px). The copy is set tighter, so the prompt is in the first screen,
      down to 320 px. */
-  .landing-hero__grid { gap: 64px; padding-block-start: 96px; }
+  .landing-hero__grid { grid-template-rows: minmax(clamp(496px, 878px - 72vw, 614px), auto) auto; gap: 40px; padding-block-start: 96px; }
   .landing .landing-hero h1 { font-size: min(42px, 12vw); }
   .landing-lead { margin-block-end: 24px; font-size: 18px; }
-  .landing-hero__ground::after { block-size: 700px; mask-image: linear-gradient(transparent, black 80px); }
+  .landing-hero__ground::after { block-size: 676px; mask-image: linear-gradient(transparent, black 32px); }
 }

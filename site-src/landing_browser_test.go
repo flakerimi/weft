@@ -558,3 +558,39 @@ func TestLandingHeadingLines(t *testing.T) {
 		}
 	}
 }
+
+// Switching between the woven, Weft and Warp pictures keeps the loom and
+// the foreground preview registered at the same viewport coordinates.
+func TestLandingHeroRegistration(t *testing.T) {
+	dist(t)
+	b := startBrowser(t)
+	srv := httptest.NewServer(siteHandler(t, stagedReleases(t)))
+	defer srv.Close()
+	for _, theme := range []string{"weft", "synthwave", "editor"} {
+		if theme != "weft" {
+			b.open(srv.URL + "/")
+			b.pick(theme)
+		}
+		for _, width := range []int{320, 390, 430, 600, 768, 901, 1024, 1279, 1280, 1440, 1920} {
+			b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 900, "deviceScaleFactor": 1, "mobile": width < 640})
+			var home [6]int
+			for _, path := range []string{"/", "/weft", "/warp"} {
+				b.open(srv.URL + path)
+				b.doing, b.deadline = fmt.Sprintf("hero alignment on %s at %d px", path, width), time.Now().Add(pageTimeout)
+				b.eval(`document.fonts.ready.then(() => true)`, new(bool))
+				var box [6]int
+				b.eval(`(() => {
+				const el = document.querySelector('.landing-hero__ground'), r = el.getBoundingClientRect(), art = getComputedStyle(el, '::after')
+				const w = parseFloat(art.width), h = parseFloat(art.height)
+				const media = document.querySelector('.landing-frames, .section-code').getBoundingClientRect()
+				return [r.right - parseFloat(art.right) - w, r.bottom - parseFloat(art.bottom) - h, w, h, media.left, media.top].map(Math.round)
+			})()`, &box)
+				if path == "/" {
+					home = box
+				} else if box != home {
+					t.Errorf("%s at %d px in %s: artwork x/y/w/h and preview x/y = %v, home = %v", path, width, theme, box, home)
+				}
+			}
+		}
+	}
+}
