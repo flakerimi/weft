@@ -75,7 +75,7 @@ Room actions, not heads, done by the lead once this design was approved (2026-12
 - The owner's open requests (the open items of the old feedback list) are REQUEST issues #1 to #12, each keeping its old number as an alias (`fb-6`, and `fb-12` to `fb-23`); their full words are in `git show 79142e9:docs/feedback.md`.
 - The Quicksand change is committed on its branch, `quicksand`, and not landed.
 - Once `coming-next.md` is in rows, they open as NYT issues (`yard issue import --page`), and the page keeps its list, kept in step with the issues by hand (q118).
-- The 71 worktrees under `.worktrees/` whose work is on main (69 merged and clean, and `agent-kit`'s two) are moved with `git worktree move` to `.worktrees-old/`, for the owner to empty (the volume's Trash refuses them; q114); their branches stay.
+- The 71 worktrees under `.worktrees/` whose work is on main, none holding an uncommitted file, are moved: 69 whose head is an ancestor of main (`agent-kit-fixes` among them, a lane made at main to try the agent kit's fix), `w6` (its one commit not on main, bb915bd, merges two commits that are), and `agent-kit` (its fd838e3 is on main as 3670bd4). They are moved with `git worktree move` to `.worktrees-old/`, for the owner to empty (the volume's Trash refuses them; q114); their branches stay.
 
 ## Not yet true
 
