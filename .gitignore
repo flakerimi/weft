@@ -4,6 +4,11 @@ dist/
 .DS_Store
 .claude/scheduled_tasks.lock
 .worktrees/
+# Landed worktrees set aside on 2026-12-07, for the owner to empty.
+.worktrees-old/
+# Shipyard's record of the room, and the pnpm store pnpm makes on this volume.
+.yard/
+.pnpm-store/
 .superpowers/
 site/releases/
 site/pushed/
