@@ -560,27 +560,39 @@ func TestLandingHeadingLines(t *testing.T) {
 }
 
 // Switching between the woven, Weft and Warp pictures keeps the loom and
-// the foreground preview registered at the same viewport coordinates.
+// the foreground preview registered at the same viewport coordinates, at
+// every width from 320 to 1440 px and at 1920, in every theme the site offers.
+// Each page is loaded once per theme and then resized, a pixel at a time, so a
+// headline that rewraps between two breakpoints cannot move one picture
+// unseen.
 func TestLandingHeroRegistration(t *testing.T) {
 	dist(t)
 	b := startBrowser(t)
 	srv := httptest.NewServer(siteHandler(t, stagedReleases(t)))
 	defer srv.Close()
+	var widths []int
+	for w := 320; w <= 1440; w++ {
+		widths = append(widths, w)
+	}
+	widths = append(widths, 1920)
+	resize := func(width int) {
+		b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 900, "deviceScaleFactor": 1, "mobile": width < 640})
+	}
 	// Every theme the site offers: weft, and the Theme menu's (site-src/themes/menu.ts).
 	for _, theme := range []string{"weft", "neutral", "lisa", "synthwave", "editor", "sandstorm"} {
 		if theme != "weft" {
 			b.open(srv.URL + "/")
 			b.pick(theme)
 		}
-		// A phone, then both sides of each of the site's width breakpoints
-		// (640, 760, 768, 901, 1100 and 1280 px), then wide screens.
-		for _, width := range []int{320, 390, 430, 600, 639, 640, 759, 760, 767, 768, 900, 901, 1024, 1099, 1100, 1279, 1280, 1440, 1920} {
-			b.call(b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": 900, "deviceScaleFactor": 1, "mobile": width < 640})
-			var home [6]int
-			for _, path := range []string{"/", "/weft", "/warp"} {
-				b.open(srv.URL + path)
-				b.doing, b.deadline = fmt.Sprintf("hero alignment on %s at %d px", path, width), time.Now().Add(pageTimeout)
-				b.eval(`document.fonts.ready.then(() => true)`, new(bool))
+		boxes := map[string][][6]int{}
+		for _, path := range []string{"/", "/weft", "/warp"} {
+			resize(1280)
+			b.open(srv.URL + path)
+			b.doing, b.deadline = fmt.Sprintf("the %s hero in %s", path, theme), time.Now().Add(pageTimeout)
+			b.eval(`document.fonts.ready.then(() => true)`, new(bool))
+			for _, width := range widths {
+				resize(width)
+				b.doing, b.deadline = fmt.Sprintf("hero alignment on %s at %d px in %s", path, width, theme), time.Now().Add(pageTimeout)
 				var box [6]int
 				b.eval(`(() => {
 				const el = document.querySelector('.landing-hero__ground'), r = el.getBoundingClientRect(), art = getComputedStyle(el, '::after')
@@ -588,11 +600,21 @@ func TestLandingHeroRegistration(t *testing.T) {
 				const media = document.querySelector('.landing-frames, .section-code').getBoundingClientRect()
 				return [r.right - parseFloat(art.right) - w, r.bottom - parseFloat(art.bottom) - h, w, h, media.left, media.top].map(Math.round)
 			})()`, &box)
-				if path == "/" {
-					home = box
-				} else if box != home {
-					t.Errorf("%s at %d px in %s: artwork x/y/w/h and preview x/y = %v, home = %v", path, width, theme, box, home)
+				boxes[path] = append(boxes[path], box)
+			}
+		}
+		for _, path := range []string{"/weft", "/warp"} {
+			off := 0
+			for i, width := range widths {
+				if boxes[path][i] == boxes["/"][i] {
+					continue
 				}
+				if off++; off <= 5 {
+					t.Errorf("%s at %d px in %s: artwork x/y/w/h and preview x/y = %v, home = %v", path, width, theme, boxes[path][i], boxes["/"][i])
+				}
+			}
+			if off > 5 {
+				t.Errorf("%s in %s: %d widths in all out of line with the home page", path, theme, off)
 			}
 		}
 	}

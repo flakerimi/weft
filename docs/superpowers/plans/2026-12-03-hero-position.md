@@ -11,6 +11,6 @@ Use the homepage as the reference for the position and scale of the loom and the
 
 ## Review Focus
 
-- Registration: the loom's box and the preview's origin on `/weft` and `/warp` equal the home page's at desktop, tablet and phone widths, 320 to 1920 px and each breakpoint's edges, in the `weft`, `synthwave` and `editor` themes (`TestLandingHeroRegistration`).
+- Registration: the loom's box and the preview's origin on `/weft` and `/warp` equal the home page's at every width from 320 to 1440 px, and at 1920, in each of the site's six themes (`TestLandingHeroRegistration` loads each page once and resizes it a pixel at a time, so a headline that rewraps between breakpoints is seen).
 - The existing hero readability and overflow checks still pass.
 - Where `/warp`'s code column starts, against the home page's frames.

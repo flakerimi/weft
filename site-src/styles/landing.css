@@ -524,8 +524,11 @@
      band of weave between them: the weave starts where the copy ends, fades
      in over that band, and is whole behind the phone and beside it (580 + 56
      + 40 px). The copy is set tighter, so the prompt is in the first screen,
-     down to 320 px. */
-  .landing-hero__grid { grid-template-rows: minmax(clamp(496px, 878px - 72vw, 614px), auto) auto; gap: 40px; padding-block-start: 96px; }
+     down to 320 px. The copy's row keeps above the tallest copy of the three
+     pages in every theme as its headline rewraps (593 px at 320 to 379,
+     551 px to 499, 503 px to 539, then less), so the picture under it stays
+     where the home page has it; TestLandingHeroRegistration checks each width. */
+  .landing-hero__grid { grid-template-rows: minmax(clamp(496px, 900px - 68vw, 614px), auto) auto; gap: 40px; padding-block-start: 96px; }
   .landing .landing-hero h1 { font-size: min(42px, 12vw); }
   .landing-lead { margin-block-end: 24px; font-size: 18px; }
   .landing-hero__ground::after { block-size: 676px; mask-image: linear-gradient(transparent, black 32px); }
