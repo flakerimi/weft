@@ -473,7 +473,7 @@
 @media (max-width: 1279.98px) {
   /* Keep the illustration on the same row when the headline and actions change.
      A minimum leaves room for enlarged text to extend the page. */
-  .landing-hero__grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(528px, auto) auto; gap: 80px; }
+  .landing-hero__grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(540px, auto) auto; gap: 80px; }
   .landing-hero__copy { max-inline-size: 640px; }
   /* Keep the install actions next to the preview when a shorter headline or
      a narrower typeface leaves space in the shared copy row. */
@@ -488,7 +488,7 @@
 }
 /* Narrow: the copy above, the phone alone under it, centred. */
 @media (max-width: 900px) {
-  .landing-hero__grid { grid-template-rows: minmax(496px, auto) auto; gap: 72px; padding-block: 112px 56px; }
+  .landing-hero__grid { grid-template-rows: minmax(512px, auto) auto; gap: 72px; padding-block: 112px 56px; }
   .landing-frames { display: grid; justify-items: center; block-size: auto; }
   .hero-frame--desk { display: none; }
   .hero-frame--phone { position: relative; inset: auto; inline-size: min(300px, 100%); block-size: 580px; }

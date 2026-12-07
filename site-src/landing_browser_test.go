@@ -566,7 +566,8 @@ func TestLandingHeroRegistration(t *testing.T) {
 	b := startBrowser(t)
 	srv := httptest.NewServer(siteHandler(t, stagedReleases(t)))
 	defer srv.Close()
-	for _, theme := range []string{"weft", "synthwave", "editor"} {
+	// Every theme the site offers: weft, and the Theme menu's (site-src/themes/menu.ts).
+	for _, theme := range []string{"weft", "neutral", "lisa", "synthwave", "editor", "sandstorm"} {
 		if theme != "weft" {
 			b.open(srv.URL + "/")
 			b.pick(theme)
