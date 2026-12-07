@@ -21,3 +21,14 @@ func TestPlanEnquiry(t *testing.T) {
 		}
 	}
 }
+
+// The form needs no sign-in, so one client may send only a few enquiries an
+// hour, and the mail queue stays free for the login's links.
+func TestEnquiriesAreLimited(t *testing.T) {
+	c := warptest.New(t, map[string]string{"CONTACT_EMAIL": "team@example.org"}, mail.Module(), contact.Module())
+	enquiry := map[string]string{"email": "buyer@example.org", "plan": "Shop"}
+	for range 5 {
+		c.Post("/api/contact", enquiry).Want(201)
+	}
+	c.Post("/api/contact", enquiry).Want(429)
+}
