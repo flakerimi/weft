@@ -11,6 +11,8 @@ installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
 ## 1.1.4
 
+The starters open on their own work after sign-in, the dashboard keeps customers and an order belongs to one, the landing and SaaS starters take plan enquiries, the site's three landing heroes keep their pictures in one place, and Weft moves to Vue 3.6.0-rc.18.
+
 The owner, trying the dashboard 1.1.3 makes, looked at its New order dialog (2026-12-03): "but we dont have customers table". An order's customer was a name typed into a field, in an app with no customers; and the owner asked that each starter open on its own work after sign-in. The changes to the templates below are in what `weft create` makes now: an app made with an earlier release keeps its pages, since a template is where an app starts and `weft upgrade` does not rewrite an app's own pages.
 
 - **The SaaS starter opens a private order dashboard after sign-in and sign-up.** `app/workspace/` keeps customers and orders that belong to the signed-in account: one account never reads or changes another's. Orders move through their states (paid, packed, shipped) and the counts follow. A viewer, the role an open sign-up gives, now has the permission `workspace:use` (`auth.Only(auth.RoleViewer, "workspace:use")` in `app/modules.go`), where before it had none of its own.

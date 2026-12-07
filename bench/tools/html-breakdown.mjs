@@ -32,7 +32,7 @@ if (whole !== stored) throw new Error(`brotli here is ${whole} B, the build stor
 // The inline stylesheet: the content of the page's <style> element.
 const css = /<style>([\s\S]*?)<\/style>/.exec(html)?.[1] ?? ''
 
-// Vue's SSR markers, as Vue 3.6.0-rc.17 writes them: a range opens with
+// Vue's SSR markers, as Vue 3.6.0-rc.17 and rc.18 write them (alike): a range opens with
 // <!--[--> (a fragment), <!--[!--> (a slot's fallback), <!--[$--> (a Vapor
 // component of several roots) or <!--[1--> (a v-if branch) and closes with
 // <!--]-->; <!----> is an empty v-if. Earlier builds' <!--{--> <!--}--> and
