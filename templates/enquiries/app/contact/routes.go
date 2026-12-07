@@ -16,7 +16,8 @@ import (
 // links, so enquiries are limited twice, in memory, by this process: five an
 // hour from one client, and fifty an hour from everyone together. Past either
 // the answer is 429, so many clients at once still send at most fifty
-// messages an hour into the queue.
+// messages into the queue in each hour's window (the windows are fixed, so
+// up to a hundred can come either side of one's end).
 const (
 	maxEnquiries = 5
 	maxTotal     = 50
@@ -51,7 +52,7 @@ func (module) Register(app *warp.App) error {
 	limit := newLimiter(maxEnquiries, maxTotal)
 	warp.Post(app, "/contact", func(ctx context.Context, enquiry Enquiry) (Receipt, error) {
 		if !limit.take(app.ClientKey(warp.Request(ctx)), time.Now()) {
-			return Receipt{}, warp.TooMany("Too many enquiries from here: try again in an hour.")
+			return Receipt{}, warp.TooMany("Too many enquiries just now: try again later.")
 		}
 		msg := wmail.Message{To: to, Subject: "New plan enquiry", Text: fmt.Sprintf("Plan: %s\nReply to: %s\n\n%s", enquiry.Plan, enquiry.Email, enquiry.Message)}
 		err := sender.Send(ctx, msg)
