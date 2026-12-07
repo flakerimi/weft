@@ -36,7 +36,7 @@ How each stands on 2026-12-07:
 | 1. Semantic versioning | Held since 1.0.0. |
 | 2. `weft upgrade` across 1.x | Tested from 0.0.31 and from the release candidate to 1.0.0, and the dashboard, SaaS, blank and docs templates from 1.1.0 to 1.1.1 (`TestUpgradeKeepsATemplatesShape`), on the Mac; not in CI, whose workflows are off. |
 | 3. Three platforms on every push | **Not yet.** GitHub's workflows are off since 2026-11-30 and run only by hand; there the web suite's Linux job has two failing tests of the dev server's watcher (issue #9). Each release is proven by the whole suite on the Mac and the Go suite on Linux in podman (`scripts/linux-test.sh`), and all six archives are built for it. Turning the workflows back on is in 1.2. |
-| 4. Pinned, tested dependencies | Go 1.26, Node 22.18 or later, Vue 3.6.0-rc.17, pinned exactly. |
+| 4. Pinned, tested dependencies | Go 1.26, Node 22.18 or later, Vue 3.6.0-rc.18 from 1.1.4, pinned exactly. |
 | 5. Reviewed | The security reviews are done, for 1.0.0 and again over the whole for 1.1.2. **The screen-reader half of the accessibility audit is not done**; it is in 1.3. |
 | 6. Documented | Every component (the catalogue), every command (the CLI reference) and a guide for each module, checked by the site's tests. |
 
@@ -47,7 +47,7 @@ How each stands on 2026-12-07:
 | What Weft is, promises and lacks | this file |
 | Open work, each with a number | Shipyard's issues (`yard issues`): the owner's open requests are REQUEST issues #1 to #12; the list of what is not built becomes NYT issues when the row "Coming next as rows" lands |
 | The owner's feedback, word for word | the feedback list as it last stood, `git show 79142e9:docs/feedback.md`; an issue's title keeps its first 80 characters |
-| What is not built, for people using Weft | `site-src/content/docs/coming-next.md`, kept in step with the NYT issues by hand (the lead's call while the room works alone, 2026-12-07, q118: the public page keeps its list) |
+| What is not built, for people using Weft | `site-src/content/docs/coming-next.md`, kept in step with the NYT issues by hand (the owner's word, 2026-12-07, q118: the public page keeps its list) |
 | What each release brought | `CHANGELOG.md` |
 | The designs and plans | `docs/superpowers/specs/`, `docs/superpowers/plans/` |
 | How agents work on Weft | `AGENTS.md` |
@@ -79,4 +79,4 @@ Room actions, not heads, done by the lead once this design was approved (2026-12
 
 ## Not yet true
 
-- **1.1.4 published** `CHANGELOG.md` has no 1.1.4, and weft.base.al serves 1.1.3.
+- **1.1.4 published** `CHANGELOG.md` names 1.1.4 on main, and weft.base.al still serves 1.1.3: publishing it (`scripts/publish-site.sh 1.1.4`, which tags and makes the GitHub Release) is the owner's step.

@@ -9,7 +9,7 @@ name, with the same archives and `SHA256SUMS`, from 0.0.12 on. Releases before
 serves only the latest release since 0.0.30, so they can no longer be
 installed; `site/releases.txt` lists them (only 0.0.1 and 0.0.2 have a tag).
 
-## Unreleased
+## 1.1.4
 
 The owner, trying the dashboard 1.1.3 makes, looked at its New order dialog (2026-12-03): "but we dont have customers table". An order's customer was a name typed into a field, in an app with no customers; and the owner asked that each starter open on its own work after sign-in. The changes to the templates below are in what `weft create` makes now: an app made with an earlier release keeps its pages, since a template is where an app starts and `weft upgrade` does not rewrite an app's own pages.
 
@@ -21,6 +21,7 @@ The owner, trying the dashboard 1.1.3 makes, looked at its New order dialog (202
 - **A relation's picker no longer starts on "0".** In the dialog that makes a record, a required number chosen from a list, as a relation's id is, started as 0: the select showed "0", and Create sent the record for a customer there is not. It now starts unchosen, shows its placeholder, and the form says it is required before anything is sent. This was so in every app with a scaffolded `belongs_to`; the fix is in `EntityDialog`, so `DataTable` has it, and an app gets it with `weft upgrade`. A default (`defaults`) still gives the value, and a list that has 0 among its choices still starts on it.
 - **The site's three landing heroes, on `/`, `/weft` and `/warp`, keep the loom and the product preview in the same place**, at every width from a phone's to a wide screen's and in each of the site's six themes, so moving between them no longer shifts the picture. A headline that fits its row leaves the picture where it is; a longer one wraps, grows the row and moves the picture down. `/warp`'s code column starts level with the home page's frames. A browser test holds the three to the home page at every width from 320 to 1440 px, and at 1920, in all six themes.
 - **`docs/PRD.md` is the one place that says what Weft is for, what 1.x promises, the releases planned and what is not yet true.** It replaces the roadmap and the feedback list, which are removed (kept in git's history); the owner's open requests are Shipyard's issues, and `AGENTS.md` says how work is planned, reviewed and landed through Shipyard (`yard`). Nothing an app uses changes.
+- **Vue moves to 3.6.0-rc.18**, pinned exactly in every package and in the template, so an app made or upgraded with 1.1.4 builds on it. Its server render writes an icon's `viewBox` in that case, where rc.17 wrote `viewbox`; browsers read both alike.
 
 ## 1.1.3
 

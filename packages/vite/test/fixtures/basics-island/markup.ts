@@ -1,7 +1,7 @@
 /** The server HTML of the Basics island, as renderPage writes it; both halves of the basics-island tests pin it. */
 export const basicsIsland = (plus: string) =>
   `<weft-island data-id="Basics" data-when="load"><script type="application/json">{}</script><div class="weft-container">` +
-  `<!--[--><button class="weft-button" type="button" data-variant="solid" data-tone="primary" data-size="md"><span class="weft-button__content"><!--[!--><svg class="weft-icon" xmlns="http://www.w3.org/2000/svg" viewbox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${plus}</svg><!--]--><!--[!--><span class="weft-button__label">Step</span><!--]--><!--[!--><!----><!--]--></span><!----></button>` +
+  `<!--[--><button class="weft-button" type="button" data-variant="solid" data-tone="primary" data-size="md"><span class="weft-button__content"><!--[!--><svg class="weft-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${plus}</svg><!--]--><!--[!--><span class="weft-button__label">Step</span><!--]--><!--[!--><!----><!--]--></span><!----></button>` +
   `<button class="weft-button" type="button" data-variant="outline" data-tone="primary" data-size="md"><span class="weft-button__content"><!--[!--><!----><!--]--><!--[!--><span class="weft-button__label">Busy</span><!--]--><!--[!--><!----><!--]--></span><!----></button>` +
   `<a class="weft-link" href="/"><!--[-->Home<!--]--></a>` +
   `<a class="weft-link" href="https://vuejs.org/" rel="noopener"><!--[-->Vue<!--]--></a>` +

@@ -97,7 +97,14 @@ for (const name of names) {
   const file = join(fixtures, name, 'markup.ts')
   const rel = `test/fixtures/${name}/markup.ts`
   try {
-    const old = parse(readFileSync(file, 'utf8'), rel)
+    const source = readFileSync(file, 'utf8')
+    // A file pinning more than one island (session-island: Session and Late)
+    // is not one this script cuts and rewrites; its own tests compare it.
+    if ((source.match(/^export /gm) ?? []).length > 1) {
+      console.log(`${rel}: skipped, it pins more than one island; repin it by hand from its tests' output if they fail`)
+      continue
+    }
+    const old = parse(source, rel)
     // The pieces must read as the module's own export does.
     const mod = (await import(pathToFileURL(file).href)) as Record<string, unknown>
     const exported = Object.values(mod)[0]
