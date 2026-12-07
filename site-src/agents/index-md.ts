@@ -52,24 +52,30 @@ export function rulesOf(markdown: string): string[] {
   return rules
 }
 
-/** The first cells of Coming next's Commands table: the commands not built yet. */
+/** The rows of Coming next's `## Not yet true` section, as title and text. */
+export function rowsNotYet(comingNext: string): { title: string; text: string }[] {
+  const section = comingNext.split(/^## Not yet true\n/m)[1]?.split(/^## /m)[0] ?? ''
+  return [...section.matchAll(/^- \*\*(.+?)\*\* (.+)$/gm)].map((m) => ({ title: m[1]!, text: m[2]! }))
+}
+
+/** The commands not built yet: the Not yet true rows of Coming next whose text opens with a `weft` command. */
 export function commandsNotYet(comingNext: string): string[] {
-  const section = comingNext.split(/^## Commands\n/m)[1]?.split(/^## /m)[0] ?? ''
-  const rows = section.split('\n').filter((l) => l.startsWith('| `'))
-  if (rows.length === 0) throw new Error('index.md: content/docs/coming-next.md has no Commands table; keep one, since /index.md lists the commands it names.')
-  return rows.map((r) => r.split('|')[1]!.trim())
+  const commands = rowsNotYet(comingNext).flatMap((r) => /^(`weft [a-z]+`)/.exec(r.text)?.[1] ?? [])
+  if (commands.length === 0) throw new Error('index.md: no Not yet true row of content/docs/coming-next.md opens with a `weft` command; keep the row for each command not built, since /index.md lists them.')
+  return commands
 }
 
 /**
  * What /index.md says is not built yet, beside the commands: each names the
- * heading of Coming next it stands for (`see`), what is missing, and what to
- * use today. A test checks each against Coming next and the catalogue.
+ * Not yet true rows of Coming next it stands for (`see`, their titles), what
+ * is missing, and what to use today. A test checks each against Coming next
+ * and the catalogue.
  */
-export const NOT_YET: { see: string; missing: string; instead: string }[] = [
-  { see: 'Login and permissions', missing: "An avatar on a user, and changing a user's email", instead: 'keep a picture in an `image` field of your own; for a new address, invite it and remove the old account' },
-  { see: 'Data', missing: 'An explicit `join=<table_name>` option for two `many_to_many` relations to the same table', instead: 'use one `many_to_many` relation per pair of tables, or keep a second link table as a model of its own with two `belongs_to` fields' },
-  { see: 'Attachments and live data', missing: 'S3 storage (`STORAGE=s3`), signed URLs, image resizing, and a shared event bus across instances', instead: 'use local `storage.Module()`, and one server instance with `events.Module()` and `live.Module()`' },
-  { see: 'App routes', missing: 'A client-side router and `layouts/`', instead: 'each page is a document of its own; share a layout as a component the pages use' },
+export const NOT_YET: { see: string[]; missing: string; instead: string }[] = [
+  { see: ['An avatar', 'Changing an email'], missing: "An avatar on a user, and changing a user's email", instead: 'keep a picture in an `image` field of your own; for a new address, invite it and remove the old account' },
+  { see: ['Naming a join table'], missing: 'An explicit `join=<table_name>` option for two `many_to_many` relations to the same table', instead: 'use one `many_to_many` relation per pair of tables, or keep a second link table as a model of its own with two `belongs_to` fields' },
+  { see: ['S3 storage', 'A shared event bus'], missing: 'S3 storage (`STORAGE=s3`), signed URLs, image resizing, and a shared event bus across instances', instead: 'use local `storage.Module()`, and one server instance with `events.Module()` and `live.Module()`' },
+  { see: ['App routes'], missing: 'A client-side router and `layouts/`', instead: 'each page is a document of its own; share a layout as a component the pages use' },
 ]
 
 /** /index.md: the whole brief for an agent asked to build an app with Weft. */

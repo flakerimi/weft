@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { loadContent } from '@weft/vite'
 import config from '../content.config.ts'
 import { installCommand, llmsFull, llmsTxt, repoFile, SITE } from '../agents/llms.ts'
-import { AGENT_PROMPT, commandsNotYet, indexMd, NOT_YET, rulesOf, siteVersion } from '../agents/index-md.ts'
+import { AGENT_PROMPT, commandsNotYet, indexMd, NOT_YET, rowsNotYet, rulesOf, siteVersion } from '../agents/index-md.ts'
 import { slugOf, type Catalog } from '../gallery/model.ts'
 
 const site = new URL('..', import.meta.url).pathname
@@ -181,8 +181,9 @@ describe('index.md', () => {
   })
 
   it('says as not built only what Coming next lists, and no command weft has', () => {
-    const headings = [...comingNext.matchAll(/^## (.+)$/gm)].map((m) => m[1]!)
+    const titles = rowsNotYet(comingNext).map((r) => r.title)
     const listed = commandsNotYet(comingNext)
+    expect(listed).toEqual(['`weft deploy`'])
     const step = section('6. What is not built yet')
     expect(step).toContain(`${SITE}/docs/coming-next`)
     // The template has the database and the login since W5.
@@ -193,7 +194,7 @@ describe('index.md', () => {
     for (const c of listed) expect(commands, c).not.toContain(c.replace(/`/g, '').split(' ')[1])
     const names = new Set(catalog.components.map((c) => c.name))
     for (const n of NOT_YET) {
-      expect(headings, n.see).toContain(n.see)
+      for (const s of n.see) expect(titles, s).toContain(s)
       expect(step).toContain(`- ${n.missing}: ${n.instead}.`)
       for (const [, code] of n.missing.matchAll(/`([^`]+)`/g)) {
         expect(comingNext, `${n.see}: ${code}`).toContain(code)
