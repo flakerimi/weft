@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -431,5 +432,42 @@ func TestUpgradeKeepsATemplatesShape(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An app pins Vue exactly in its own package.json, which upgrade does not
+// write: when the bundle's template pins another Vue (1.1.4 moved from
+// 3.6.0-rc.17 to rc.18), the packages upgrade unpacks are built on the
+// template's, so upgrade says the line to set and leaves the file as it was.
+// An app already on the template's Vue is told nothing.
+func TestUpgradeSaysTheVuePin(t *testing.T) {
+	otherVersionApp(t, "1.1.3")
+	pkg := readFile(t, "package.json")
+	want := regexp.MustCompile(`"vue": "([^"]+)"`).FindStringSubmatch(pkg)
+	if want == nil {
+		t.Fatalf("the template's package.json pins no vue:\n%s", pkg)
+	}
+	old := strings.Replace(pkg, want[0], `"vue": "3.6.0-rc.1"`, 1)
+	if err := os.WriteFile("package.json", []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setVersion(t, "1.1.4")
+	code, out, errs := runCmd("upgrade", "--no-install")
+	if code != 0 || errs != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	note := `This app pins Vue 3.6.0-rc.1 and Weft 1.1.4 is built on ` + want[1] + `; set "vue": "` + want[1] + `" in package.json and run pnpm install.` + "\n"
+	if !strings.Contains(out, note) {
+		t.Errorf("stdout %q lacks the note on Vue %q", out, note)
+	}
+	if got := readFile(t, "package.json"); !strings.Contains(got, `"vue": "3.6.0-rc.1"`) {
+		t.Errorf("package.json was given another vue by upgrade:\n%s", got)
+	}
+
+	otherVersionApp(t, "1.1.3")
+	setVersion(t, "1.1.4")
+	code, out, errs = runCmd("upgrade", "--no-install")
+	if code != 0 || errs != "" || strings.Contains(out, "Vue") {
+		t.Fatalf("an app on the template's Vue: exit %d, stdout %q, stderr %q; it is told nothing of Vue", code, out, errs)
 	}
 }

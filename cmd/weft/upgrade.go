@@ -179,6 +179,12 @@ func upgradeCmd(args []string, stdout, stderr io.Writer) int {
 	if pkg, err := os.ReadFile(filepath.Join(appDir, "package.json")); err == nil && !strings.Contains(string(pkg), `"@weft/eslint-plugin"`) {
 		fmt.Fprintln(stdout, `This app has no @weft/eslint-plugin, which weft check uses; add "@weft/eslint-plugin": "workspace:*" to devDependencies in package.json and run pnpm install.`)
 	}
+	// The app pins Vue exactly, and the packages just unpacked are built on
+	// the template's Vue: when the two differ (1.1.4 moved to 3.6.0-rc.18),
+	// upgrade says the line, and the file stays the author's.
+	if have, want := vuePin(filepath.Join(appDir, "package.json"), nil), vuePin("template/package.json.tmpl", bundle); have != "" && want != "" && have != want {
+		fmt.Fprintf(stdout, "This app pins Vue %s and Weft %s is built on %s; set \"vue\": \"%s\" in package.json and run pnpm install.\n", have, weft.Version, want, want)
+	}
 	if _, err := os.Stat(filepath.Join(appDir, "web", "session.ts")); err == nil {
 		fmt.Fprintln(stdout, "web/session.ts is kept: pages may now import useSession, requireSession and nextPath from @weft/ui, and once none imports ../session.ts, the file can go.")
 	}
@@ -491,4 +497,26 @@ func keepDistIn(root *os.Root) error {
 		return fmt.Errorf("cannot write %s (%v); make the app's folder writable and run the command again", filepath.Join(root.Name(), marker), err)
 	}
 	return nil
+}
+
+// vueLine is the exact pin of Vue in a package.json, or in the template's.
+var vueLine = regexp.MustCompile(`"vue":\s*"([^"]+)"`)
+
+// vuePin is the Vue a package.json pins: read from the bundle when one is
+// given, else from disk; "" when the file or the line is not there.
+func vuePin(name string, bundle fs.FS) string {
+	var src []byte
+	var err error
+	if bundle != nil {
+		src, err = fs.ReadFile(bundle, name)
+	} else {
+		src, err = os.ReadFile(name)
+	}
+	if err != nil {
+		return ""
+	}
+	if m := vueLine.FindSubmatch(src); m != nil {
+		return string(m[1])
+	}
+	return ""
 }
