@@ -79,6 +79,5 @@ Room actions, not heads, done by the lead once this design was approved (2026-12
 
 ## Not yet true
 
-- **Customers landed** the dashboard's customers and the six starters that work end to end (two commits and 49 tested, uncommitted files on `customers`) are not on main.
 - **Heroes aligned** the three landing heroes' alignment (52 lines in `site-src/styles/` with a browser test, and its plan `docs/superpowers/plans/2026-12-03-hero-position.md`) is uncommitted in the main checkout.
 - **1.1.4 published** `CHANGELOG.md` has no 1.1.4, and weft.base.al serves 1.1.3.
