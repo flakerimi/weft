@@ -76,7 +76,7 @@ Shipyard is the record of the work since 2026-12-07: who builds what, what is as
 2. **Test first.** Write the failing test, run it, and see it fail for the reason you expect. Then implement, and see it pass. Check that the key tests catch a deliberate mistake.
 3. **Run the full suite** (above) before each commit.
 4. **Commit** with a message like `Area: what changed`, then a short list of the changes. Put no `Co-Authored-By` line in it.
-5. **Review.** Two reviewers who did not write the head review it (`yard ask`), against the plan's constraints and Review Focus. Findings are fixed in a follow-up, with the tests that cover them run again; the lead lands an approved head (`yard land`).
+5. **Review.** Two reviewers who did not write the head review it (`yard ask`), against the plan's constraints and Review Focus. Findings are fixed in a follow-up, with the tests that cover them run again. The lead lands an approved head: it moves `main`, pushes it to `origin` once the owner has said yes to that push (the owner's ask that "Commit or push only when asked" waits for), and records it with `yard land`. Publishing stays the owner's step (Rules).
 
 Briefs and reports for a plan's tasks live in `.superpowers/sdd/<plan>/`, which git ignores.
 

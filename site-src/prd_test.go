@@ -16,8 +16,11 @@ func TestOnePRD(t *testing.T) {
 		t.Fatalf("docs/PRD.md: %v; write it, the one place that says what Weft promises and lacks", err)
 	}
 	prd := string(b)
+	if !strings.HasPrefix(prd, "# Weft\n") {
+		t.Error("docs/PRD.md does not open with # Weft; a PRD's first line is its product's name as a level-one heading")
+	}
 	at := -1
-	for _, h := range []string{"# Weft\n", "\n## Why\n", "\n## Not doing\n", "\n## How it is built\n", "\n## Not yet true\n"} {
+	for _, h := range []string{"\n## Why\n", "\n## Not doing\n", "\n## How it is built\n", "\n## Not yet true\n"} {
 		i := strings.Index(prd, h)
 		if i < 0 {
 			t.Errorf("docs/PRD.md has no %q; a PRD has # Weft, ## Why, ## Not doing, ## How it is built and ## Not yet true, in that order", strings.TrimSpace(h))
