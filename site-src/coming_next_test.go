@@ -42,9 +42,9 @@ func TestComingNextIsRows(t *testing.T) {
 		t.Error("content/docs/coming-next.md has no row under ## Not yet true; list what is not built there")
 	}
 	for _, item := range []string{
-		"`weft deploy`", "`layouts/`", "`setBase`", "`join=<table_name>`", "avatar", "email",
-		"`STORAGE=s3`", "signed URLs", "image resizing", "event bus", "`jobs`", "`i18n`", "`/api/openapi.json`",
-		"CORS", "`script-src`", "budget", "`weft mcp`", "`<Image>`", "actions", "environment values", "development overlay",
+		"`weft deploy`", "`layouts/`", "`setBase`", "`join=<table_name>`", "a picture on a user", "changing a user's email",
+		"`STORAGE=s3`", "signed URLs", "image resizing", "one event bus across several server instances", "`jobs` module", "`i18n` module", "`/api/openapi.json`",
+		"CORS in the middleware", "`script-src`", "a budget per page", "through `weft mcp`", "`<Image>`", "actions, environment values", "a development overlay",
 		"`Carousel`", "`Marquee`", "`FooterColumns`", "`PageCard`", "`PageColumns`", "`PageList`", "`PageLogos`", "`PricingTable`",
 		"`lines.1.qty`", "`GOEXPERIMENT=jsonv2`", "nested object", "`required` or `min`",
 	} {
